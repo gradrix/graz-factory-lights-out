@@ -1,6 +1,6 @@
 # Model upgrade: re-test GFLO on a new local model
 
-GFLO is in **maintenance mode** ([decision 016](decisions/architecture/016-maintenance-mode.md)). It is used as it is, and no new components are built, until a stronger local model passes the gates below. This page is the to-do list for whoever picks it up then, human or AI. Read it top to bottom before changing anything.
+**Superseded 2026-12-08** by the role benchmark ([decision 017](decisions/architecture/017-role-benchmark-design.md)); this page is kept for the October gate. Originally: GFLO is in **maintenance mode** ([decision 016](decisions/architecture/016-maintenance-mode.md)). It is used as it is, and no new components are built, until a stronger local model passes the gates below. This page is the to-do list for whoever picks it up then, human or AI. Read it top to bottom before changing anything.
 
 ## Where things stand (October 2026)
 

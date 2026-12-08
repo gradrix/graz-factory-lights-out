@@ -2,7 +2,7 @@
 
 GFLO is a software factory that runs entirely on your own machine. You give it a Git repository and a precisely described change; a local model makes the change in an offline Docker sandbox, the project's tests and a fresh model review check it, and you get a patch with its evidence. Your repository is never modified, and GFLO never pushes, merges or deploys. There is no cloud API, no subscription and no hosted fallback.
 
-**Status: maintenance mode** (2026-10-14). GFLO is used as it is for the jobs below and gets no new components until a stronger local model passes the recorded gates. [Model upgrade](docs/model-upgrade.md) is the one-command re-test and the plan that follows it.
+**Status: being redesigned** (2026-12-08). GFLO is becoming a role-based multi-model factory: a role benchmark picks the best local model and skill for each role (orchestrator, coder, researcher, QA), and the factory is rebuilt around the results ([decision 003](docs/decisions/product/003-role-based-multimodel-factory.md)). The commands below still work as described; the numbers are from the October proof of concept.
 
 ## What it does today
 

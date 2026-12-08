@@ -12,6 +12,10 @@ htmlcov/
 # run notes under .scratch/.sflo (raw evidence was removed from the tree; see .scratch/autonomy/map.md).
 .scratch/*
 !.scratch/autonomy/
+!.scratch/multimodel/
+.scratch/multimodel/**
+!.scratch/multimodel/**/
+!.scratch/multimodel/**/*.md
 !.scratch/.sflo/
 .scratch/.sflo/**
 !.scratch/.sflo/**/

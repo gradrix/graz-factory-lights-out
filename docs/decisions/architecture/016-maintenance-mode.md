@@ -1,6 +1,6 @@
 # Maintenance mode until a stronger local model passes the gates
 
-Status: accepted, 2026-10-14. Decision maker: the user ("ok, let's put it in maintenance mode", 2026-10-14), on the agent's recommendation after decision 015. Originating unit: `.scratch/autonomy/delivery.md` route check (2026-10-14).
+Status: superseded 2026-12-08 by [product decision 003](../product/003-role-based-multimodel-factory.md) (role-based multi-model factory). Accepted 2026-10-14. Decision maker: the user ("ok, let's put it in maintenance mode", 2026-10-14), on the agent's recommendation after decision 015. Originating unit: `.scratch/autonomy/delivery.md` route check (2026-10-14).
 
 ## Evidence
 
