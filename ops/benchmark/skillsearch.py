@@ -138,6 +138,8 @@ def greedy(reviews, ids, w, library, log=print):
 class Adapter:
     """GEPA adapter: the candidate's one component is the practices text appended to the reviewer's prompt."""
 
+    propose_new_texts = None  # GEPA's own reflective proposal (instruction_proposal.py), with REFLECT as its language model
+
     def __init__(self, reviews, w):
         self.reviews, self.w = reviews, w
 
