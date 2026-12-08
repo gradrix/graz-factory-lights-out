@@ -1,0 +1,166 @@
+{
+ "about": "Models served by ops/serve.py (llama.cpp router mode). files: relative to ~/llm-models on the rig; the first file is loaded, further split parts sit next to it. sizes: bytes per file from Hugging Face; a file of another size is treated as still downloading. args: llama-server options without dashes (preset INI keys). Sources and choices: .scratch/multimodel/issues/03-model-roster.md. verified: flags measured on the rig (run note 18); others use defaults until unit 06 checks them.",
+ "image": "sha256:5729afe0850effd6fae505bfb1d21aca059a80902abd3a0042b55ef9644cd3c7",
+ "image_ref": "ghcr.io/ggml-org/llama.cpp@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3 (server-cuda, build 13043)",
+ "defaults": {
+  "n-gpu-layers": 99,
+  "flash-attn": "on",
+  "parallel": 1,
+  "fit": "off",
+  "load-mode": "dio",
+  "c": 65536,
+  "jinja": true,
+  "stop-timeout": 5
+ },
+ "models": {
+  "qwen4-35b": {
+   "source": "unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL",
+   "verified": true,
+   "files": [
+    "qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+   ],
+   "args": {
+    "c": 262144,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "lazy-mode": "on",
+    "override-tensor": "per_layer_token_embd=CPU",
+    "spec-type": "draft-mtp",
+    "spec-draft-n-max": 2
+   },
+   "sizes": [
+    24719106144,
+    11520258240
+   ]
+  },
+  "qwen4-35b-abl": {
+   "source": "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF UD-Q4_K_XL",
+   "verified": false,
+   "files": [
+    "qwen4-35b-abl/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
+    "qwen4-35b-abl/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf"
+   ],
+   "args": {
+    "c": 262144,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "lazy-mode": "on",
+    "override-tensor": "per_layer_token_embd=CPU",
+    "spec-type": "draft-mtp",
+    "spec-draft-n-max": 2
+   },
+   "sizes": [
+    24719106144,
+    11520258240
+   ]
+  },
+  "inkling2-mini": {
+   "source": "unsloth/Inkling-2-Mini-GGUF UD-Q4_K_XL",
+   "verified": true,
+   "files": [
+    "inkling2-mini/Inkling-2-Mini-UD-Q4_K_XL.gguf"
+   ],
+   "args": {
+    "c": 131072
+   },
+   "sizes": [
+    17629760736
+   ]
+  },
+  "inkling2-mini-unc": {
+   "source": "AtomicChat/Inkling-2-Mini-Uncensored-GGUF AD-Q4_K",
+   "verified": false,
+   "files": [
+    "inkling2-mini-unc/Inkling-2-Mini-Uncensored-AD-Q4_K.gguf"
+   ],
+   "args": {
+    "c": 131072
+   },
+   "sizes": [
+    16525559776
+   ]
+  },
+  "qwen36-35b": {
+   "source": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-Q4_K_XL",
+   "verified": false,
+   "files": [
+    "qwen36-35b/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+   ],
+   "args": {},
+   "sizes": [
+    22853663008
+   ]
+  },
+  "gemma4-26b": {
+   "source": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL",
+   "verified": false,
+   "files": [
+    "gemma4-26b/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+   ],
+   "args": {},
+   "sizes": [
+    17010980576
+   ]
+  },
+  "nemotron35-30b": {
+   "source": "ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF NVFP4",
+   "verified": false,
+   "files": [
+    "nemotron35-30b/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4.gguf"
+   ],
+   "args": {},
+   "sizes": [
+    19789004320
+   ]
+  },
+  "seed-oss-36b": {
+   "source": "unsloth/Seed-OSS-36B-Instruct-GGUF UD-Q4_K_XL",
+   "verified": false,
+   "files": [
+    "seed-oss-36b/Seed-OSS-36B-Instruct-UD-Q4_K_XL.gguf"
+   ],
+   "args": {
+    "c": 32768
+   },
+   "sizes": [
+    22030273696
+   ]
+  },
+  "devstral2-24b": {
+   "source": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF UD-Q4_K_XL",
+   "verified": false,
+   "files": [
+    "devstral2-24b/Devstral-Small-2-24B-Instruct-2512-UD-Q4_K_XL.gguf"
+   ],
+   "args": {},
+   "sizes": [
+    14506151072
+   ]
+  },
+  "gpt-oss-20b": {
+   "source": "ggml-org/gpt-oss-20b-GGUF MXFP4",
+   "verified": false,
+   "files": [
+    "gpt-oss-20b/gpt-oss-20b-MXFP4.gguf"
+   ],
+   "args": {
+    "c": 131072
+   },
+   "sizes": [
+    12109566624
+   ]
+  },
+  "qwen38-27b": {
+   "source": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL",
+   "verified": false,
+   "files": [
+    "qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf"
+   ],
+   "args": {},
+   "sizes": [
+    17659407264
+   ]
+  }
+ }
+}

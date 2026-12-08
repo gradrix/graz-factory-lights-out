@@ -1,0 +1,118 @@
+import configparser
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from ops import serve
+
+
+REGISTRY = {
+    'image': 'sha256:' + 'a' * 64,
+    'defaults': {'n-gpu-layers': 99, 'flash-attn': 'on', 'load-mode': 'dio'},
+    'models': {
+        'big-moe': {'files': ['big/Big-00001-of-00002.gguf', 'big/Big-00002-of-00002.gguf'],
+                    'args': {'c': 262144, 'override-tensor': 'per_layer_token_embd=CPU'}},
+        'small': {'files': ['small/Small.gguf'], 'args': {}},
+        'absent': {'files': ['absent/Absent.gguf'], 'args': {'c': 4096}},
+    },
+}
+
+
+class PresetTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ('big/Big-00001-of-00002.gguf', 'big/Big-00002-of-00002.gguf', 'small/Small.gguf'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(b'GGUF')
+
+    def parse(self, text):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string('[__top__]\n' + text)
+        return parser
+
+    def test_only_models_with_every_file_present_are_served(self):
+        text, missing = serve.render_preset(REGISTRY, self.root)
+        ini = self.parse(text)
+        self.assertEqual(sorted(s for s in ini.sections() if s not in ('__top__', '*')), ['big-moe', 'small'])
+        self.assertEqual(missing, {'absent': ['absent/Absent.gguf']})
+
+    def test_a_split_model_is_loaded_from_its_first_part_under_the_container_mount(self):
+        ini = self.parse(serve.render_preset(REGISTRY, self.root)[0])
+        self.assertEqual(ini['big-moe']['model'], serve.MOUNT + '/big/Big-00001-of-00002.gguf')
+        self.assertEqual(ini['small']['model'], serve.MOUNT + '/small/Small.gguf')
+
+    def test_model_arguments_and_shared_defaults_are_written(self):
+        ini = self.parse(serve.render_preset(REGISTRY, self.root)[0])
+        self.assertEqual(ini['big-moe']['c'], '262144')
+        self.assertEqual(ini['big-moe']['override-tensor'], 'per_layer_token_embd=CPU')
+        self.assertEqual(ini['*']['load-mode'], 'dio')
+        self.assertEqual(ini['__top__']['version'], '1')
+
+    def test_a_file_still_downloading_is_missing_when_its_size_is_recorded(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry['models']['small']['sizes'] = [10]
+        text, missing = serve.render_preset(registry, self.root)
+        self.assertNotIn('[small]', text)
+        self.assertEqual(missing['small'], ['small/Small.gguf'])
+        registry['models']['small']['sizes'] = [4]
+        self.assertNotIn('small', serve.render_preset(registry, self.root)[1])
+
+    def test_a_partly_downloaded_split_model_is_missing(self):
+        (self.root / 'big/Big-00002-of-00002.gguf').unlink()
+        text, missing = serve.render_preset(REGISTRY, self.root)
+        self.assertNotIn('[big-moe]', text)
+        self.assertEqual(missing['big-moe'], ['big/Big-00002-of-00002.gguf'])
+
+    def test_arguments_the_router_controls_are_refused(self):
+        for key in ('host', 'port', 'api-key', 'api-key-file', 'model', 'alias'):
+            registry = json.loads(json.dumps(REGISTRY))
+            registry['models']['small']['args'] = {key: 'x'}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                serve.render_preset(registry, self.root)
+
+    def test_a_value_that_could_break_the_ini_is_refused(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry['models']['small']['args'] = {'chat-template': 'a\n[evil]\nmodel = /x'}
+        with self.assertRaises(ValueError):
+            serve.render_preset(registry, self.root)
+
+    def test_model_names_are_plain_identifiers(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry['models']['bad name]'] = registry['models'].pop('small')
+        with self.assertRaises(ValueError):
+            serve.render_preset(registry, self.root)
+
+
+class ContainerTests(unittest.TestCase):
+    def test_router_is_loopback_only_authenticated_and_read_only_on_models(self):
+        args = serve.docker_args(REGISTRY, Path('/models-root'), Path('/state'))
+        published = args[args.index('-p') + 1]
+        self.assertTrue(published.startswith('127.0.0.1:'), published)
+        self.assertIn('/models-root:' + serve.MOUNT + ':ro', args)
+        self.assertIn('/state/api-key:/run/api-key:ro', args)
+        self.assertIn('/state/models.ini:/run/models.ini:ro', args)
+        self.assertEqual(args[args.index('--api-key-file') + 1], '/run/api-key')
+        self.assertEqual(args[args.index('--models-max') + 1], '1')
+        self.assertIn(REGISTRY['image'], args)
+        self.assertIn('--pull', args)
+        self.assertEqual(args[args.index('--pull') + 1], 'never')
+
+    def test_the_cuda_kernel_cache_persists_across_starts(self):
+        args = serve.docker_args(REGISTRY, Path('/models-root'), Path('/state'))
+        self.assertIn('/state/nvcache:/root/.nv', args)
+
+    def test_committed_registry_is_valid_and_pins_an_image_digest(self):
+        registry = json.loads(serve.REGISTRY.read_text())
+        self.assertRegex(registry['image'], r'^sha256:[0-9a-f]{64}$')
+        with tempfile.TemporaryDirectory() as root:
+            text, missing = serve.render_preset(registry, Path(root))
+        self.assertEqual(set(missing), set(registry['models']))
+        for name, model in registry['models'].items():
+            self.assertEqual(len(model['sizes']), len(model['files']), name)
+
+
+if __name__ == '__main__':
+    unittest.main()
