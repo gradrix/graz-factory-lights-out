@@ -27,6 +27,21 @@ To re-test GFLO on another model, follow [model upgrade](model-upgrade.md): the 
 
 The rollback was tested against original container/image/command/environment/mount/port identities and an authenticated generation. `up` never edits the separate `ai-playground` configuration or deletes original cache volumes.
 
+## Model router (multi-model, since 2026-12-08)
+
+`gflo-router` serves every downloaded model of `ops/models/registry.json` behind one endpoint, `http://127.0.0.1:18000`, using llama.cpp router mode (image pinned by ID in the registry, build 13043). A request's `"model"` field picks the model by registry name; the router keeps one model in VRAM and swaps on demand. Measured switch: about 7.5 s for a 256-token answer on the other model, against about 2 s without a switch (the first load of each model after a fresh start is slower while the CUDA kernel cache fills). Run note: `.scratch/.sflo/18-mm-serving/run.md`.
+
+```sh
+python3 ~/gflo-runtime/ops/serve.py up       # writes ~/.local/state/gflo-router/models.ini from the registry, (re)starts the router
+python3 ~/gflo-runtime/ops/serve.py status   # served models and load state; registry models whose files are missing
+python3 ~/gflo-runtime/ops/serve.py down
+```
+
+- Model files live under `~/llm-models` (override: `GFLO_MODELS`), mounted read-only. A model is served only when every file is present at its recorded byte size, so a download in progress is skipped. Add a model: download it, add a registry entry (files, sizes, args as llama-server options without dashes), copy the registry to the rig, `up`.
+- Key: `~/.local/state/gflo-router/api-key` (0600). The CUDA kernel cache persists in `~/.local/state/gflo-router/nvcache`, which cuts the first answer after a load from about 13 s to about 2 s.
+- `up` refuses while `gflo-model` or `local-vllm` is running (one GPU); stop them first.
+- Factory config: `"endpoint": "http://127.0.0.1:18000"`, `"model": "<registry name>"`, `"api_key_file"` the key above. Reasoning levels depend on the model's chat template (Qwen4 accepts `low`, `high`, `xhigh`, not `medium`): set `"reasoning"` for the worker and `"review_reasoning"` for the default reviewer (default `medium`; the opt-in ensemble reviewer still sends `medium`). Through the router `gflo doctor` reports context `0`: `/props` needs a model name there.
+
 ## Use this checkout remotely
 
 Create `.gflo`, copy the private key through SSH, and forward only the model port:

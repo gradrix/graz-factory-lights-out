@@ -99,6 +99,19 @@ class ReviewTests(unittest.TestCase):
                 return {'choices':[{'message':{'content':'{"decision":"pass","findings":[],"question":""}'}}]}
         self.assertEqual(Reviewer(Client()).review_files('Keep value', {'app.py':'value=1\n'})['decision'], 'pass')
 
+    def test_review_reasoning_effort_follows_the_configured_model_and_defaults_to_medium(self):
+        from gflo.review import Reviewer
+        seen = []
+        class Client:
+            observe = staticmethod(lambda *a, **kw: None)
+            def __init__(inner, config): inner.config = config
+            def request(inner, path, body, timeout):
+                seen.append(body['reasoning_effort'])
+                return {'choices':[{'message':{'content':'{"decision":"pass","findings":[],"question":""}'}}]}
+        Reviewer(Client({'model':'local'})).review_files('Keep value', {'app.py':'value=1\n'})
+        Reviewer(Client({'model':'local', 'review_reasoning':'high'})).review_files('Keep value', {'app.py':'value=1\n'})
+        self.assertEqual(seen, ['medium', 'high'])
+
     def test_question_assessment_requires_grounding_and_preserves_product_choice(self):
         from gflo.review import assess_question
         class Client:

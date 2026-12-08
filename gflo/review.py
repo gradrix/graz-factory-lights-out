@@ -163,7 +163,7 @@ def complete(client, system, payload, phase, timeout=120):
     response = client.request('/v1/chat/completions', {
         'model': client.config['model'],
         'messages': [{'role':'system','content':system}, {'role':'user','content':payload}],
-        'temperature':0, 'max_tokens':4096, 'reasoning_effort':'medium',
+        'temperature':0, 'max_tokens':4096, 'reasoning_effort':client.config.get('review_reasoning', 'medium'),
         'thinking_budget_tokens':1024, 'chat_template_kwargs':{'enable_thinking':True},
         'response_format':{'type':'json_object'}}, timeout=timeout)
     try:
