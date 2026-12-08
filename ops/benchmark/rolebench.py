@@ -11,7 +11,8 @@ reasoning (the registry's level for that model, else BASE's), review_reasoning a
 Coder role: the seed's small tasks through ops/delivery/drive.py (arm single); score = hidden tests passing on the
 final candidate (hidden_pass), whatever the review decided. The same model works and reviews, so a coder cell measures
 the model as a whole factory loop. OUT/coder/MODEL/SKILL/results.jsonl is resumable; OUT is bound to the code revision
-and to each model's registry entry, and refuses results from another. `report` writes OUT/summary.json and
+(from .git, or GFLO_CODE in a git-archive snapshot; unknown is refused), the base config and each model's registry entry,
+and refuses results from another. `report` writes OUT/summary.json and
 OUT/report.md with counts only (no task content).
 """
 import argparse
@@ -57,13 +58,16 @@ def coder_groups(manifest, items, subsets):
     return groups
 
 
-def claim(out, registry, models):
-    """Bind OUT to the code revision and to each model's registry entry (plus the router image)."""
+def claim(out, registry, models, base):
+    """Bind OUT to the code revision, the base config and each model's registry entry (plus the router image)."""
+    code = code_revision()
+    if code == 'unknown':
+        raise SystemExit('code revision unknown (no .git here): set GFLO_CODE to the snapshot commit, as ops/rig_rolebench.sh does')
     out.mkdir(parents=True, exist_ok=True)
     path = out / 'identity.json'
-    identity = json.loads(path.read_text()) if path.exists() else {'code': code_revision(), 'image': registry['image'], 'models': {}}
-    if identity['code'] != code_revision() or identity['image'] != registry['image']:
-        raise SystemExit(f'{out} holds results for code {identity["code"]} and image {identity["image"]}; use a new OUT')
+    identity = json.loads(path.read_text()) if path.exists() else {'code': code, 'image': registry['image'], 'base': base, 'models': {}}
+    if identity['code'] != code or identity['image'] != registry['image'] or identity.get('base') != base:
+        raise SystemExit(f'{out} holds results for code {identity["code"]}, image {identity["image"]} and another base config; use a new OUT')
     for model in models:
         entry = registry['models'][model]
         if identity['models'].setdefault(model, entry) != entry:
@@ -90,7 +94,7 @@ def drive(bench, group, cell, config, commits):
 
 
 def run_coder(bench, out, base, registry, manifest, models, arms, items, subsets):
-    claim(out, registry, models)
+    claim(out, registry, models, base)
     groups = coder_groups(manifest, items, subsets)
     for model in models:
         first = cell_config(base, registry, model, 'coder', arms[0])
@@ -101,6 +105,7 @@ def run_coder(bench, out, base, registry, manifest, models, arms, items, subsets
             (out / 'coder' / model / 'preflight.json').write_text(json.dumps({'error': str(error)[:1000]}, indent=1) + '\n')
             print(f'{model}: preflight failed, skipped: {error}', flush=True)
             continue
+        (out / 'coder' / model / 'preflight.json').unlink(missing_ok=True)  # a pass on rerun clears an old failure
         for arm in arms:
             cell = out / 'coder' / model / arm
             cell.mkdir(parents=True, exist_ok=True)

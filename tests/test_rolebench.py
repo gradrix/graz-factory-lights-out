@@ -61,14 +61,38 @@ class IdentityTests(unittest.TestCase):
 
     def test_out_is_bound_to_code_and_each_model_entry(self):
         with patch.object(rolebench, 'code_revision', return_value='c1'):
-            rolebench.claim(self.out, REGISTRY, ['m1'])
-            rolebench.claim(self.out, REGISTRY, ['m1', 'm2'])  # adding a model is fine
+            rolebench.claim(self.out, REGISTRY, ["m1"], BASE)
+            rolebench.claim(self.out, REGISTRY, ["m1", "m2"], BASE)  # adding a model is fine
             changed = json.loads(json.dumps(REGISTRY))
             changed['models']['m1']['args'] = {'c': 4096}
             with self.assertRaises(SystemExit):
-                rolebench.claim(self.out, changed, ['m1'])
+                rolebench.claim(self.out, changed, ["m1"], BASE)
         with patch.object(rolebench, 'code_revision', return_value='c2'), self.assertRaises(SystemExit):
-            rolebench.claim(self.out, REGISTRY, ['m2'])
+            rolebench.claim(self.out, REGISTRY, ["m2"], BASE)
+
+
+class BindingTests(unittest.TestCase):
+    def test_an_unknown_code_revision_is_refused(self):
+        with tempfile.TemporaryDirectory() as out, patch.object(rolebench, "code_revision", return_value="unknown"), \
+                self.assertRaises(SystemExit):
+            rolebench.claim(Path(out), REGISTRY, ["m1"], BASE)
+
+    def test_out_is_bound_to_the_base_config(self):
+        with tempfile.TemporaryDirectory() as out, patch.object(rolebench, "code_revision", return_value="c1"):
+            rolebench.claim(Path(out), REGISTRY, ["m1"], BASE)
+            with self.assertRaises(SystemExit):
+                rolebench.claim(Path(out), REGISTRY, ["m1"], dict(BASE, skill_adapter=False))
+
+    def test_a_model_that_passes_preflight_on_a_rerun_loses_its_old_failure_record(self):
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(rolebench, "code_revision", return_value="c1"), \
+                patch.object(rolebench, "drive", side_effect=lambda *a: None):
+            with patch.object(rolebench, "preflight", side_effect=RuntimeError("down")):
+                rolebench.run_coder(Path("/bench"), Path(out), BASE, REGISTRY, MANIFEST, ["m1"], ["none"], "all", {})
+            self.assertTrue((Path(out) / "coder/m1/preflight.json").exists())
+            with patch.object(rolebench, "preflight", side_effect=lambda config: None):
+                rolebench.run_coder(Path("/bench"), Path(out), BASE, REGISTRY, MANIFEST, ["m1"], ["none"], "all", {})
+            self.assertFalse((Path(out) / "coder/m1/preflight.json").exists())
 
 
 class RunTests(unittest.TestCase):

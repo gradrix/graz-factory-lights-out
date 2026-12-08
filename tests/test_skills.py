@@ -38,6 +38,15 @@ class SkillPromptTests(unittest.TestCase):
         self.assertNotIn('no subagents', without)
         self.assertIn('Always write the test first.', without)
 
+    def test_links_to_files_not_given_to_the_model_are_listed_as_unavailable(self):
+        (self.skill / "SKILL.md").write_text("Use [a](references/a.md), [qa](../s-qa/SKILL.md) and [web](https://x.org/y.md).\n")
+        text = skill_prompt({"skill_file": str(self.skill)})
+        self.assertIn("not available in this run: ../s-qa/SKILL.md", text)
+        self.assertNotIn("references/a.md,", text.split("not available")[1])
+        self.assertNotIn("x.org", text.split("not available")[1])
+        (self.skill / "SKILL.md").write_text("Use [a](references/a.md).\n")
+        self.assertNotIn("not available", skill_prompt({"skill_file": str(self.skill)}))
+
     def test_a_single_file_skill_is_accepted(self):
         self.assertIn('Always write the test first.', skill_prompt({'skill_file': str(self.skill / 'SKILL.md')}))
 

@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import time
 import urllib.error
@@ -282,6 +283,14 @@ def skill_prompt(config):
         raise ValueError(f"Configured skill not found: {path}")
     parts = [f"<file path=\"{p.relative_to(root)}\">\n{p.read_text().strip()}\n</file>" for p in files]
     note = SKILL_ADAPTER + "\n" if config.get("skill_adapter", True) else ""
+    given = {p.resolve() for p in files}
+    absent = []
+    for p in files:  # relative Markdown links the skill makes to files this run does not include
+        for target in re.findall(r"\]\(([^)#\s]+\.md)", p.read_text()):
+            if "://" not in target and (p.parent / target).resolve() not in given and target not in absent:
+                absent.append(target)
+    if absent:
+        parts.append("Linked files not available in this run: " + ", ".join(absent))
     return f"\n\nROLE SKILL ({root.name}). {note}<skill>\n" + "\n".join(parts) + "\n</skill>"
 
 
