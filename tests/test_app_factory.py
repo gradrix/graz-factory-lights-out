@@ -38,7 +38,8 @@ class BuildTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.task = self.root / 'task'
         self.task.mkdir()
-        (self.task / 'task.json').write_text(json.dumps({'repo': 'source', 'objective': 'Build the page.'}))
+        (self.task / 'task.json').write_text(json.dumps({'repo': 'source', 'objective': 'Build the page.',
+                                                       'checks': [['python', '-I', '/acceptance/check.py']]}))
         self.objectives = []
 
     def tearDown(self):
@@ -77,6 +78,11 @@ class BuildTests(unittest.TestCase):
         self.assertIn('FAILED test_no_runs_away', self.objectives[1])
         rounds = [json.loads(line) for line in (self.task / 'rounds.jsonl').read_text().splitlines()]
         self.assertEqual([r['result'] for r in rounds], ['ship failed', 'live'])
+
+    def test_the_tasks_check_is_its_test_command_so_js_tests_do_not_trigger_unittest(self):
+        self.build(['accepted'], [True])
+        task = json.loads((self.task / 'task-round1.json').read_text())
+        self.assertEqual(task['test_command'], ['python', '-I', '/acceptance/check.py'])
 
     def test_only_static_files_are_released(self):
         _, remote = self.build(['accepted'], [True])

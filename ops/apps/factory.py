@@ -60,6 +60,11 @@ def build(name, task_dir, tests, config, state, rounds, stage_only, remote=None,
     task_dir = Path(task_dir)
     remote = remote or ship.DockerRemote()
     base = json.loads((task_dir / 'task.json').read_text())
+    # A web app's tests/ holds browser or JS tests; without this the sandbox would run Python's unittest on it and
+    # fail with "no tests ran" (date app, round 1). The task's own checks are the project's test command.
+    base.setdefault('test_command', list(base['checks'][0]) if base.get('checks') else None)
+    if base['test_command'] is None:
+        base.pop('test_command')
     objective = base['objective']
     log = task_dir / 'rounds.jsonl'
     for number in range(1, rounds + 1):
