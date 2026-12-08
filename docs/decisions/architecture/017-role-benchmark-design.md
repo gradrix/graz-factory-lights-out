@@ -20,7 +20,7 @@ Each suite holds out a share of items for confirming the winner; scores are repo
 ## Arms
 
 - **Model**: each entry of the model registry (first roster: [ticket 03](../../../.scratch/multimodel/issues/03-model-roster.md)).
-- **Skill**: `none`; `sflo` (simonasrazm/skills: s-dev for coder, s-qa for QA, smart-shot for researcher, s-waydriver for orchestrator); `matt` (mattpocock/skills: tdd for coder, code-review for QA, research for researcher, to-tickets for orchestrator). How a skill reaches a local model: [ticket 02](../../../.scratch/multimodel/issues/02-skill-arms.md). Skill sources are pinned by commit.
+- **Skill**: `none`; `sflo` (simonasrazm/skills: s-dev for coder, s-qa for QA, smart-shot for researcher, s-waydriver for orchestrator); `matt` (mattpocock/skills: tdd for coder, code-review for QA, research for researcher, to-tickets for orchestrator). How a skill reaches a local model: [ticket 02](../../../.scratch/multimodel/issues/02-skill-arms.md) (resolved: the whole skill directory, SKILL.md first, appended to the system prompt with a note that the run has no subagents, trackers or other skills). Skill sources are pinned by commit.
 
 ## Budget and stages
 
