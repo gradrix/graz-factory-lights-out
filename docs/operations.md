@@ -58,6 +58,16 @@ It snapshots HEAD to `~/gflo-mm/<rev>` on the rig, runs `rolebench.py run` and t
 - QA role (`--role qa`): first build the items once, on the rig: `python3 ops/benchmark/qa_items.py build ~/gflo-bench ~/rolebench/qa-items` (about an hour, no GPU; it runs each task's hidden tests on the reference patch and on up to 6 one-line mutants, keeping at most 2 that fail them). Each item gets one review request with the factory reviewer's prompt and verdict check. The report shows correct patches accepted and defective ones caught separately, their mean (`balanced`), defects located within 3 lines, `needs_input` answers and malformed verdicts. Items hold private task content and stay on the rig; `items.json` there has counts only.
 - An output directory is bound to the code revision, the router image, the base config and each model's registry entry, and refuses mixed results; a model that passes preflight on a rerun loses its old failure record; rerunning the same command resumes. `report` writes `summary.json` and `report.md` with counts only.
 
+## Apps: static web apps on apps.lmgx.site (since 2026-12-08)
+
+The factory can build a static web app (HTML, CSS, JS, images; no server code) and put it live at `https://NAME.apps.lmgx.site/` ([decision 004](decisions/product/004-self-sufficient-homelab-factory.md), static apps rung). Hosting is home-lab `apps.yml`: azure-vm's public Caddy serves `/srv/apps/NAME.apps.lmgx.site/current`; certificates are issued only for names that have an app.
+
+- **Ship** (on the rig): `python3 ops/apps/ship.py NAME SRC TESTS [--stage-only]`. It validates the files (allowed types, no hidden files or links, 10 MB), serves them on an internal Docker network with the same Caddy image and content policy as production and runs TESTS (pytest-playwright, `page.goto("/")`) against that staging copy, uploads a new release, switches `current`, runs TESTS against the public URL and rolls back to the previous release when they fail. Log: `~/gflo-apps/deploys.jsonl`.
+- **Factory build**: `python3 ops/apps/factory.py NAME TASK_DIR TESTS --config CONFIG`. Runs `gflo run` on the task (objective plus static checks), ships the accepted workspace's static files, and turns failing browser tests into the next round's repair note (3 rounds). TESTS stay hidden from the model.
+- **Rig images** (built once; rebuild with the same commands): `gflo-apps-e2e` = `mcr.microsoft.com/playwright/python:v1.65.3-noble` + pytest 8.4.2, pytest-playwright 0.7.1; `gflo-apps-rsync` = alpine 3.22 + rsync + openssh-client. The deploy key `~/.ssh/gflo_apps` can only rsync into `/srv/apps` on azure-vm (tested: no shell, no other path).
+- **Remove or roll back by hand**: on azure-vm, `/srv/apps/HOST/current` is a link to `releases/ID`; point it at an older release, or delete `/srv/apps/HOST` to take the app down.
+- Tested 2026-12-08: `hello.apps.lmgx.site` deployed through all steps; a drill release that passed staging and failed in production was rolled back automatically and the old release answered.
+
 ## Use this checkout remotely
 
 Create `.gflo`, copy the private key through SSH, and forward only the model port:
