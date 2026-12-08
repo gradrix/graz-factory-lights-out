@@ -161,7 +161,8 @@ class DockerRemote:
         return self.e2e(tests, f'https://{host}/')
 
 
-def ship(name, src, tests, remote, log=LOG, stage_only=False, release=None):
+def ship(name, src, tests, remote, log=None, stage_only=False, release=None):
+    log = log or LOG
     host = f'{name}.{DOMAIN}'
     entry = {'at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), 'app': name, 'host': host}
 
