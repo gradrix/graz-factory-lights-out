@@ -1,0 +1,2 @@
+Read every comparison, arithmetic operator and boolean condition on a changed line against the objective wording: < versus <=, + versus -, and versus or, a missing or extra not. Say for each whether it matches.
+<!-- source: our failure analysis (missed defects sit in single operators); targets: missed operator and condition bugs. Risk: tailored to the mutation kinds of our suite; unit 21 suites check transfer -->

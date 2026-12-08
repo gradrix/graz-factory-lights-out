@@ -147,14 +147,18 @@ QA_SCOPE = ('\nScope of this review: only the source files shown. The change\'s 
             'do not report missing or inadequate tests; judge whether the source behaves as the objective requires.')
 
 
-def qa_row(client, config, item_id, item):
-    """One review request for one item; the verdict is checked like the factory's reviewer checks it."""
+def qa_row(client, config, item_id, item, skill=None):
+    """One review request for one item; the verdict is checked like the factory's reviewer checks it. SKILL replaces the
+    config's skill text (micro-skill search, ops/benchmark/skillsearch.py). The row keeps the verdict for failure analysis
+    (rows stay on the rig: items come from private repositories)."""
     started = time.time()
     row = {'id': item_id, 'label': item['label'], 'scored': True, 'malformed': False, 'decision': None, 'located': False}
     payload = json.dumps({'objective': item['objective'], 'patch': item['patch'], 'files': item['files']})
     try:
-        verdict = validate(complete(client, REVIEW_SYSTEM + QA_SCOPE + skill_prompt(config), payload, 'qa', timeout=900), item['files'])
+        text = skill_prompt(config) if skill is None else skill
+        verdict = validate(complete(client, REVIEW_SYSTEM + QA_SCOPE + text, payload, 'qa', timeout=900), item['files'])
         row['decision'] = verdict['decision']
+        row['verdict'] = verdict
         mutation = item.get('mutation')
         row['located'] = bool(mutation) and any(
             f['severity'] in ('critical', 'major') and f['path'] == mutation['path'] and abs(f['line'] - mutation['line']) <= 3

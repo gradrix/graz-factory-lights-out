@@ -1,0 +1,2 @@
+For each changed function, run it in your head with three inputs: an ordinary one, a boundary one (zero, empty, one element, the last index, the exact limit) and one just past the boundary. Write the result you expect from the objective and the result the code gives. Any difference is a defect.
+<!-- source: Matt code-review (walk the code paths), SFLO s-qa (exercise behaviour); targets: missed off-by-one and boundary bugs -->
