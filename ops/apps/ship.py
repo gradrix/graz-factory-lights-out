@@ -84,7 +84,7 @@ def run(command, timeout=600):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:  # a hung test run counts as a failure, so rollback still happens
-        return 124, f'timed out after {timeout} s: ' + str(error.stdout or '')[-2000:]
+        return 124, f'timed out after {timeout} s: ' + (error.stdout.decode(errors='replace') if isinstance(error.stdout, bytes) else error.stdout or '')[-2000:]
     return result.returncode, (result.stdout + result.stderr)[-4000:]
 
 
