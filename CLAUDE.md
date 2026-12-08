@@ -20,4 +20,4 @@ Local software factory: task + repo + acceptance checks → sandboxed local-mode
 - The model runs on the rig (`gflo-model` container, one slot). Before launching rig work, check nothing else is using it (`ssh monster-gaming-pc.lan 'ps -eo pid,etime,cmd | grep -E "gflo|ensemble"'`).
 - Experiments get one run note per phase (`.scratch/.sflo/<unit>/run.md`), with failures kept. Don't create per-trial admission/hash/score file sets.
 - This repository is public on GitHub; the user's other repositories (home-lab, dendrite, ...) are private. Mined tasks, objectives, hidden tests and run transcripts from them stay under `.gflo/` (ignored) or on the rig; commit only aggregate results.
-- Never push, merge or deploy generated changes into the user's other repositories.
+- Never push, merge or deploy generated changes into the user's other repositories, except through the factory's guarded path once the matching rung's guard is proven (product decision 004: L2 branches, L3 canary, L4 production). Security testing only against systems the user owns.

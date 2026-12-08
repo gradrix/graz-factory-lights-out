@@ -1,0 +1,40 @@
+# Self-sufficient factory for the home lab and itself, behind tested guards
+
+Status: accepted direction, 2026-12-08. Decision maker: the user (answers of 2026-12-08, quoted below); the ladder, limits and network zones are agent proposals the user can revise. Extends [decision 003](003-role-based-multimodel-factory.md). Effort map: [multi-model factory](../../../.scratch/multimodel/map.md).
+
+## The user's answers (2026-12-08)
+
+1. "Factory should improve the home lab services, and even itself, be self sufficient. I'd say allow as much access and rights as possible but with some well locally tested guards or backups."
+2. Web access: "Yes, web access, search and tools where possible or needed."
+3. Uncensored models: "Yes, maybe some pen testing or something which is not possible normally, usefull."
+
+## Choice
+
+**Targets.** The home-lab fleet (`~/repos/home-lab`: Ansible-managed hosts node-1, node-2, acer, leds, azure-vm, the rig; services such as Immich, Home Assistant, Postgres, observability, MQTT, offsite backup) and the factory's own repository (gflo). The factory finds work itself (home-lab `docs/todo.md`, alerts and failing checks from the lab's Prometheus/Loki, its own benchmark gaps) as well as taking requests.
+
+**Access grows by rungs; a rung opens only after its guard is proven locally by fault injection** (a deliberately bad change must be caught and undone by the guard before the rung is used for real):
+
+| Rung | The factory may | Guard that must be proven first |
+|---|---|---|
+| L0 read | read repositories, lab metrics and logs (read-only), search and read the web | none beyond network zones (below) |
+| L1 propose | produce patches in its own clones; run tests, lint and `ansible-playbook --check --diff` against real hosts | check mode makes no change (verified on a host by comparing state before and after) |
+| L2 branch | commit and push branches to the user's repositories; never `main` | branch protection or a push hook that refuses `main` |
+| L3 canary | apply a change to one non-critical target, with a fresh backup and an automatic rollback when health checks fail | injected bad change on the canary is rolled back automatically; backup restore tested |
+| L4 production | apply to production hosts, one host at a time, health-checked, with notification to the user (ntfy) and a kill switch | L3 guards plus a restore drill from the offsite backup; rate limit and kill switch tested |
+| self | change GFLO itself and redeploy it on the rig | `make check`, the role benchmark not worse than the running version, previous version kept for rollback |
+
+**Hard limits at every rung (agent proposal):** no deletion of data volumes, backups or snapshots without a verified newer backup; secrets stay inside the lab; actions only against systems the user owns (the home-lab inventory and the factory's own sandboxes); the router (`local_only`) stays out of scope until a console fallback exists; every applied change is logged with its diff and how to undo it.
+
+**Network zones (agent proposal).** Web research runs in containers with internet egress through a logging proxy and no route to the LAN, so a malicious page cannot steer a model into the lab. Lab operations run in containers with LAN access and no general internet. A model moves information between the zones only as text handed over by the controller.
+
+**Security testing.** A security role, benchmarked first on an isolated, intentionally vulnerable lab (containers on their own network, scored by flags found); then used on the user's own hosts, non-destructive scans first. The public azure-vm is tested within Azure's rules for customer penetration testing. Uncensored models are candidates for this role.
+
+## Consequences
+
+- The working rule "never push, merge or deploy generated changes into the user's other repositories" (CLAUDE.md) now holds until the matching rung's guard is proven; then the factory acts through that guarded path only.
+- New roles and suites: security (unit), researcher gains web tools. New units for network zones and web tools, the guard ladder with backups, the factory pipeline with triggers, and the self-improvement loop ([delivery map](../../../.scratch/multimodel/delivery.md)).
+
+## Remaining assumptions
+
+- How much of the lab can be health-checked well enough for automatic rollback is unknown until the L3 unit inventories checks per service.
+- Whether local models are reliable enough for L3/L4 work is exactly what the benchmark and the canary record must show; the ladder lets that evidence, not this record, open the rungs.

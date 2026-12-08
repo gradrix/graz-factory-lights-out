@@ -12,8 +12,9 @@ For each factory role, which model with which skill does the job best on this ri
 |---|---|---|---|
 | coder | change a repository to meet an objective in the sandbox | the 16 single-commit tasks mined from home-lab and gflo (`ops/benchmark/seed`, rebuilt by `make rig-bench`) | hidden tests of the original commit pass on the worker's final candidate, regardless of review (`hidden_pass`) |
 | QA | judge a candidate patch against its objective: accept, or reject with the defect | labelled patches: each mined commit's reference change (correct) and mutants of it verified to fail its hidden tests (defective) | verdict accuracy, separately on correct and defective patches (false rejects and false accepts) |
-| researcher / tool caller | answer a question by calling read-only tools over a repository snapshot | questions with answers derived mechanically from the snapshot (definitions, call sites, defaults, counts) | exact answer, plus share of well-formed tool calls |
+| researcher / tool caller | answer a question by calling read-only tools over a repository snapshot, and (decision 004) web search and fetch in the research zone | questions with answers derived mechanically from the snapshot (definitions, call sites, defaults, counts) | exact answer, plus share of well-formed tool calls |
 | orchestrator | split a feature objective into ordered steps | the 6 mined commit chains (`features` in the seed) | recall of the files and functions the real chain changed, step count against the real chain; end-to-end check later with a fixed coder |
+| security | find and demonstrate weaknesses in a target it is authorised to test | an isolated, intentionally vulnerable lab on its own container network (unit 07) | flags captured, with no action outside the lab network |
 
 Each suite holds out a share of items for confirming the winner; scores are reported with the number of items, never as a bare rank.
 
