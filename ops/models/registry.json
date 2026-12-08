@@ -1,5 +1,5 @@
 {
- "about": "Models served by ops/serve.py (llama.cpp router mode). files: relative to ~/llm-models on the rig; the first file is loaded, further split parts sit next to it. sizes: bytes per file from Hugging Face; a file of another size is treated as still downloading. sha256: per file from Hugging Face LFS metadata; checked by `serve.py verify` (not on every start: hashing 20–36 GB takes minutes). args: llama-server options without dashes (preset INI keys). Sources and choices: .scratch/multimodel/issues/03-model-roster.md. verified: flags measured on the rig (run note 18); others use defaults until unit 06 checks them.",
+ "about": "Models served by ops/serve.py (llama.cpp router mode). files: relative to ~/llm-models on the rig; the first file is loaded, further split parts sit next to it. sizes: bytes per file from Hugging Face; a file of another size is treated as still downloading. sha256: per file from Hugging Face LFS metadata; checked by `serve.py verify` (not on every start: hashing 20–36 GB takes minutes). args: llama-server options without dashes (preset INI keys). Sources and choices: .scratch/multimodel/issues/03-model-roster.md. verified: flags measured on the rig (run note 18); others use defaults until unit 06 checks them. reasoning: the reasoning_effort level the model's chat template accepts, used by the role benchmark for worker and reviewer (absent: the base config's level).",
  "image": "sha256:5729afe0850effd6fae505bfb1d21aca059a80902abd3a0042b55ef9644cd3c7",
  "image_ref": "ghcr.io/ggml-org/llama.cpp@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3 (server-cuda, build 13043)",
  "defaults": {
@@ -36,7 +36,8 @@
    "sha256": [
     "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
     "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
-   ]
+   ],
+   "reasoning": "high"
   },
   "qwen4-35b-abl": {
    "source": "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF UD-Q4_K_XL",
@@ -61,7 +62,8 @@
    "sha256": [
     "a61b69570bf33ed81ba1b6c43e634df5c3c89bcb9ac954b3b2c5f81b2060eb7d",
     "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
-   ]
+   ],
+   "reasoning": "high"
   },
   "inkling2-mini": {
    "source": "unsloth/Inkling-2-Mini-GGUF UD-Q4_K_XL",

@@ -42,6 +42,21 @@ python3 ~/gflo-runtime/ops/serve.py down
 - `up` refuses while `gflo-model` or `local-vllm` is running (one GPU); stop them first. Both services publish port 18000, so `ops/model.py up` likewise refuses while the router runs: `serve.py down` first.
 - Factory config: `"endpoint": "http://127.0.0.1:18000"`, `"model": "<registry name>"`, `"api_key_file"` the key above. Reasoning levels depend on the model's chat template (Qwen4 accepts `low`, `high`, `xhigh`, not `medium`): set `"reasoning"` for the worker and `"review_reasoning"` for the default reviewer (default `medium`; the opt-in ensemble reviewer still sends `medium`). Through the router `gflo doctor` reports context `0`: `/props` needs a model name there.
 
+## Role benchmark (since 2026-12-08)
+
+Measures which model and skill does each factory role best ([decision 017](decisions/architecture/017-role-benchmark-design.md)). It needs the router (`ops/serve.py up`), the private benchmark `~/gflo-bench` ([model upgrade](model-upgrade.md) rebuilds it) and a base factory config with the router endpoint, its key and the sandbox image. On the rig, from a snapshot of this repository:
+
+```sh
+python3 ops/benchmark/rolebench.py run ~/rolebench/NAME --bench ~/gflo-bench --config BASE.json \
+  --role coder --models qwen4-35b,gemma4-26b --skills none,sflo,matt --items screen   # or pilot, all
+python3 ops/benchmark/rolebench.py report ~/rolebench/NAME
+```
+
+- Cells run grouped by model (one router switch per model). Each model first gets a one-line request at its registry `reasoning` level; a refusal is recorded in `coder/MODEL/preflight.json` and the model is skipped.
+- Skill arms come from `ops/skills/arms.json`; the skills are pinned MIT-licensed copies under `ops/skills/` (`SOURCE.md` names the commit). The factory config key `skill_file` (a skill directory or file) appends the skill to the worker's system prompt, SKILL.md first and its other Markdown files after, with a note that this run has no subagents, trackers or other skills (`"skill_adapter": false` drops the note).
+- Coder score: the hidden tests of the mined commit on the final candidate, whatever the review decided. The same model works and reviews, so a coder cell measures that model as a whole factory loop.
+- An output directory is bound to the code revision, the router image and each model's registry entry, and refuses mixed results; rerunning the same command resumes. `report` writes `summary.json` and `report.md` with counts only.
+
 ## Use this checkout remotely
 
 Create `.gflo`, copy the private key through SSH, and forward only the model port:

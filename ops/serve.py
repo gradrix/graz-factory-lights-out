@@ -173,6 +173,9 @@ def main():
         registry = json.loads(REGISTRY.read_text())
         missing = render_preset(registry, ROOT)[1]
         names = parsed.models or [n for n in registry['models'] if n not in missing]
+        unknown = [n for n in names if n not in registry['models']]
+        if unknown:
+            parser.error('not in the registry: ' + ', '.join(unknown))
         print(json.dumps({n: verify_files(registry['models'][n], ROOT) for n in names}, indent=2))
         return
     if action == 'up':

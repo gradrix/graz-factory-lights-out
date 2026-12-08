@@ -1,0 +1,8 @@
+{
+ "about": "Skill arms of the role benchmark (docs/decisions/architecture/017-role-benchmark-design.md): for each arm, the pinned skill directory under ops/skills/ given to each role. Arm none gives no skill.",
+ "arms": {
+  "none": {},
+  "sflo": {"coder": "sflo/s-dev", "qa": "sflo/s-qa", "researcher": "sflo/smart-shot", "orchestrator": "sflo/s-waydriver"},
+  "matt": {"coder": "matt/tdd", "qa": "matt/code-review", "researcher": "matt/research", "orchestrator": "matt/to-tickets"}
+ }
+}

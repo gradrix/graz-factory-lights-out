@@ -91,7 +91,7 @@ class ModelWorker:
         trace = root / 'attempts' / str(attempt) / 'trajectory.jsonl'
         trace.parent.mkdir(parents=True, exist_ok=True)
         aids = self.navigation
-        messages = [{'role': 'system', 'content': SYSTEM + guidance(aids, task)},
+        messages = [{'role': 'system', 'content': SYSTEM + guidance(aids, task) + skill_prompt(self.config)},
                     {'role': 'user', 'content': task['objective'] + '\n' + runtime_context(task) + '\nAcceptance commands: ' + json.dumps(task['checks'])}]
         if previous:
             messages.append({'role': 'user', 'content': 'Previous attempt evidence. Repair the retained files:\n' + json.dumps(previous)})
@@ -260,6 +260,29 @@ def navigation_aids(config):
 def maps(task):
     """The map tool parses Python with the sandbox interpreter, so only Python profiles offer it."""
     return ((task.get('environment') or {}).get('profile') or 'python-stdlib') != 'node-ts'
+
+
+SKILL_ADAPTER = ("This run has no subagents, task trackers, other skills, web access or human reviewer in the loop. "
+                 "Where the skill below asks for those, do that part yourself with the tools you have, or skip it. "
+                 "The skill guides how you work; the task contract above still decides what to deliver.")
+
+
+def skill_prompt(config):
+    """Role skill text for the system prompt (role benchmark, decision 017): SKILL.md first, then the other Markdown
+    files of its directory in path order. Empty without `skill_file`; a configured but missing skill is an error."""
+    if not config.get("skill_file"):
+        return ""
+    path = Path(config["skill_file"])
+    if path.is_file():
+        root, files = path.parent, [path]
+    elif (path / "SKILL.md").is_file():
+        root = path
+        files = [path / "SKILL.md"] + sorted(p for p in path.rglob("*.md") if p.name not in ("SKILL.md", "THIRD_PARTY_NOTICES.md"))
+    else:
+        raise ValueError(f"Configured skill not found: {path}")
+    parts = [f"<file path=\"{p.relative_to(root)}\">\n{p.read_text().strip()}\n</file>" for p in files]
+    note = SKILL_ADAPTER + "\n" if config.get("skill_adapter", True) else ""
+    return f"\n\nROLE SKILL ({root.name}). {note}<skill>\n" + "\n".join(parts) + "\n</skill>"
 
 
 def guidance(aids, task):
