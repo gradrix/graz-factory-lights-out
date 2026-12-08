@@ -20,12 +20,16 @@ import expand  # noqa: E402
 import ship  # noqa: E402
 
 
+ARMS = {'raw': ['--raw'], 'expanded': [],  # waydriver: the same expander with the SFLO Waydriver skill appended (user question, unit 19)
+        'waydriver': ['--skill', str(HERE.parents[1] / 'ops' / 'skills' / 'sflo' / 'sflo-waydriver' / 'SKILL.md')]}
+
+
 def cell(name, wish, arm, judges, out, expander, coder, rounds, remote):
     work = out / name / arm
     started = time.time()
     row = {'wish': name, 'arm': arm}
     step = subprocess.run([sys.executable, str(HERE / 'expand.py'), name, wish, str(work), '--config', str(expander)]
-                          + (['--raw'] if arm == 'raw' else []), capture_output=True, text=True)
+                          + ARMS[arm], capture_output=True, text=True)
     row['expand_s'] = round(time.time() - started)
     if step.returncode:
         return dict(row, result='expand_refused', detail=(step.stdout + step.stderr)[-600:])
@@ -36,9 +40,13 @@ def cell(name, wish, arm, judges, out, expander, coder, rounds, remote):
     row['build_s'] = round(time.time() - started) - row['expand_s']
     if built.returncode or not (work / 'task' / 'release' / 'index.html').exists():
         return dict(row, result='not_built', judge_passed=0, judge_failed=None)
-    ok, output = remote.stage(work / 'task' / 'release', judges / name)
-    failed, passed = expand.outcome(output)
-    return dict(row, result='judge_pass' if ok else 'judge_fail', judge_passed=passed, judge_failed=failed)
+    votes = []  # browser judges are not perfectly stable (a dodging button can land where it was): best of three
+    for _ in range(3):
+        ok, output = remote.stage(work / 'task' / 'release', judges / name)
+        votes.append((ok,) + expand.outcome(output))
+    ok = sum(v[0] for v in votes) >= 2
+    return dict(row, result='judge_pass' if ok else 'judge_fail', judge_votes=[v[0] for v in votes],
+                judge_passed=votes[-1][2], judge_failed=votes[-1][1])
 
 
 def main():

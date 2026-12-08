@@ -77,6 +77,18 @@ class ExpandTests(unittest.TestCase):
         self.assertEqual(task['test_command'], task['checks'][0])
         self.assertNotIn('test_a', task['objective'])  # the gate tests are not shown to the coder
 
+    def test_a_skill_is_appended_to_the_expander_instructions(self):
+        seen = []
+
+        class Spy(Client):
+            def request(self, path, body, timeout=None):
+                seen.append(body['messages'][0]['content'])
+                return super().request(path, body, timeout)
+        with tempfile.TemporaryDirectory() as out:
+            spec = expand.expand('date', 'ask her out', out, Spy([SPEC]), Remote('2 failed'), skill='SKILLTEXT')
+        self.assertTrue(seen[0].startswith(expand.SYSTEM) and seen[0].endswith('SKILLTEXT'))
+        self.assertEqual(spec['arm'], 'expanded+skill')
+
     def test_raw_arm_has_only_the_wish_the_hosting_facts_and_a_smoke_gate(self):
         with tempfile.TemporaryDirectory() as out:
             expand.expand('date', 'ask her out', out, Client([]), Remote(''), raw=True)

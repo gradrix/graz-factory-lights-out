@@ -55,7 +55,8 @@ Write for a capable but literal coding model that sees only your objective:
 Tests: Python, pytest-playwright, using the `page` fixture and relative URLs (`page.goto("/")`); for phones create a
 context from the `browser` fixture with is_mobile=True, has_touch=True and navigate to the `base_url` fixture.
 Approach elements like a person: move the mouse in steps (`page.mouse.move(x, y, steps=10)`), tap on phones. For
-time-dependent behaviour use `page.clock.install(...)` and allow one second of drift. Check visible results by text
+time-dependent behaviour use `page.clock.install(...)` and allow one second of drift. Compute every expected number in the test code from the
+inputs (for example `expected = f"{50 * 1.20 / 3:.2f}"`), never as a literal you worked out yourself. Check visible results by text
 or by your element contract. Fail on JavaScript errors (`page.on("pageerror", ...)`). Every test must fail on a
 blank page. 3 to 6 tests.
 
@@ -136,7 +137,7 @@ def write_task(out, name, objective, tests):
     subprocess.run(['git', '-c', 'user.email=factory@gflo', '-c', 'user.name=gflo', 'commit', '-qm', 'start'], cwd=task / 'source', check=True)
 
 
-def expand(name, wish, out, client, remote, raw=False):
+def expand(name, wish, out, client, remote, raw=False, skill=''):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     if raw:
@@ -146,7 +147,7 @@ def expand(name, wish, out, client, remote, raw=False):
         user = f'Wish: {wish}'
         spec, problems = None, None
         for _ in range(2):  # one corrected retry
-            spec = ask(client, SYSTEM, user)
+            spec = ask(client, SYSTEM + skill, user)
             problems = guard(spec, remote)
             if not problems:
                 break
@@ -154,7 +155,7 @@ def expand(name, wish, out, client, remote, raw=False):
                    '\n\nReturn a corrected, complete JSON object.'
         if problems:
             raise SystemExit(f'{name}: expanded spec refused: ' + '; '.join(p[:300] for p in problems))
-        spec.update(arm='expanded', wish=wish)
+        spec.update(arm='expanded' + ('+skill' if skill else ''), wish=wish)
         write_task(out, name, objective_text(spec), spec['tests'])
     (out / 'spec.json').write_text(json.dumps(spec, indent=1) + '\n')
     return spec
@@ -167,10 +168,13 @@ def main():
     parser.add_argument('out')
     parser.add_argument('--config', required=True)
     parser.add_argument('--raw', action='store_true')
+    parser.add_argument('--skill', help='a skill (SKILL.md or its directory) appended to the expander\'s instructions, as role benchmark arms do')
     args = parser.parse_args()
     from gflo.worker import ModelWorker
     client = ModelWorker(json.loads(Path(args.config).read_text()), None)
-    spec = expand(args.name, args.wish, args.out, client, ship.DockerRemote(), raw=args.raw)
+    from gflo.worker import skill_prompt
+    skill = skill_prompt({'skill_file': args.skill}) if args.skill else ''
+    spec = expand(args.name, args.wish, args.out, client, ship.DockerRemote(), raw=args.raw, skill=skill)
     print(json.dumps({k: (v if k != 'tests' else f'{len(v.splitlines())} lines') for k, v in spec.items()}, indent=1)[:3000])
 
 
