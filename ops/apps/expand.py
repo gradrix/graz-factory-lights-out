@@ -65,7 +65,7 @@ Return ONLY a JSON object: {"objective": "...", "steps": ["...", ...], "tests": 
 def ask(client, system, user, timeout=1800):
     body = {'model': client.config['model'], 'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
             'temperature': 0.3, 'max_tokens': 16384, 'reasoning_effort': client.config.get('reasoning', 'medium'),
-            'response_format': {'type': 'json_object'}}
+            'chat_template_kwargs': {'enable_thinking': True}, 'response_format': {'type': 'json_object'}}
     response = client.request('/v1/chat/completions', body, timeout=timeout)
     return json.loads(response['choices'][0]['message']['content'])
 
