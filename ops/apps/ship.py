@@ -147,14 +147,18 @@ class DockerRemote:
         if code:
             raise ShipError(f'switching {host} to {release} failed: {out[-500:]}')
 
-    def public(self, host, tests):
-        url = f'https://{host}/'
-        for _ in range(30):  # the first request of a new name waits for its certificate
-            code, _ = run(['docker', 'run', '--rm', RSYNC_IMAGE, 'sh', '-c', f'wget -q -O /dev/null {url}'], timeout=60)
+    def smoke(self, host, tries=30):
+        """The index answers 200 over HTTPS; the first request of a new name waits for its certificate."""
+        for _ in range(tries):
+            code, _ = run(['docker', 'run', '--rm', RSYNC_IMAGE, 'sh', '-c', f'wget -q -O /dev/null https://{host}/'], timeout=60)
             if code == 0:
-                break
+                return True
             time.sleep(3)
-        return self.e2e(tests, url)
+        return False
+
+    def public(self, host, tests):
+        self.smoke(host)
+        return self.e2e(tests, f'https://{host}/')
 
 
 def ship(name, src, tests, remote, log=LOG, stage_only=False, release=None):
@@ -185,7 +189,7 @@ def ship(name, src, tests, remote, log=LOG, stage_only=False, release=None):
     if ok:
         return record('live', url=f'https://{host}/')
     remote.switch(host, previous)
-    healthy = remote.public(host, tests)[0] if previous else None
+    healthy = remote.smoke(host) if previous else None  # the old release answers; the new tests may not fit it
     record('rolled_back', output=out[-1500:], previous_healthy=healthy)
     raise ShipError(f'end-to-end tests failed on https://{host}/; rolled back to {previous or "offline"}:\n' + out[-3000:])
 

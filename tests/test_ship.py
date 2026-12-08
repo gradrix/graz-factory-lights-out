@@ -68,6 +68,10 @@ class FakeRemote:
         self.events.append('public')
         return self.public_ok.pop(0), 'public output'
 
+    def smoke(self, host):
+        self.events.append('smoke')
+        return True
+
 
 class ShipTests(unittest.TestCase):
     def ship(self, remote, stage_only=False):
@@ -97,10 +101,10 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.log[0]['status'], 'stage_failed')
 
     def test_a_public_failure_rolls_back_to_the_previous_release(self):
-        remote = FakeRemote(current='r1', public_ok=(False, True))
+        remote = FakeRemote(current='r1', public_ok=(False,))
         with self.assertRaises(ship.ShipError):
             self.ship(remote)
-        self.assertEqual(remote.events, ['stage', ('upload', 'r2'), ('switch', 'r2'), 'public', ('switch', 'r1'), 'public'])
+        self.assertEqual(remote.events, ['stage', ('upload', 'r2'), ('switch', 'r2'), 'public', ('switch', 'r1'), 'smoke'])
         self.assertEqual(remote.current, 'r1')
         self.assertEqual(self.log[0]['status'], 'rolled_back')
         self.assertTrue(self.log[0]['previous_healthy'])
