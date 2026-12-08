@@ -176,6 +176,7 @@ class QaTests(unittest.TestCase):
         self.assertEqual(len(seen), 6)
         self.assertEqual(set(seen[0][2]), {'objective', 'patch', 'files'})
         self.assertNotIn('ROLE SKILL', seen[0][1])
+        self.assertIn('reviewed separately', seen[0][1])  # tests are hidden scorers, not part of the QA input
         self.assertIn('ROLE SKILL', seen[3][1])  # the sflo arm's QA skill is in the system prompt
         self.assertEqual({r['id']: r['decision'] for r in rows}, {'t1/mut-1': 'repair', 't1/ref': 'pass', 't2/mut-1': 'repair'})
         self.assertTrue(all(r['located'] for r in rows if r['label'] == 'defective'))

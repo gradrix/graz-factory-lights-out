@@ -143,13 +143,17 @@ def run_coder(bench, out, base, registry, manifest, models, arms, items, subsets
                 drive(bench, group, cell, cell / 'config.json', commits)
 
 
+QA_SCOPE = ('\nScope of this review: only the source files shown. The change\'s tests exist and are reviewed separately, so '
+            'do not report missing or inadequate tests; judge whether the source behaves as the objective requires.')
+
+
 def qa_row(client, config, item_id, item):
     """One review request for one item; the verdict is checked like the factory's reviewer checks it."""
     started = time.time()
     row = {'id': item_id, 'label': item['label'], 'scored': True, 'malformed': False, 'decision': None, 'located': False}
     payload = json.dumps({'objective': item['objective'], 'patch': item['patch'], 'files': item['files']})
     try:
-        verdict = validate(complete(client, REVIEW_SYSTEM + skill_prompt(config), payload, 'qa', timeout=900), item['files'])
+        verdict = validate(complete(client, REVIEW_SYSTEM + QA_SCOPE + skill_prompt(config), payload, 'qa', timeout=900), item['files'])
         row['decision'] = verdict['decision']
         mutation = item.get('mutation')
         row['located'] = bool(mutation) and any(
