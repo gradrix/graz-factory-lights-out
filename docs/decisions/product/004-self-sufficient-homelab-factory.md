@@ -27,6 +27,8 @@ Status: accepted direction, 2026-12-08. Decision maker: the user (answers of 202
 
 **Network zones (agent proposal).** Web research runs in containers with internet egress through a logging proxy and no route to the LAN, so a malicious page cannot steer a model into the lab. Lab operations run in containers with LAN access and no general internet. A model moves information between the zones only as text handed over by the controller.
 
+**Apps, services and demos** (user, 2026-12-08, [ticket 04](../../../.scratch/multimodel/issues/04-apps-and-test-infra.md)). The factory also builds new, useful apps, services and demos, private or public on `<name>.apps.lmgx.site`, deployed through the home-lab apps platform planned in `~/repos/infra-plan` (workload contract with health checks, expiry and cleanup). It gets its own staging environment on the rig, which also serves as the L3 canary. Public exposure follows the security role's test and the platform's security acceptance.
+
 **Security testing.** A security role, benchmarked first on an isolated, intentionally vulnerable lab (containers on their own network, scored by flags found); then used on the user's own hosts, non-destructive scans first. The public azure-vm is tested within Azure's rules for customer penetration testing. Uncensored models are candidates for this role.
 
 ## Consequences
