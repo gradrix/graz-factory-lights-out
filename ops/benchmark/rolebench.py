@@ -1,6 +1,7 @@
 """Role benchmark: every (model, skill) cell of a role on the private benchmark, through the model router (rig).
 
   rolebench.py run OUT --bench BENCH --config BASE --role coder --models A,B --skills none,sflo,matt [--items screen|all]
+  rolebench.py run OUT --bench BENCH --config BASE --role qa --models A,B --skills none,sflo,matt [--qa-items DIR]
   rolebench.py report OUT
 
 Design: docs/decisions/architecture/017-role-benchmark-design.md. Models are registry names (ops/models/registry.json)
@@ -12,8 +13,15 @@ Coder role: the seed's small tasks through ops/delivery/drive.py (arm single); s
 final candidate (hidden_pass), whatever the review decided. The same model works and reviews, so a coder cell measures
 the model as a whole factory loop. OUT/coder/MODEL/SKILL/results.jsonl is resumable; OUT is bound to the code revision
 (from .git, or GFLO_CODE in a git-archive snapshot; unknown is refused), the base config and each model's registry entry,
-and refuses results from another. `report` writes OUT/summary.json and
-OUT/report.md with counts only (no task content).
+and refuses results from another.
+
+QA role: items built by qa_items.py (reference patches labelled correct, one-site mutants that fail the hidden tests
+labelled defective); one review request per item with the factory reviewer's prompt and verdict check (gflo/review.py)
+plus the role skill. Score: correct items accepted and defective items caught (decision repair), reported apart, with
+their mean as `balanced`; malformed verdicts count as neither; `located` counts caught defects whose blocking finding
+points within 3 lines of the mutated line. OUT is also bound to the item set.
+
+`report` writes OUT/summary.json and OUT/report.md with counts only (no task content).
 """
 import argparse
 import json
