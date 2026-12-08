@@ -64,6 +64,9 @@ def up(context, cache=None, runtime=RUNTIME, weights=WEIGHTS):
     required = [ROOT / runtime, *(ROOT / name for name in weights)]
     if not all(p.is_file() for p in required):
         raise RuntimeError(f'Runtime or weights missing under {ROOT}: ' + ', '.join(str(p) for p in required if not p.is_file()))
+    router = inspect('gflo-router')
+    if router and router['State']['Running']:
+        raise RuntimeError('gflo-router holds the GPU and port 18000; stop it first: python3 ops/serve.py down')
     docker('image', 'inspect', IMAGE)
     original = inspect('local-vllm')
     if not original:

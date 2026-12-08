@@ -4,6 +4,7 @@
   serve.py up        write the preset from ops/models/registry.json and (re)start the router
   serve.py down      stop and remove the router container
   serve.py status    container state, served models and their load state, registry models whose files are missing
+  serve.py verify [NAME...]  hash model files against the registry SHA256 (after a download; reads every byte)
 
 Clients pick a model with the request's "model" field (a registry name). The router keeps one model in VRAM
 (--models-max 1) and swaps on demand: about 6 s plus the request with DirectIO and the persistent CUDA kernel cache
@@ -11,6 +12,7 @@ Clients pick a model with the request's "model" field (a registry name). The rou
 Model files live under ~/llm-models (GFLO_MODELS overrides), mounted read-only.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -71,11 +73,27 @@ def render_preset(registry, root):
     return '\n'.join(lines) + '\n', missing
 
 
+def verify_files(model, root):
+    """Each file of a registry model: ok, mismatch (against its recorded SHA256) or missing. Reads every byte."""
+    found = {}
+    for name, digest in zip(model["files"], model["sha256"]):
+        path = Path(root) / name
+        if not path.is_file():
+            found[name] = "missing"
+            continue
+        sha = hashlib.sha256()
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 24), b""):
+                sha.update(block)
+        found[name] = "ok" if sha.hexdigest() == digest else "mismatch"
+    return found
+
+
 def docker_args(registry, root, state):
     return ['run', '-d', '--pull', 'never', '--name', NAME, '--label', OWNER, '--restart', 'unless-stopped',
             '--gpus', 'all', '-p', f'127.0.0.1:{PORT}:8080',
             '-v', f'{root}:{MOUNT}:ro', '-v', f'{state}/models.ini:/run/models.ini:ro',
-            '-v', f'{state}/api-key:/run/api-key:ro', '-v', f'{state}/nvcache:/root/.nv',
+            '-v', f'{state}/api-key:/run/api-key:ro', '-v', f'{state}/nvcache:/root/.nv', '-e', 'CUDA_CACHE_MAXSIZE=4294967296',
             registry['image'], '--models-preset', '/run/models.ini', '--models-max', '1',
             '--host', '0.0.0.0', '--port', '8080', '--api-key-file', '/run/api-key']
 
@@ -147,8 +165,16 @@ def status(missing=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['up', 'down', 'status'])
-    action = parser.parse_args().action
+    parser.add_argument('action', choices=['up', 'down', 'status', 'verify'])
+    parser.add_argument('models', nargs='*', help='verify: registry names (default: all with files present)')
+    parsed = parser.parse_args()
+    action = parsed.action
+    if action == 'verify':
+        registry = json.loads(REGISTRY.read_text())
+        missing = render_preset(registry, ROOT)[1]
+        names = parsed.models or [n for n in registry['models'] if n not in missing]
+        print(json.dumps({n: verify_files(registry['models'][n], ROOT) for n in names}, indent=2))
+        return
     if action == 'up':
         up()
     elif action == 'down':

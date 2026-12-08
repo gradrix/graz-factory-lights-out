@@ -1,5 +1,5 @@
 {
- "about": "Models served by ops/serve.py (llama.cpp router mode). files: relative to ~/llm-models on the rig; the first file is loaded, further split parts sit next to it. sizes: bytes per file from Hugging Face; a file of another size is treated as still downloading. args: llama-server options without dashes (preset INI keys). Sources and choices: .scratch/multimodel/issues/03-model-roster.md. verified: flags measured on the rig (run note 18); others use defaults until unit 06 checks them.",
+ "about": "Models served by ops/serve.py (llama.cpp router mode). files: relative to ~/llm-models on the rig; the first file is loaded, further split parts sit next to it. sizes: bytes per file from Hugging Face; a file of another size is treated as still downloading. sha256: per file from Hugging Face LFS metadata; checked by `serve.py verify` (not on every start: hashing 20–36 GB takes minutes). args: llama-server options without dashes (preset INI keys). Sources and choices: .scratch/multimodel/issues/03-model-roster.md. verified: flags measured on the rig (run note 18); others use defaults until unit 06 checks them.",
  "image": "sha256:5729afe0850effd6fae505bfb1d21aca059a80902abd3a0042b55ef9644cd3c7",
  "image_ref": "ghcr.io/ggml-org/llama.cpp@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3 (server-cuda, build 13043)",
  "defaults": {
@@ -32,6 +32,10 @@
    "sizes": [
     24719106144,
     11520258240
+   ],
+   "sha256": [
+    "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
    ]
   },
   "qwen4-35b-abl": {
@@ -53,6 +57,10 @@
    "sizes": [
     24719106144,
     11520258240
+   ],
+   "sha256": [
+    "a61b69570bf33ed81ba1b6c43e634df5c3c89bcb9ac954b3b2c5f81b2060eb7d",
+    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
    ]
   },
   "inkling2-mini": {
@@ -66,6 +74,9 @@
    },
    "sizes": [
     17629760736
+   ],
+   "sha256": [
+    "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"
    ]
   },
   "inkling2-mini-unc": {
@@ -79,6 +90,9 @@
    },
    "sizes": [
     16525559776
+   ],
+   "sha256": [
+    "36e99f1f56ca33cb356f19d7e3822938f65af1cde978ad13170238928d4c955f"
    ]
   },
   "qwen36-35b": {
@@ -90,6 +104,9 @@
    "args": {},
    "sizes": [
     22853663008
+   ],
+   "sha256": [
+    "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
    ]
   },
   "gemma4-26b": {
@@ -101,6 +118,9 @@
    "args": {},
    "sizes": [
     17010980576
+   ],
+   "sha256": [
+    "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c"
    ]
   },
   "nemotron35-30b": {
@@ -112,6 +132,9 @@
    "args": {},
    "sizes": [
     19789004320
+   ],
+   "sha256": [
+    "d713d93d5c9fc5ee4c3e9db1f04577d58eca4c9af6379de9e55c43cecd7c5491"
    ]
   },
   "seed-oss-36b": {
@@ -125,6 +148,9 @@
    },
    "sizes": [
     22030273696
+   ],
+   "sha256": [
+    "673f7b56ba9ff634e569e38b70c0b8cd52d60819062a1638fa3b3cb7d42e393b"
    ]
   },
   "devstral2-24b": {
@@ -136,6 +162,9 @@
    "args": {},
    "sizes": [
     14506151072
+   ],
+   "sha256": [
+    "b44e34b78180fc3ab1abbe1edad9f1f3926fdca10eed3bfae168b065e683f6cd"
    ]
   },
   "gpt-oss-20b": {
@@ -149,6 +178,9 @@
    },
    "sizes": [
     12109566624
+   ],
+   "sha256": [
+    "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901"
    ]
   },
   "qwen38-27b": {
@@ -160,6 +192,9 @@
    "args": {},
    "sizes": [
     17659407264
+   ],
+   "sha256": [
+    "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211"
    ]
   }
  }

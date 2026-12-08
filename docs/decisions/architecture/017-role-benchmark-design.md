@@ -33,7 +33,7 @@ Results are JSON lines per (role, model, skill, item), resumable; aggregates and
 
 ## Reuse
 
-The coder role reuses `ops/delivery/drive.py` (arms as config overlays, hidden-test scoring) and the GFLO worker and sandbox; QA reuses the reviewer's request shape. New code goes under `gflo/bench/`.
+The coder role reuses `ops/delivery/drive.py` (arms as config overlays, hidden-test scoring) and the GFLO worker and sandbox; QA reuses the reviewer's request shape. The harness is `ops/benchmark/rolebench.py`, next to the model gate whose resumable-results and identity checks it reuses (changed from `gflo/bench/` when unit 02 was sharpened, 2026-12-08); pinned skills under `ops/skills/`.
 
 ## Remaining assumptions
 

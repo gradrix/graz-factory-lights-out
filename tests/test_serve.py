@@ -86,6 +86,19 @@ class PresetTests(unittest.TestCase):
             serve.render_preset(registry, self.root)
 
 
+class VerifyTests(unittest.TestCase):
+    def test_verify_reports_each_file_against_its_recorded_sha256(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "m").mkdir()
+            (Path(root) / "m/a.gguf").write_bytes(b"GGUF-a")
+            (Path(root) / "m/b.gguf").write_bytes(b"GGUF-b")
+            model = {"files": ["m/a.gguf", "m/b.gguf", "m/c.gguf"],
+                     "sha256": [hashlib.sha256(b"GGUF-a").hexdigest(), "0" * 64, "1" * 64]}
+            self.assertEqual(serve.verify_files(model, Path(root)),
+                             {"m/a.gguf": "ok", "m/b.gguf": "mismatch", "m/c.gguf": "missing"})
+
+
 class ContainerTests(unittest.TestCase):
     def test_router_is_loopback_only_authenticated_and_read_only_on_models(self):
         args = serve.docker_args(REGISTRY, Path('/models-root'), Path('/state'))
@@ -103,6 +116,7 @@ class ContainerTests(unittest.TestCase):
     def test_the_cuda_kernel_cache_persists_across_starts(self):
         args = serve.docker_args(REGISTRY, Path('/models-root'), Path('/state'))
         self.assertIn('/state/nvcache:/root/.nv', args)
+        self.assertIn("CUDA_CACHE_MAXSIZE=4294967296", args)  # default cap would evict kernels across a 13-model roster
 
     def test_committed_registry_is_valid_and_pins_an_image_digest(self):
         registry = json.loads(serve.REGISTRY.read_text())
@@ -112,6 +126,9 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual(set(missing), set(registry['models']))
         for name, model in registry['models'].items():
             self.assertEqual(len(model['sizes']), len(model['files']), name)
+            self.assertEqual(len(model['sha256']), len(model['files']), name)
+            for digest in model['sha256']:
+                self.assertRegex(digest, r'^[0-9a-f]{64}$')
 
 
 if __name__ == '__main__':
