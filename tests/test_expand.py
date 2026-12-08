@@ -45,6 +45,18 @@ class GuardTests(unittest.TestCase):
         self.assertIn('no test_', expand.guard(dict(SPEC, tests='x = 1\n'), remote)[0])
         self.assertEqual(remote.staged, [])
 
+    def test_an_unreadable_answer_is_a_refusal_not_a_crash(self):
+        class Cut(Client):
+            def request(self, path, body, timeout=None):
+                self.users.append(body['messages'][1]['content'])
+                if len(self.users) == 1:
+                    return {'choices': [{'message': {'content': '{"objective": "unterminated'}, 'finish_reason': 'length'}]}
+                return super().request(path, body, timeout)
+        client = Cut([SPEC])
+        with tempfile.TemporaryDirectory() as out:
+            expand.expand('date', 'ask her out', out, client, Remote('2 failed'))
+        self.assertIn('finish_reason length', client.users[1])
+
     def test_short_objective_is_refused(self):
         self.assertIn('objective', expand.guard(dict(SPEC, objective='tiny'), Remote('2 failed'))[0])
 

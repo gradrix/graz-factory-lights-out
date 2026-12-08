@@ -64,10 +64,14 @@ Return ONLY a JSON object: {"objective": "...", "steps": ["...", ...], "tests": 
 
 def ask(client, system, user, timeout=1800):
     body = {'model': client.config['model'], 'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
-            'temperature': 0.3, 'max_tokens': 16384, 'reasoning_effort': client.config.get('reasoning', 'medium'),
+            'temperature': 0.3, 'max_tokens': 32768, 'reasoning_effort': client.config.get('reasoning', 'medium'),
             'chat_template_kwargs': {'enable_thinking': True}, 'response_format': {'type': 'json_object'}}
     response = client.request('/v1/chat/completions', body, timeout=timeout)
-    return json.loads(response['choices'][0]['message']['content'])
+    choice = response['choices'][0]
+    try:
+        return json.loads(choice['message']['content'])
+    except (ValueError, TypeError) as error:  # cut off or not JSON: a refusal the expander gets to correct
+        return {'_unreadable': f'answer was not one complete JSON object (finish_reason {choice.get("finish_reason")}): {error}'}
 
 
 def outcome(output):
@@ -78,6 +82,8 @@ def outcome(output):
 
 def guard(spec, remote):
     """Problems with an expanded spec, or [] when it may be built."""
+    if '_unreadable' in spec:
+        return [spec['_unreadable'] + '; keep the objective and tests shorter']
     problems = []
     if not isinstance(spec.get('objective'), str) or len(spec['objective']) < 200:
         problems.append('objective missing or too short')
