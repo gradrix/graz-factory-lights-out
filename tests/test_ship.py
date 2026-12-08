@@ -122,11 +122,41 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(remote.events, ['stage'])
 
 
+class FailureTests(unittest.TestCase):
+    def test_a_hung_command_is_a_failure_not_an_exception(self):
+        code, out = ship.run(['sleep', '5'], timeout=1)
+        self.assertEqual(code, 124)
+        self.assertIn('timed out', out)
+
+    def test_upload_and_rollback_failures_are_logged(self):
+        class Broken(FakeRemote):
+            def upload(self, host, release, src):
+                raise ship.ShipError('upload refused')
+        with tempfile.TemporaryDirectory() as root:
+            src, log = app(root), Path(root) / 'log.jsonl'
+            with self.assertRaises(ship.ShipError):
+                ship.ship('date', src, src, Broken(current='r1'), log, release='r2')
+            self.assertEqual(json.loads(log.read_text())['status'], 'deploy_failed')
+
+        class NoRollback(FakeRemote):
+            def switch(self, host, release):
+                if release == 'r1':
+                    raise ship.ShipError('link refused')
+                super().switch(host, release)
+        with tempfile.TemporaryDirectory() as root:
+            src, log = app(root), Path(root) / 'log.jsonl'
+            with self.assertRaisesRegex(ship.ShipError, 'ROLLBACK FAILED'):
+                ship.ship('date', src, src, NoRollback(current='r1', public_ok=(False,)), log, release='r2')
+            self.assertEqual(json.loads(log.read_text())['status'], 'rollback_failed')
+
+
 class StageConfigTests(unittest.TestCase):
     def test_stage_serves_the_same_content_policy_as_production(self):
         policy = ship.CONTENT_POLICY
         self.assertIn(policy, ship.stage_caddyfile())
         self.assertIn("script-src 'self'", policy)
+        for header in ('Strict-Transport-Security', 'Permissions-Policy', 'X-Content-Type-Options', 'Referrer-Policy'):
+            self.assertIn(header, ship.stage_caddyfile())  # same headers as production (home-lab Caddyfile.j2)
         self.assertNotIn('unsafe-eval', policy)
 
 

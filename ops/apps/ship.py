@@ -75,12 +75,16 @@ def validate(name, src):
 def stage_caddyfile():
     return ('{\n    admin off\n    auto_https off\n}\n:8080 {\n    header {\n'
             f'        Content-Security-Policy "{CONTENT_POLICY}"\n'
-            '        X-Content-Type-Options nosniff\n        Referrer-Policy no-referrer\n        -Server\n    }\n'
+            '        Strict-Transport-Security "max-age=31536000"\n        X-Content-Type-Options nosniff\n        Referrer-Policy no-referrer\n'
+            '        Permissions-Policy "camera=(), microphone=(), geolocation=()"\n        -Server\n    }\n'
             '    @write not method GET HEAD\n    respond @write 405\n    root * /srv/app\n    file_server\n}\n')
 
 
 def run(command, timeout=600):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:  # a hung test run counts as a failure, so rollback still happens
+        return 124, f'timed out after {timeout} s: ' + str(error.stdout or '')[-2000:]
     return result.returncode, (result.stdout + result.stderr)[-4000:]
 
 
@@ -131,7 +135,8 @@ class DockerRemote:
         with tempfile.TemporaryDirectory() as scratch:
             target = Path(scratch) / host / 'releases' / release
             shutil.copytree(src, target)
-            code, out = self.rsync('-r', '--chmod=D755,F644', '/up/', f'{SERVER}:/', mounts=[(scratch, '/up')])
+            # Only HOST/ is synced (never the app root itself), world-readable: apps-web serves as an unprivileged user.
+            code, out = self.rsync('-r', '-p', '--chmod=D755,F644', f'/up/{host}/', f'{SERVER}:/{host}/', mounts=[(scratch, '/up')])
         if code:
             raise ShipError(f'upload failed: {out[-500:]}')
 
@@ -184,12 +189,20 @@ def ship(name, src, tests, remote, log=None, stage_only=False, release=None):
     release = release or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     previous = remote.read_current(host)
     entry.update(release=release, previous=previous)
-    remote.upload(host, release, src)
-    remote.switch(host, release)
+    try:
+        remote.upload(host, release, src)
+        remote.switch(host, release)
+    except ShipError as error:  # nothing switched, or the switch itself failed: the live release is unchanged
+        record('deploy_failed', output=str(error)[-1500:])
+        raise
     ok, out = remote.public(host, tests)
     if ok:
         return record('live', url=f'https://{host}/')
-    remote.switch(host, previous)
+    try:
+        remote.switch(host, previous)
+    except ShipError as error:
+        record('rollback_failed', output=(out[-800:] + '\n' + str(error))[-1500:])
+        raise ShipError(f'ROLLBACK FAILED for https://{host}/: release {release} may still be live: {error}') from error
     healthy = remote.smoke(host) if previous else None  # the old release answers; the new tests may not fit it
     record('rolled_back', output=out[-1500:], previous_healthy=healthy)
     raise ShipError(f'end-to-end tests failed on https://{host}/; rolled back to {previous or "offline"}:\n' + out[-3000:])
