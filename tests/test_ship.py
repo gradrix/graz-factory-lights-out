@@ -1,0 +1,130 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from ops.apps import ship
+
+
+def app(root, files=None):
+    src = Path(root) / 'src'
+    src.mkdir()
+    for name, text in (files or {'index.html': '<!doctype html><title>t</title>', 'app.js': 'x()', 'style.css': 'a{}'}).items():
+        path = src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return src
+
+
+class ValidateTests(unittest.TestCase):
+    def test_a_plain_static_app_passes(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(sorted(ship.validate('date', app(root))), ['app.js', 'index.html', 'style.css'])
+
+    def test_unsafe_or_unexpected_content_is_refused(self):
+        cases = {'missing index': {'app.js': 'x'}, 'server code': {'index.html': 'x', 'server.py': 'x'},
+                 'hidden file': {'index.html': 'x', '.env': 'K=1'}, 'nested hidden': {'index.html': 'x', 'a/.git/config': 'x'}}
+        for label, files in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as root, self.assertRaises(ship.ShipError):
+                ship.validate('date', app(root, files))
+
+    def test_symlinks_and_bad_names_are_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            src = app(root)
+            os.symlink('/etc/passwd', src / 'passwd.txt')
+            with self.assertRaises(ship.ShipError):
+                ship.validate('date', src)
+        for name in ('Date', 'a.b', '-x', 'x' * 40, 'api'):
+            with self.subTest(name), tempfile.TemporaryDirectory() as root, self.assertRaises(ship.ShipError):
+                ship.validate(name, app(root))
+
+    def test_size_limit(self):
+        with tempfile.TemporaryDirectory() as root, self.assertRaises(ship.ShipError):
+            ship.validate('date', app(root, {'index.html': 'x' * (ship.MAX_BYTES + 1)}))
+
+
+class FakeRemote:
+    """Stands in for docker, rsync and the e2e runs; records the order of effects."""
+    def __init__(self, current=None, stage_ok=True, public_ok=(True,)):
+        self.current, self.stage_ok, self.public_ok = current, stage_ok, list(public_ok)
+        self.events = []
+
+    def stage(self, src, tests):
+        self.events.append('stage')
+        return self.stage_ok, 'stage output'
+
+    def read_current(self, host):
+        return self.current
+
+    def upload(self, host, release, src):
+        self.events.append(('upload', release))
+
+    def switch(self, host, release):
+        self.events.append(('switch', release))
+        self.current = release
+
+    def public(self, host, tests):
+        self.events.append('public')
+        return self.public_ok.pop(0), 'public output'
+
+
+class ShipTests(unittest.TestCase):
+    def ship(self, remote, stage_only=False):
+        with tempfile.TemporaryDirectory() as root:
+            src, tests = app(root), Path(root) / 'tests'
+            tests.mkdir()
+            (tests / 'test_app.py').write_text('def test_x(): pass\n')
+            log = Path(root) / 'deploys.jsonl'
+            try:
+                return ship.ship('date', src, tests, remote, log, stage_only=stage_only, release='r2')
+            finally:
+                self.log = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_a_good_release_goes_live_after_both_test_runs(self):
+        remote = FakeRemote(current='r1')
+        result = self.ship(remote)
+        self.assertEqual(remote.events, ['stage', ('upload', 'r2'), ('switch', 'r2'), 'public'])
+        self.assertEqual(result['status'], 'live')
+        self.assertEqual(result['url'], 'https://date.apps.lmgx.site/')
+        self.assertEqual(self.log[0]['previous'], 'r1')
+
+    def test_a_stage_failure_never_reaches_production(self):
+        remote = FakeRemote(current='r1', stage_ok=False)
+        with self.assertRaises(ship.ShipError):
+            self.ship(remote)
+        self.assertEqual(remote.events, ['stage'])
+        self.assertEqual(self.log[0]['status'], 'stage_failed')
+
+    def test_a_public_failure_rolls_back_to_the_previous_release(self):
+        remote = FakeRemote(current='r1', public_ok=(False, True))
+        with self.assertRaises(ship.ShipError):
+            self.ship(remote)
+        self.assertEqual(remote.events, ['stage', ('upload', 'r2'), ('switch', 'r2'), 'public', ('switch', 'r1'), 'public'])
+        self.assertEqual(remote.current, 'r1')
+        self.assertEqual(self.log[0]['status'], 'rolled_back')
+        self.assertTrue(self.log[0]['previous_healthy'])
+
+    def test_a_failed_first_release_is_taken_offline(self):
+        remote = FakeRemote(current=None, public_ok=(False,))
+        with self.assertRaises(ship.ShipError):
+            self.ship(remote)
+        self.assertEqual(remote.events[-1], ('switch', None))
+        self.assertIsNone(remote.current)
+
+    def test_stage_only_stops_before_production(self):
+        remote = FakeRemote(current='r1')
+        self.assertEqual(self.ship(remote, stage_only=True)['status'], 'staged')
+        self.assertEqual(remote.events, ['stage'])
+
+
+class StageConfigTests(unittest.TestCase):
+    def test_stage_serves_the_same_content_policy_as_production(self):
+        policy = ship.CONTENT_POLICY
+        self.assertIn(policy, ship.stage_caddyfile())
+        self.assertIn("script-src 'self'", policy)
+        self.assertNotIn('unsafe-eval', policy)
+
+
+if __name__ == '__main__':
+    unittest.main()
