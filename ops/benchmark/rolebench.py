@@ -203,8 +203,8 @@ def rate(part, whole):
 
 def qa_summary(found):
     scored = [r for r in found if r['scored'] and not r['malformed']]
-    correct = [r for r in found if r['label'] == 'correct']
-    defective = [r for r in found if r['label'] == 'defective']
+    correct = [r for r in found if r['label'] == 'correct' and r['scored']]  # unscored rows are asked again, not counted
+    defective = [r for r in found if r['label'] == 'defective' and r['scored']]
     accepted = sum(r['decision'] == 'pass' for r in correct)
     caught = sum(r['decision'] == 'repair' for r in defective)
     times = [r['elapsed_s'] for r in found if r['scored']]
