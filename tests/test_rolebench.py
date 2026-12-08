@@ -186,6 +186,7 @@ class QaTests(unittest.TestCase):
             self.run_qa(out, answers)
             rows = {json.loads(l)['id']: json.loads(l) for l in (Path(out) / 'qa/m1/none/results.jsonl').read_text().splitlines()}
             self.assertTrue(rows['t1/ref']['malformed'])
+            self.assertEqual(rows['t1/ref']['reason'], 'Invalid review schema')
             self.assertFalse(rows['t1/mut-1']['scored'])
             answers['x = 2\ny = 2\np'] = verdict('repair', line=9 if False else 2)
             seen = self.run_qa(out, answers)

@@ -155,8 +155,8 @@ def qa_row(client, config, item_id, item):
         row['located'] = bool(mutation) and any(
             f['severity'] in ('critical', 'major') and f['path'] == mutation['path'] and abs(f['line'] - mutation['line']) <= 3
             for f in verdict['findings'])
-    except (MalformedVerdict, ValueError):
-        row['malformed'] = True
+    except (MalformedVerdict, ValueError) as error:  # the controller's own message, never task content
+        row.update(malformed=True, reason=str(error)[:120])
     except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
         row.update(scored=False, error=str(error)[:300])
     row['elapsed_s'] = round(time.time() - started, 1)
