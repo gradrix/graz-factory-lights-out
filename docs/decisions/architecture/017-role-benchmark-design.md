@@ -26,7 +26,7 @@ Each suite holds out a share of items for confirming the winner; scores are repo
 
 One model at a time on one GPU, so the matrix runs grouped by model (no switch per item).
 
-1. **Screen**: every model, skill `none`, every role, a fixed subset (coder 8 tasks). Purpose: drop models that are clearly behind.
+1. **Screen**: skill `none`. The single-request roles (QA, researcher, orchestrator) on every roster model; then the coder role (8 tasks) on the best 6 by those scores plus the coding specialists. Purpose: drop models that are clearly behind. Roster: two tiers, fits-in-VRAM and MoE-with-experts-in-RAM (ticket 03, widened after the user's correction 2026-12-08).
 2. **Full**: the top models per role (at most 3), all skill arms, full suites, one repeat of any cell within one item of the leader.
 
 Results are JSON lines per (role, model, skill, item), resumable; aggregates and per-role tables are committed, task content and transcripts stay on the rig.
