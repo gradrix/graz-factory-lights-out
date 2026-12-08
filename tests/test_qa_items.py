@@ -60,10 +60,10 @@ class BuildTests(unittest.TestCase):
         root = Path(self.tmp.name)
         self.bench = root / 'bench'
         mined = self.bench / 'small/mined-x/a1'
-        (mined / 'base/svc').mkdir(parents=True)
-        (mined / 'commit/svc').mkdir(parents=True)
-        (mined / 'base/svc/calc.py').write_text(BASE)
-        (mined / 'commit/svc/calc.py').write_text(AFTER)
+        (mined / 'base').mkdir(parents=True)  # mined trees start at the task's subdir
+        (mined / 'commit').mkdir(parents=True)
+        (mined / 'base/calc.py').write_text(BASE)
+        (mined / 'commit/calc.py').write_text(AFTER)
         (mined / 'record.json').write_text(json.dumps({'subdir': 'svc', 'source_files': ['calc.py']}))
         task = self.bench / 'small/tasks-x/a1'
         (task / 'repo').mkdir(parents=True)
@@ -102,6 +102,13 @@ class BuildTests(unittest.TestCase):
             counts = qa_items.build(self.bench, self.out, Path('/store'))
         self.assertEqual(counts['a1'], {'skipped': 'reference fails its hidden tests'})
         self.assertFalse(list((self.out / 'a1').glob('*-*.json')))
+
+    def test_source_files_missing_from_the_mined_trees_stop_the_build(self):
+        (self.bench / 'small/mined-x/a1/commit/calc.py').unlink()
+        (self.bench / 'small/mined-x/a1/base/calc.py').unlink()
+        with patch.object(qa_items, 'score_tree') as scored, self.assertRaises(SystemExit):
+            qa_items.build(self.bench, self.out, Path('/store'))
+        scored.assert_not_called()
 
     def test_a_built_task_is_not_rebuilt(self):
         with patch.object(qa_items, 'score_tree', side_effect=self.fake_score(lambda source: source == AFTER)) as scored:

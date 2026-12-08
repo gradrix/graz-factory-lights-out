@@ -140,5 +140,70 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn('a1', json.dumps(summary))
 
 
+ITEMS = {'t1/ref': {'commit': 't1', 'label': 'correct', 'objective': 'o', 'patch': 'p', 'files': {'a.py': 'x = 1\ny = 2\n'}},
+         't1/mut-1': {'commit': 't1', 'label': 'defective', 'objective': 'o', 'patch': 'p', 'files': {'a.py': 'x = 2\ny = 2\n'},
+                      'mutation': {'path': 'a.py', 'line': 1, 'kind': 'constant'}},
+         't2/mut-1': {'commit': 't2', 'label': 'defective', 'objective': 'o', 'patch': 'p', 'files': {'a.py': 'x = 2\ny = 2\n'},
+                      'mutation': {'path': 'a.py', 'line': 1, 'kind': 'constant'}}}
+
+
+def verdict(decision, line=1):
+    findings = [] if decision != 'repair' else [{'severity': 'major', 'path': 'a.py', 'line': line, 'evidence': 'e', 'repair': 'r'}]
+    return {'decision': decision, 'findings': findings, 'question': 'q' if decision == 'needs_input' else ''}
+
+
+class QaTests(unittest.TestCase):
+    def run_qa(self, out, answers, arms=('none',), models=('m1',)):
+        seen = []
+        def complete(client, system, payload, phase, timeout=120):
+            seen.append((client.config['model'], system, json.loads(payload)))
+            answer = answers[json.loads(payload)['files']['a.py'] + json.loads(payload)['patch']]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.object(rolebench, 'code_revision', return_value='c1'), \
+                patch.object(rolebench, 'preflight', side_effect=lambda config: None), \
+                patch.object(rolebench, 'complete', side_effect=complete), \
+                patch.object(rolebench.qa_items, 'load', return_value=sorted(ITEMS.items())):
+            rolebench.run_qa(Path('/items'), Path(out), BASE, REGISTRY, list(models), list(arms))
+        return seen
+
+    def test_each_item_gets_one_review_request_with_objective_patch_and_files(self):
+        answers = {'x = 1\ny = 2\np': verdict('pass'), 'x = 2\ny = 2\np': verdict('repair')}
+        with tempfile.TemporaryDirectory() as out:
+            seen = self.run_qa(out, answers, arms=('none', 'sflo'))
+            rows = [json.loads(l) for l in (Path(out) / 'qa/m1/none/results.jsonl').read_text().splitlines()]
+        self.assertEqual(len(seen), 6)
+        self.assertEqual(set(seen[0][2]), {'objective', 'patch', 'files'})
+        self.assertNotIn('ROLE SKILL', seen[0][1])
+        self.assertIn('ROLE SKILL', seen[3][1])  # the sflo arm's QA skill is in the system prompt
+        self.assertEqual({r['id']: r['decision'] for r in rows}, {'t1/mut-1': 'repair', 't1/ref': 'pass', 't2/mut-1': 'repair'})
+        self.assertTrue(all(r['located'] for r in rows if r['label'] == 'defective'))
+
+    def test_malformed_answers_and_errors_are_kept_apart_and_a_rerun_resumes(self):
+        answers = {'x = 1\ny = 2\np': {'decision': 'maybe'}, 'x = 2\ny = 2\np': RuntimeError('HTTP 500')}
+        with tempfile.TemporaryDirectory() as out:
+            self.run_qa(out, answers)
+            rows = {json.loads(l)['id']: json.loads(l) for l in (Path(out) / 'qa/m1/none/results.jsonl').read_text().splitlines()}
+            self.assertTrue(rows['t1/ref']['malformed'])
+            self.assertFalse(rows['t1/mut-1']['scored'])
+            answers['x = 2\ny = 2\np'] = verdict('repair', line=9 if False else 2)
+            seen = self.run_qa(out, answers)
+            summary = rolebench.summarize(Path(out))['qa']['m1']['none']
+        self.assertEqual(len(seen), 2)  # only the unscored items are asked again
+        self.assertEqual(summary, {'correct': 1, 'accepted_correct': 0, 'defective': 2, 'caught': 2, 'located': 2,
+                                   'needs_input': 0, 'malformed': 1, 'unscored': 0, 'balanced': 0.5, 'median_s': summary['median_s']})
+
+    def test_items_are_bound_to_the_output_directory(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.run_qa(out, {'x = 1\ny = 2\np': verdict('pass'), 'x = 2\ny = 2\np': verdict('repair')})
+            changed = dict(ITEMS)
+            changed.pop('t2/mut-1')
+            with patch.object(rolebench, 'code_revision', return_value='c1'), \
+                    patch.object(rolebench.qa_items, 'load', return_value=sorted(changed.items())), \
+                    self.assertRaises(SystemExit):
+                rolebench.run_qa(Path('/items'), Path(out), BASE, REGISTRY, ['m1'], ['none'])
+
+
 if __name__ == '__main__':
     unittest.main()

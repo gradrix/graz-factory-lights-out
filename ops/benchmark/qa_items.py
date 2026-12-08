@@ -89,14 +89,15 @@ def build_task(bench, group, commit, out, store, per_task, tries):
     mined, tasks = bench / group['mined'], bench / group['tasks']
     record = json.loads((mined / commit / 'record.json').read_text())
     objective = json.loads((tasks / commit / 'task.json').read_text())['objective']
-    sub = '' if record['subdir'] == '.' else record['subdir'] + '/'
     before, after = {}, {}
     for path in record['source_files']:
-        old, new = mined / commit / 'base' / (sub + path), mined / commit / 'commit' / (sub + path)
+        old, new = mined / commit / 'base' / path, mined / commit / 'commit' / path  # trees start at the task's subdir
         if old.exists():
             before[path] = old.read_text()
         if new.exists():
             after[path] = new.read_text()
+    if not after or after == before:
+        raise SystemExit(f'{commit}: the commit source files were not found under {mined / commit}; check the record paths')
     with tempfile.TemporaryDirectory() as scratch:
         def hidden_pass(files, name):
             tree = candidate_tree(tasks / commit / 'repo', files, Path(scratch) / name)

@@ -18,8 +18,10 @@ OUT/report.md with counts only (no task content).
 import argparse
 import json
 from pathlib import Path
+import hashlib
 import statistics
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -28,9 +30,13 @@ REPO = HERE.parents[1]
 SKILLS = REPO / 'ops' / 'skills'
 REGISTRY = REPO / 'ops' / 'models' / 'registry.json'
 SUBSETS = HERE / 'rolebench.json'
-ROLES = ('coder',)
+ROLES = ('coder', 'qa')
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO))
 from gate import code_revision, drive as gate_drive, rows  # noqa: E402
+import qa_items  # noqa: E402
+from gflo.review import SYSTEM as REVIEW_SYSTEM, MalformedVerdict, complete, validate  # noqa: E402
+from gflo.worker import ModelWorker, skill_prompt  # noqa: E402
 
 
 def cell_config(base, registry, model, role, arm):
@@ -58,8 +64,8 @@ def coder_groups(manifest, items, subsets):
     return groups
 
 
-def claim(out, registry, models, base):
-    """Bind OUT to the code revision, the base config and each model's registry entry (plus the router image)."""
+def claim(out, registry, models, base, inputs=None):
+    """Bind OUT to the code revision, the base config, each model's registry entry, the router image and role inputs."""
     code = code_revision()
     if code == 'unknown':
         raise SystemExit('code revision unknown (no .git here): set GFLO_CODE to the snapshot commit, as ops/rig_rolebench.sh does')
@@ -72,6 +78,9 @@ def claim(out, registry, models, base):
         entry = registry['models'][model]
         if identity['models'].setdefault(model, entry) != entry:
             raise SystemExit(f'{out} holds results for another registry entry of {model}; use a new OUT')
+    for name, value in (inputs or {}).items():
+        if identity.setdefault('inputs', {}).setdefault(name, value) != value:
+            raise SystemExit(f'{out} holds results for other {name}; use a new OUT')
     path.write_text(json.dumps(identity, indent=1) + '\n')
 
 
@@ -93,41 +102,130 @@ def drive(bench, group, cell, config, commits):
     gate_drive(bench, group, cell, config, commits, 'single')
 
 
+def ready(out, role, model, config):
+    """Preflight one model; a refusal is recorded in OUT/ROLE/MODEL/preflight.json and the matrix goes on."""
+    record = out / role / model / 'preflight.json'
+    try:
+        preflight(config)
+    except Exception as error:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({'error': str(error)[:1000]}, indent=1) + '\n')
+        print(f'{model}: preflight failed, skipped: {error}', flush=True)
+        return False
+    record.unlink(missing_ok=True)  # a pass on rerun clears an old failure
+    return True
+
+
+def cell_dir(out, role, model, arm, config):
+    cell = out / role / model / arm
+    cell.mkdir(parents=True, exist_ok=True)
+    (cell / 'config.json').write_text(json.dumps(config, indent=1) + '\n')
+    return cell
+
+
 def run_coder(bench, out, base, registry, manifest, models, arms, items, subsets):
     claim(out, registry, models, base)
     groups = coder_groups(manifest, items, subsets)
     for model in models:
-        first = cell_config(base, registry, model, 'coder', arms[0])
-        try:
-            preflight(first)
-        except Exception as error:  # a refused model is recorded and the matrix goes on
-            (out / 'coder' / model).mkdir(parents=True, exist_ok=True)
-            (out / 'coder' / model / 'preflight.json').write_text(json.dumps({'error': str(error)[:1000]}, indent=1) + '\n')
-            print(f'{model}: preflight failed, skipped: {error}', flush=True)
+        if not ready(out, 'coder', model, cell_config(base, registry, model, 'coder', arms[0])):
             continue
-        (out / 'coder' / model / 'preflight.json').unlink(missing_ok=True)  # a pass on rerun clears an old failure
         for arm in arms:
-            cell = out / 'coder' / model / arm
-            cell.mkdir(parents=True, exist_ok=True)
-            config = cell / 'config.json'
-            config.write_text(json.dumps(cell_config(base, registry, model, 'coder', arm), indent=1) + '\n')
+            cell = cell_dir(out, 'coder', model, arm, cell_config(base, registry, model, 'coder', arm))
             for group, commits in groups:
-                drive(bench, group, cell, config, commits)
+                drive(bench, group, cell, cell / 'config.json', commits)
+
+
+def qa_row(client, config, item_id, item):
+    """One review request for one item; the verdict is checked like the factory's reviewer checks it."""
+    started = time.time()
+    row = {'id': item_id, 'label': item['label'], 'scored': True, 'malformed': False, 'decision': None, 'located': False}
+    payload = json.dumps({'objective': item['objective'], 'patch': item['patch'], 'files': item['files']})
+    try:
+        verdict = validate(complete(client, REVIEW_SYSTEM + skill_prompt(config), payload, 'qa', timeout=900), item['files'])
+        row['decision'] = verdict['decision']
+        mutation = item.get('mutation')
+        row['located'] = bool(mutation) and any(
+            f['severity'] in ('critical', 'major') and f['path'] == mutation['path'] and abs(f['line'] - mutation['line']) <= 3
+            for f in verdict['findings'])
+    except (MalformedVerdict, ValueError):
+        row['malformed'] = True
+    except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
+        row.update(scored=False, error=str(error)[:300])
+    row['elapsed_s'] = round(time.time() - started, 1)
+    return row
+
+
+def run_qa(items_dir, out, base, registry, models, arms):
+    items = qa_items.load(items_dir)
+    digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
+    claim(out, registry, models, base, {'qa_items': digest})
+    for model in models:
+        if not ready(out, 'qa', model, cell_config(base, registry, model, 'qa', arms[0])):
+            continue
+        for arm in arms:
+            config = cell_config(base, registry, model, 'qa', arm)
+            cell = cell_dir(out, 'qa', model, arm, config)
+            results = cell / 'results.jsonl'
+            done = {r['id'] for r in qa_rows(results) if r['scored']}
+            client = ModelWorker(config, None)
+            for item_id, item in items:
+                if item_id not in done:
+                    with results.open('a') as stream:
+                        stream.write(json.dumps(qa_row(client, config, item_id, item)) + '\n')
+
+
+def qa_rows(path):
+    latest = {}
+    for row in map(json.loads, path.read_text().splitlines() if path.exists() else []):
+        latest[row['id']] = row  # a re-asked item's last row counts
+    return list(latest.values())
+
+
+def rate(part, whole):
+    return part / whole if whole else 0.0
+
+
+def qa_summary(found):
+    scored = [r for r in found if r['scored'] and not r['malformed']]
+    correct = [r for r in found if r['label'] == 'correct']
+    defective = [r for r in found if r['label'] == 'defective']
+    accepted = sum(r['decision'] == 'pass' for r in correct)
+    caught = sum(r['decision'] == 'repair' for r in defective)
+    times = [r['elapsed_s'] for r in found if r['scored']]
+    return {'correct': len(correct), 'accepted_correct': accepted, 'defective': len(defective), 'caught': caught,
+            'located': sum(r['located'] for r in defective), 'needs_input': sum(r['decision'] == 'needs_input' for r in scored),
+            'malformed': sum(r['malformed'] for r in found), 'unscored': sum(not r['scored'] for r in found),
+            'balanced': round((rate(accepted, len(correct)) + rate(caught, len(defective))) / 2, 3),
+            'median_s': round(statistics.median(times)) if times else None}
 
 
 def summarize(out):
     summary = {}
     for results in sorted(Path(out).glob('*/*/*/results.jsonl')):
         cell = results.parent
-        found = rows(results)
-        times = [r['elapsed_s'] for r in found if isinstance(r.get('elapsed_s'), (int, float))]
-        summary.setdefault(cell.parent.parent.name, {}).setdefault(cell.parent.name, {})[cell.name] = {
-            'items': len(found), 'hidden_pass': sum(bool(r.get('hidden_pass')) for r in found if r.get('scored')),
-            'delivered': sum(bool(r.get('delivered')) for r in found if r.get('scored')),
-            'false_accepts': sum(bool(r.get('false_accept')) for r in found if r.get('scored')),
-            'unscored': sum(not r.get('scored') for r in found),
-            'median_s': round(statistics.median(times)) if times else None}
+        role = cell.parent.parent.name
+        if role == 'qa':
+            value = qa_summary(qa_rows(results))
+        else:
+            found = rows(results)
+            times = [r['elapsed_s'] for r in found if isinstance(r.get('elapsed_s'), (int, float))]
+            value = {'items': len(found), 'hidden_pass': sum(bool(r.get('hidden_pass')) for r in found if r.get('scored')),
+                     'delivered': sum(bool(r.get('delivered')) for r in found if r.get('scored')),
+                     'false_accepts': sum(bool(r.get('false_accept')) for r in found if r.get('scored')),
+                     'unscored': sum(not r.get('scored') for r in found),
+                     'median_s': round(statistics.median(times)) if times else None}
+        summary.setdefault(role, {}).setdefault(cell.parent.name, {})[cell.name] = value
     return summary
+
+
+TABLES = {
+    'coder': (['Hidden tests pass', 'Delivered', 'False accepts', 'Unscored', 'Median s'],
+              lambda s: [s['items'], s['hidden_pass'], s['delivered'], s['false_accepts'], s['unscored'], s['median_s']], 'Items'),
+    'qa': (['Correct accepted', 'Defects caught', 'Located', 'Needs input', 'Malformed', 'Unscored', 'Balanced', 'Median s'],
+           lambda s: [f'{s["correct"]}/{s["defective"]}', f'{s["accepted_correct"]}/{s["correct"]}', f'{s["caught"]}/{s["defective"]}',
+                      s['located'], s['needs_input'], s['malformed'], s['unscored'], s['balanced'], s['median_s']],
+           'Items (correct/defective)'),
+}
 
 
 def report(out):
@@ -135,14 +233,14 @@ def report(out):
     summary = summarize(out)
     lines = []
     for role, models in summary.items():
-        lines += [f'## {role}', '', '| Model | Skill | Items | Hidden tests pass | Delivered | False accepts | Unscored | Median s |',
-                  '|---|---|---|---|---|---|---|---|']
+        columns, values, items = TABLES[role]
+        lines += [f'## {role}', '', '| Model | Skill | ' + ' | '.join([items] + columns) + ' |',
+                  '|' + '---|' * (len(columns) + 3)]
         for model, cells in models.items():
             for arm, s in cells.items():
-                lines.append(f'| {model} | {arm} | {s["items"]} | {s["hidden_pass"]} | {s["delivered"]} | '
-                             f'{s["false_accepts"]} | {s["unscored"]} | {s["median_s"]} |')
+                lines.append(f'| {model} | {arm} | ' + ' | '.join(str(v) for v in values(s)) + ' |')
         lines.append('')
-    skipped = sorted(p.parent.name for p in out.glob('*/*/preflight.json'))
+    skipped = sorted(f'{p.parent.name} ({p.parent.parent.name})' for p in out.glob('*/*/preflight.json'))
     if skipped:
         lines.append('Skipped at preflight: ' + ', '.join(skipped))
     (out / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
@@ -160,17 +258,22 @@ def main():
     running.add_argument('--role', choices=ROLES, default='coder')
     running.add_argument('--models', required=True)
     running.add_argument('--skills', default='none')
-    running.add_argument("--items", default="screen", help="all, or a subset named in ops/benchmark/rolebench.json (screen, pilot)")
+    running.add_argument('--items', default='screen', help='coder: all, or a subset named in ops/benchmark/rolebench.json (screen, pilot)')
+    running.add_argument('--qa-items', help='qa: directory built by qa_items.py build (default: BENCH/../rolebench/qa-items)')
     reporting = sub.add_parser('report')
     reporting.add_argument('out')
     args = parser.parse_args()
     if args.command == 'report':
         report(args.out)
         return
-    bench = Path(args.bench).resolve()
-    run_coder(bench, Path(args.out).resolve(), json.loads(Path(args.config).read_text()), json.loads(REGISTRY.read_text()),
-              json.loads((bench / 'manifest.json').read_text()), args.models.split(','), args.skills.split(','),
-              args.items, json.loads(SUBSETS.read_text()))
+    bench, out = Path(args.bench).resolve(), Path(args.out).resolve()
+    base, registry = json.loads(Path(args.config).read_text()), json.loads(REGISTRY.read_text())
+    models, arms = args.models.split(','), args.skills.split(',')
+    if args.role == 'qa':
+        run_qa(Path(args.qa_items or bench.parent / 'rolebench' / 'qa-items'), out, base, registry, models, arms)
+    else:
+        run_coder(bench, out, base, registry, json.loads((bench / 'manifest.json').read_text()), models, arms,
+                  args.items, json.loads(SUBSETS.read_text()))
 
 
 if __name__ == '__main__':
