@@ -203,11 +203,22 @@ def words(text):
     return ' '.join(re.sub(r'[^a-z0-9.]+', ' ', str(text).lower()).split())
 
 
+def canonical(value):
+    """Literal value with its types (False is not 0) and dicts and sets independent of order."""
+    if isinstance(value, dict):
+        return ('dict', sorted((repr(canonical(k)), repr(canonical(v))) for k, v in value.items()))
+    if isinstance(value, (set, frozenset)):
+        return (type(value).__name__, sorted(repr(canonical(v)) for v in value))
+    if isinstance(value, (list, tuple)):
+        return (type(value).__name__, [canonical(v) for v in value])
+    return (type(value).__name__, repr(value))
+
+
 def as_literal(text):
-    """Comparable form of a literal answer: repr keeps False apart from 0 and True from 1."""
+    """Comparable form of a literal answer (see canonical)."""
     text = str(text).strip().strip('`').strip()
     try:
-        return ('lit', repr(ast.literal_eval(text)))
+        return ('lit', canonical(ast.literal_eval(text)))
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
         return ('text', text)
 
@@ -240,7 +251,7 @@ def title(text):
     """A title without case, parenthesised abbreviations, a leading RFC/PEP number or a leading article."""
     text = re.sub(r'\([^)]*\)', ' ', str(text))
     text = re.sub(r'^\W*(rfc|pep)\s*\d+\W*', '', text.strip(), flags=re.I)
-    return re.sub(r'^the ', '', words(text))
+    return re.sub(r'^the ', '', words(text)).rstrip('.')
 
 
 def score(item, answer, truth):
@@ -264,7 +275,7 @@ def score(item, answer, truth):
     if kind in ('pypi', 'npm'):
         return str(answer).strip().strip('`').lstrip('vV') == str(truth).lstrip('vV'), None
     if kind == 'pep_status':
-        return words(answer) == words(truth), None
+        return words(answer).rstrip('.') == words(truth).rstrip('.'), None
     return title(answer) == title(truth), None
 
 

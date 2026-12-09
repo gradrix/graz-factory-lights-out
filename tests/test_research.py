@@ -216,6 +216,12 @@ class ReviewFindingTests(unittest.TestCase):
             result = research.ask(idle, {'model': 'm'}, {'question': 'q'}, tools)
         self.assertEqual((result['calls'], result['well_formed'], result['idle_turns']), (1, 1, 1))
 
+    def test_trailing_punctuation_and_dict_order_qa_edbcef3(self):
+        self.assertTrue(research.score({'kind': 'pep_title'}, 'Style Guide for Python Code.', 'Style Guide for Python Code')[0])
+        self.assertTrue(research.score({'kind': 'pep_status'}, 'Final.', 'Final')[0])
+        self.assertTrue(research.score({'kind': 'constant'}, "{'b': 2, 'a': 1}", "{'a': 1, 'b': 2}")[0])
+        self.assertFalse(research.score({'kind': 'constant'}, "{'a': 0}", "{'a': False}")[0])
+
     def test_a_pathological_pattern_is_stopped(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / 'a.txt').write_text('a' * 40 + '!\n')
