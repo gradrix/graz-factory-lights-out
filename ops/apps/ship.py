@@ -11,6 +11,7 @@ TESTS holds pytest-playwright end-to-end tests that use the `page` fixture and r
    rig key ~/.ssh/gflo_apps, which can only rsync into /srv/apps; then HOST/current is switched to it.
 4. the same tests run against the public URL. On failure `current` goes back to the previous release (or the app
    is taken offline if there was none) and the previous release is tested again.
+   After a release goes live, releases beyond the newest KEEP are deleted (the live and previous ones always stay).
 Every attempt is appended to ~/gflo-apps/deploys.jsonl.
 """
 import argparse
@@ -32,6 +33,7 @@ CADDY_IMAGE = 'caddy:2.11.7-alpine'  # home-lab roles/ntfy caddy_image
 E2E_IMAGE = 'gflo-apps-e2e'          # Playwright python v1.65.3 + pytest-playwright (ops/apps/README in docs/operations.md)
 RSYNC_IMAGE = 'gflo-apps-rsync'      # alpine + rsync + openssh-client
 LOG = Path.home() / 'gflo-apps' / 'deploys.jsonl'
+KEEP = 3                           # releases kept per app after a successful deploy
 NAME = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$')
 RESERVED = {'www', 'api', 'admin', 'mail', 'ntfy', 'vpn', 'photos', 'files'}
 ALLOWED = {'.html', '.css', '.js', '.mjs', '.json', '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.txt',
@@ -114,8 +116,12 @@ class DockerRemote:
                 run(['docker', 'network', 'rm', network])
 
     def e2e(self, tests, base_url, extra=()):
-        code, out = run(['docker', 'run', '--rm', '--ipc=host', *extra, '-v', f'{Path(tests).resolve()}:/tests:ro', '-w', '/tmp',
-                         E2E_IMAGE, *pytest_command(base_url)], timeout=900)
+        name = f'gflo-e2e-{uuid.uuid4().hex[:8]}'
+        try:  # a timeout kills only the docker client; the container itself must go too
+            code, out = run(['docker', 'run', '--rm', '--name', name, '--ipc=host', *extra, '-v', f'{Path(tests).resolve()}:/tests:ro', '-w', '/tmp',
+                             E2E_IMAGE, *pytest_command(base_url)], timeout=900)
+        finally:
+            run(['docker', 'rm', '-f', name])
         return code == 0, out
 
     def rsync(self, *args, mounts=()):
@@ -152,6 +158,21 @@ class DockerRemote:
         if code:
             raise ShipError(f'switching {host} to {release} failed: {out[-500:]}')
 
+    def list_releases(self, host):
+        code, out = self.rsync('--list-only', f'{SERVER}:/{host}/releases/')
+        if code:
+            raise ShipError(f'cannot list releases of {host}: {out[-500:]}')
+        return [r for r in re.findall(r'^d\S+\s+\S+\s+\S+\s+\S+\s+([A-Za-z0-9._-]+)$', out, re.M) if r != '.']
+
+    def prune(self, host, stale):
+        """Delete STALE releases: an empty source with --delete, every other release protected."""
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / 'empty').mkdir()
+            keep = [f'--filter=P /{r}/' for r in self.list_releases(host) if r not in stale]
+            code, out = self.rsync('-r', '--delete', *keep, '/up/empty/', f'{SERVER}:/{host}/releases/', mounts=[(scratch, '/up')])
+        if code:
+            raise ShipError(f'pruning {host} failed: {out[-500:]}')
+
     def smoke(self, host, tries=30):
         """The index answers 200 over HTTPS; the first request of a new name waits for its certificate."""
         for _ in range(tries):
@@ -166,7 +187,13 @@ class DockerRemote:
         return self.e2e(tests, f'https://{host}/')
 
 
-def ship(name, src, tests, remote, log=None, stage_only=False, release=None):
+def stale_releases(releases, live, previous, keep=KEEP):
+    """Releases to delete: all but the newest KEEP (ids sort by time), never the live or the previous one."""
+    newest = sorted(releases)[-keep:]
+    return [r for r in sorted(releases) if r not in newest and r not in (live, previous)]
+
+
+def ship(name, src, tests, remote, log=None, stage_only=False, release=None, keep=KEEP):
     log = log or LOG
     host = f'{name}.{DOMAIN}'
     entry = {'at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), 'app': name, 'host': host}
@@ -197,6 +224,13 @@ def ship(name, src, tests, remote, log=None, stage_only=False, release=None):
         raise
     ok, out = remote.public(host, tests)
     if ok:
+        try:
+            stale = stale_releases(remote.list_releases(host), release, previous, keep)
+            if stale:
+                remote.prune(host, stale)
+            entry['pruned'] = stale
+        except ShipError as error:  # the release is live; old releases only cost disk
+            entry['prune_error'] = str(error)[-500:]
         return record('live', url=f'https://{host}/')
     try:
         remote.switch(host, previous)

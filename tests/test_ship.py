@@ -72,6 +72,9 @@ class FakeRemote:
         self.events.append('smoke')
         return True
 
+    def list_releases(self, host):
+        return []
+
 
 class ShipTests(unittest.TestCase):
     def ship(self, remote, stage_only=False):
@@ -148,6 +151,65 @@ class FailureTests(unittest.TestCase):
             with self.assertRaisesRegex(ship.ShipError, 'ROLLBACK FAILED'):
                 ship.ship('date', src, src, NoRollback(current='r1', public_ok=(False,)), log, release='r2')
             self.assertEqual(json.loads(log.read_text())['status'], 'rollback_failed')
+
+
+
+
+class PruneTests(unittest.TestCase):
+    def test_keeps_the_newest_releases_and_always_live_and_previous(self):
+        releases = ['20261201T000000Z', '20261202T000000Z', '20261203T000000Z', '20261204T000000Z', '20261205T000000Z']
+        self.assertEqual(ship.stale_releases(releases, live='20261205T000000Z', previous='20261201T000000Z', keep=2),
+                         ['20261202T000000Z', '20261203T000000Z'])
+        self.assertEqual(ship.stale_releases(releases[:2], live=releases[1], previous=releases[0], keep=3), [])
+
+    def test_a_live_release_prunes_and_a_prune_failure_does_not_undo_it(self):
+        class Pruning(FakeRemote):
+            def list_releases(self, host):
+                return ['r0', 'r1', 'r2']
+
+            def prune(self, host, stale):
+                self.events.append(('prune', stale))
+        remote = Pruning(current='r1')
+        with tempfile.TemporaryDirectory() as root:
+            src, log = app(root), Path(root) / 'log.jsonl'
+            result = ship.ship('date', src, src, remote, log, release='r2', keep=2)
+        self.assertEqual(remote.events[-1], ('prune', ['r0']))
+        self.assertEqual(result['pruned'], ['r0'])
+
+        class Broken(Pruning):
+            def prune(self, host, stale):
+                raise ship.ShipError('delete refused')
+        with tempfile.TemporaryDirectory() as root:
+            src, log = app(root), Path(root) / 'log.jsonl'
+            result = ship.ship('date', src, src, Broken(current='r1'), log, release='r2', keep=2)
+        self.assertEqual(result['status'], 'live')
+        self.assertIn('delete refused', result['prune_error'])
+
+    def test_a_rolled_back_release_prunes_nothing(self):
+        class Pruning(FakeRemote):
+            def list_releases(self, host):
+                raise AssertionError('must not prune after a failure')
+        with tempfile.TemporaryDirectory() as root:
+            src, log = app(root), Path(root) / 'log.jsonl'
+            with self.assertRaises(ship.ShipError):
+                ship.ship('date', src, src, Pruning(current='r1', public_ok=(False,)), log, release='r2', keep=2)
+
+
+class HungContainerTests(unittest.TestCase):
+    def test_a_timed_out_test_run_removes_its_container(self):
+        calls = []
+
+        def fake_run(command, timeout=600):
+            calls.append(command)
+            return (124, 'timed out') if command[:2] == ['docker', 'run'] else (0, '')
+        real, ship.run = ship.run, fake_run
+        try:
+            ok, _ = ship.DockerRemote().e2e('/tmp', 'http://stage:8080')
+        finally:
+            ship.run = real
+        self.assertFalse(ok)
+        name = calls[0][calls[0].index('--name') + 1]
+        self.assertIn(['docker', 'rm', '-f', name], calls)
 
 
 class StageConfigTests(unittest.TestCase):

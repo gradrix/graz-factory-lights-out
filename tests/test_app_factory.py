@@ -31,6 +31,9 @@ class Remote:
     def smoke(self, host):
         return True
 
+    def list_releases(self, host):
+        return []
+
 
 class BuildTests(unittest.TestCase):
     def setUp(self):
