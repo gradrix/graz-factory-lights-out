@@ -36,3 +36,12 @@ Self-hosted forge with issues, project boards, pull requests, branch protection 
 User: "Maybe I would review it - but later the factory should be fully dark/autonomous." The user reviews the L1–L2 guards first ([checklist](../../lab-guard-review.md)); the target is no human in the loop. Route there (agent proposal): the human approval on merge is the first rung, then replaced class by class by required status checks (tests, check-mode diff, benchmark not worse, canary health) and a gate account that approves only when they pass; the user stays the only one who can change protected files and the guards themselves.
 
 Who pushes where today: the user and the agent (Claude, or Codex under the user's account) push to `main` directly as `gradrix` (standing authorisation of 2026-12-08); only the factory's local models go through branches, pull requests and review. Only home-lab moved to Forgejo; gflo stays on GitHub (public), other repositories unchanged.
+
+## Update 2026-12-09 (user answers)
+
+- Control plane: a custom mesh-only page (all services and hosts, health, usage, who deployed; factory state; Kanban
+  of issues with a new-task form), built **by the factory** as its first project through the PR path (user chose this
+  over Forgejo board + Grafana and over Claude building it). Spec: Forgejo `gradrix/control-plane` issue #1.
+- Trusted controller and the untrusted PR runner both on acer; the runner is a KVM VM with no LAN, mesh or acer
+  access (home-lab `forgejo_runner.yml`).
+- The node-2 → rig `gpu-jobs` root login and its crackbox GPU cron were removed (user: leftover proof of concept).
