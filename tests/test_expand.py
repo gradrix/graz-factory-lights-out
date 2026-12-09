@@ -57,6 +57,9 @@ class GuardTests(unittest.TestCase):
             expand.expand('date', 'ask her out', out, client, Remote('2 failed'))
         self.assertIn('finish_reason length', client.users[1])
 
+    def test_tests_that_error_instead_of_failing_are_refused(self):
+        self.assertIn('errored', expand.guard(SPEC, Remote('2 errors in 1.0s'))[0])
+
     def test_short_objective_is_refused(self):
         self.assertIn('objective', expand.guard(dict(SPEC, objective='tiny'), Remote('2 failed'))[0])
 
@@ -109,11 +112,13 @@ class StaticCheckTests(unittest.TestCase):
                                   capture_output=True, text=True).returncode
 
     def test_a_clean_app_passes_and_policy_breaks_fail(self):
-        good = {'index.html': '<script src="app.js"></script>', 'app.js': 'x()', 'README.md': '# x'}
+        good = {'index.html': '<script src="app.js"></script><a href="https://example.org/">a link</a>', 'app.js': 'x()', 'README.md': '# x'}
         self.assertEqual(self.check(good), 0)
         for label, change in {'inline': {'index.html': '<script>x()</script>'}, 'handler': {'index.html': '<b onclick="x()">'},
                               'cdn': {'app.js': 'import x from "https://cdn.x/y.js"'}, 'server': {'server.py': 'x'},
-                              'font': {'style.css': '@import url("https://fonts.x/y")'}}.items():
+                              'font': {'style.css': '@import url("https://fonts.x/y")'}, 'eval': {'app.js': 'eval(s)'},
+                              'socket': {'app.js': 'new WebSocket(u)'}, 'dynamic': {'app.js': 'import("https://x/y.js")'},
+                              'jsurl': {'index.html': '<a href="javascript:x()">x</a>'}, 'css': {'index.html': '<link rel="stylesheet" href="https://cdn/x.css">'}}.items():
             with self.subTest(label):
                 self.assertNotEqual(self.check(dict(good, **change)), 0)
 

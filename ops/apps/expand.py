@@ -55,7 +55,9 @@ Write for a capable but literal coding model that sees only your objective:
 Tests: Python, pytest-playwright, using the `page` fixture and relative URLs (`page.goto("/")`); for phones create a
 context from the `browser` fixture with is_mobile=True, has_touch=True and navigate to the `base_url` fixture.
 Approach elements like a person: move the mouse in steps (`page.mouse.move(x, y, steps=10)`), tap on phones. For
-time-dependent behaviour use `page.clock.install(...)` and allow one second of drift. Compute every expected number in the test code from the
+time-dependent behaviour call `page.clock.install(time=datetime.datetime(...))` with a datetime (a bare number is read as
+seconds) before `page.goto`, then `page.clock.pause_at(...)` or `run_for(ms)` so the clock does not run on while you read. Each test
+starts from a fresh page and expects exactly the state its own steps leave (a deleted item stays deleted after a reload). Compute every expected number in the test code from the
 inputs (for example `expected = f"{50 * 1.20 / 3:.2f}"`), never as a literal you worked out yourself. Check visible results by text
 or by your element contract. Fail on JavaScript errors (`page.on("pageerror", ...)`). Every test must fail on a
 blank page. 3 to 6 tests.
@@ -107,7 +109,10 @@ def guard(spec, remote):
         (tests / 'test_app.py').write_text(spec['tests'])
         _, out = remote.stage(blank, tests)
     failed, passed = outcome(out)
-    if failed == 0 or passed:
+    errors = sum(int(n) for n in re.findall(r'(\d+) errors?\b', out))
+    if errors:  # a test that cannot even run (unknown fixture, syntax at import) fails everywhere and tests nothing
+        problems.append(f'{errors} tests errored instead of failing on a blank page; use only the page, browser and base_url fixtures:\n{out[-1500:]}')
+    elif failed == 0 or passed:
         problems.append(f'on a blank page {passed} tests passed and {failed} failed; every test must fail there:\n{out[-1500:]}')
     return problems
 

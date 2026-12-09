@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path('.')
 ALLOWED = {'.html', '.css', '.js', '.mjs', '.json', '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.txt',
            '.woff2', '.webmanifest', '.mp3', '.ogg', '.md'}
-EXTERNAL = re.compile(r'(src|href)\s*=\s*["\']?(https?:)?//|url\(\s*["\']?(https?:)?//|import\s[^;]*["\']https?://|'
+EXTERNAL = re.compile(r'(src|<link[^>]*href)\s*=\s*["\']?(https?:)?//|\bimport\(\s*["\']https?:|new\s+WebSocket\b|\beval\s*\(|javascript:|url\(\s*["\']?(https?:)?//|import\s[^;]*["\']https?://|'
                       r'fetch\(\s*["\']https?://')
 
 
