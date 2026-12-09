@@ -9,18 +9,24 @@ multi-file or rated 1 hour or more; at most a quarter from one repository), expo
 to OUT/snap/<instance> (bare clones cached in --cache), derives the gold files and functions from the reference patch
 and writes OUT/items.json. Keep OUT on the rig: it holds the gold answers.
 
-Gold functions: the innermost function (qualified name) around each removed or changed line of the base version, and
-around each insertion point that lies inside a function body; lines outside any function count for the file only.
+Gold functions: the innermost function (qualified name, decorators included) around each removed or changed line of
+the base version, and around each insertion point inside a function body; lines outside any function count for the
+file only. Changed lines come from the base and fixed texts (the patch applied with git apply), not from the hunk
+headers, whose line numbers can be off. Scores: file recall and precision, function recall and precision (listing
+many names costs precision; a bare dunder such as __init__ matches no method).
 The planner gets the issue, the researcher's read-only tools over its snapshot (list, read, grep; no web, so the
 fix cannot be looked up) and ends with the answer tool holding a JSON plan. Run through rolebench.py --role orchestrator.
 """
 import argparse
 import ast
+import difflib
 import hashlib
 import json
 import re
 import statistics
+import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -75,7 +81,8 @@ def functions_at(source, lines):
     def visit(node, prefix):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                spans.append((child.lineno, child.end_lineno, prefix + child.name))
+                start = min([child.lineno] + [d.lineno for d in child.decorator_list])  # decorators belong to it
+                spans.append((start, child.end_lineno, prefix + child.name))
                 visit(child, prefix + child.name + '.')
             elif isinstance(child, ast.ClassDef):
                 visit(child, prefix + child.name + '.')
@@ -91,13 +98,29 @@ def functions_at(source, lines):
     return found
 
 
-def gold(patch, read_base):
-    """(files, functions) of a reference patch; READ_BASE(path) gives the base version's text or None."""
+def text_changes(base, new):
+    """Changed base lines from the two texts (difflib): replaced or removed lines, and insertions as half lines."""
+    found = set()
+    for op, i1, i2, _, _ in difflib.SequenceMatcher(None, base.splitlines(), new.splitlines(), autojunk=False).get_opcodes():
+        if op in ('replace', 'delete'):
+            found |= set(range(i1 + 1, i2 + 1))
+        elif op == 'insert':
+            found.add(i1 + 0.5)
+    return found
+
+
+def gold(patch, read_base, read_patched=None):
+    """(files, functions) of a reference patch; READ_BASE(path) and READ_PATCHED(path) give the base and fixed texts
+    or None. With both texts the changed lines come from the texts, since a patch's stated line numbers can be off
+    (git apply matches by context); otherwise from the hunk headers."""
     functions = set()
-    for path, lines in changed_lines(patch).items():
+    by_header = changed_lines(patch)
+    for path in patch_files(patch):
         source = read_base(path) if path.endswith('.py') else None
-        if source is not None:
-            functions |= functions_at(source, lines)
+        if source is None:
+            continue
+        fixed = read_patched(path) if read_patched else None
+        functions |= functions_at(source, text_changes(source, fixed) if fixed is not None else by_header.get(path, set()))
     return patch_files(patch), sorted(functions)
 
 
@@ -151,22 +174,27 @@ def function_match(given, truth):
     given = re.sub(r'\(.*\)$', '', given.strip().strip('`')).split('::')[-1]
     given = given.rpartition(':')[2] if '.py:' in given else given
     given = given.removeprefix('def ').strip()
+    if re.fullmatch(r'__\w+__', given):  # a bare dunder (__init__) names no particular class
+        return given == truth
     return bool(given) and (given == truth or truth.endswith('.' + given) or given.endswith('.' + truth))
 
 
 def score(item, answer):
     steps = parse_plan(answer)
     if steps is None:
-        return {'malformed': True, 'file_recall': 0.0, 'file_precision': 0.0, 'function_recall': 0.0 if item['gold_functions'] else None,
+        none = 0.0 if item['gold_functions'] else None
+        return {'malformed': True, 'file_recall': 0.0, 'file_precision': 0.0, 'function_recall': none, 'function_precision': none,
                 'steps': 0}
     files = sorted({f.strip().strip('`').removeprefix('./') for s in steps for f in as_list(s.get('files'))})
     functions = sorted({f for s in steps for f in as_list(s.get('functions'))})
     found = [g for g in item['gold_files'] if any(research.same_path(f, g) for f in files)]
     right = [f for f in files if any(research.same_path(f, g) for g in item['gold_files'])]
     hit = [g for g in item['gold_functions'] if any(function_match(f, g) for f in functions)]
+    named = [f for f in functions if any(function_match(f, g) for g in item['gold_functions'])]
     return {'malformed': False, 'file_recall': round(len(found) / len(item['gold_files']), 3),
             'file_precision': round(len(right) / len(files), 3) if files else 0.0,
             'function_recall': round(len(hit) / len(item['gold_functions']), 3) if item['gold_functions'] else None,
+            'function_precision': (round(len(named) / len(functions), 3) if functions else 0.0) if item['gold_functions'] else None,
             'steps': len(steps)}
 
 
@@ -191,7 +219,8 @@ def summary(found):
     calls = sum(r.get('calls', 0) for r in scored)
     times = sorted(r['elapsed_s'] for r in scored)
     return {'items': len(scored), 'file_recall': mean('file_recall'), 'file_precision': mean('file_precision'),
-            'function_recall': mean('function_recall'), 'all_files': sum(r.get('file_recall') == 1.0 for r in scored),
+            'function_recall': mean('function_recall'), 'function_precision': mean('function_precision'),
+            'function_items': sum(r.get('function_recall') is not None for r in scored), 'all_files': sum(r.get('file_recall') == 1.0 for r in scored),
             'median_steps': statistics.median([r['steps'] for r in scored]) if scored else None,
             'well_formed': round(sum(r.get('well_formed', 0) for r in scored) / calls, 3) if calls else None,
             'malformed': sum(bool(r.get('malformed')) for r in scored), 'unscored': len(found) - len(scored),
@@ -219,6 +248,22 @@ def export(config, cache, target):
         subprocess.run(['tar', '-x', '-C', str(target)], input=archive.stdout, check=True)
 
 
+def patched_reader(patch, snapshot):
+    """READ_PATCHED for gold(): applies PATCH with git apply to copies of the files it touches."""
+    scratch = Path(tempfile.mkdtemp(prefix='gflo-plan-'))
+    for path in patch_files(patch):
+        if (Path(snapshot) / path).is_file():
+            (scratch / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(Path(snapshot) / path, scratch / path)
+    applied = subprocess.run(['git', 'apply', '-'], input=patch, text=True, cwd=scratch, capture_output=True)
+    texts = {p: (scratch / p).read_text(errors='replace') if (scratch / p).is_file() else '' for p in patch_files(patch)}
+    shutil.rmtree(scratch)
+    if applied.returncode:
+        print(f'  git apply failed ({applied.stderr.strip()[:200]}); using the hunk headers', flush=True)
+        return None
+    return texts.get
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -239,7 +284,7 @@ def main():
         def read_base(path, target=target):
             file = target / path
             return file.read_text(errors='replace') if file.is_file() else None
-        files, functions = gold(config['patch'], read_base)
+        files, functions = gold(config['patch'], read_base, patched_reader(config['patch'], target))
         snapshots[config['instance_id']] = str(target.resolve())
         items.append({'id': config['instance_id'], 'repo': config['repo'], 'difficulty': config.get('difficulty'),
                       'question': question(config), 'gold_files': files, 'gold_functions': functions})

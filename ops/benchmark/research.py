@@ -376,7 +376,8 @@ def call(tools, name, raw, allowed=None):
     if name not in REQUIRED or (allowed is not None and name not in allowed) or not isinstance(args, dict) or any(k not in args for k in REQUIRED[name]):
         return False, f'error: unknown tool or missing arguments; tools: {", ".join(allowed or REQUIRED)}'
     if name == 'answer':
-        return True, str(args['answer'])
+        answer = args['answer']  # some servers send a JSON answer as an object
+        return True, answer if isinstance(answer, str) else json.dumps(answer)
     try:
         result = getattr(tools, name)(**{k: v for k, v in args.items() if k in TOOLS_PARAMS[name]})
     except Exception as error:  # a bad path or pattern is the model's mistake, reported back as text
