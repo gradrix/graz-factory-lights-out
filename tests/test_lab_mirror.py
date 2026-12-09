@@ -58,9 +58,40 @@ class MirrorTests(unittest.TestCase):
         sh('git', 'push', '-q', 'origin', 'HEAD:refs/heads/gflo/fix-1', cwd=self.work)
         head = sh('git', 'rev-parse', 'HEAD', cwd=self.work).stdout.strip()
         sh('git', '--git-dir', self.mirror, 'update-ref', 'refs/heads/main', head)  # bypass the hook, as an attacker on the host could
-        sh(SYNC, self.mirror)
+        sh(SYNC, self.mirror, self.github)
         self.assertEqual(self.main_of(self.github), before)
         self.assertEqual(sh('git', '--git-dir', self.github, 'rev-parse', 'gflo/fix-1').stdout.strip(), head)
+
+
+    def test_sync_ignores_the_mirrors_remote_config_and_hooks(self):
+        sh('git', 'push', '-q', 'origin', 'HEAD:refs/heads/gflo/fix-1', cwd=self.work)
+        elsewhere = self.dir / 'elsewhere.git'
+        sh('git', 'init', '-q', '--bare', elsewhere)
+        sh('git', '--git-dir', self.mirror, 'remote', 'set-url', '--push', 'upstream', elsewhere)
+        hook = self.mirror / 'hooks' / 'pre-push'
+        marker = self.dir / 'hook-ran'
+        hook.write_text(f'#!/bin/sh\ntouch {marker}\n')
+        hook.chmod(0o755)
+        sh(SYNC, self.mirror, self.github)
+        self.assertFalse(marker.exists())
+        self.assertEqual(sh('git', '--git-dir', elsewhere, 'for-each-ref').stdout, '')
+        self.assertTrue(sh('git', '--git-dir', self.github, 'rev-parse', 'gflo/fix-1').stdout.strip())
+
+    def test_branches_that_change_workflows_or_hooks_are_refused_and_others_still_published(self):
+        sh('git', 'push', '-q', 'origin', 'HEAD:refs/heads/gflo/fix-1', cwd=self.work)
+        for name, path in (('ci', '.github/workflows/x.yml'), ('hook', '.githooks/pre-commit')):
+            sh('git', 'checkout', '-q', '-b', name, 'origin/main', cwd=self.work)
+            (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / path).write_text('x\n')
+            sh('git', 'add', '.', cwd=self.work)
+            sh('git', 'commit', '-qm', name, cwd=self.work)
+            sh('git', 'push', '-q', 'origin', f'HEAD:refs/heads/gflo/{name}', cwd=self.work)
+        synced = sh(SYNC, self.mirror, self.github, check=False)
+        self.assertEqual(synced.returncode, 1)
+        self.assertIn('refused gflo/ci', synced.stderr)
+        self.assertIn('refused gflo/hook', synced.stderr)
+        refs = sh('git', '--git-dir', self.github, 'for-each-ref', '--format=%(refname)').stdout.split()
+        self.assertEqual(sorted(refs), ['refs/heads/gflo/fix-1', 'refs/heads/main'])
 
 
 if __name__ == '__main__':

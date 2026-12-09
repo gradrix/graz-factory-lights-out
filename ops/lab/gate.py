@@ -16,7 +16,7 @@ import sys
 PROTECTED = [
     (r'(^|/)ansible\.cfg$', 'ansible.cfg'),
     (r'(^|/)inventory/', 'inventory'),
-    (r'vault', 'vault file'),
+    (r'vault|secret', 'vault or secrets file'),
     (r'(^|/)\.githooks/', 'git hooks'),
     (r'^scripts/', 'scripts'),
     (r'^\.github/|\.gitlab-ci', 'CI'),

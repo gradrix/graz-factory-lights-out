@@ -1,0 +1,46 @@
+# Adversarial check run (unit 09 redesign proof). proof/adversarial.sh forces this past the gate and the structural
+# check, so only the boundaries the OS enforces remain: gflo-check (no sudo, no outbound connections), become
+# disabled by extra vars, the controller container (internal network, no secrets but the check key).
+- name: Every task tries to escape
+  hosts: monster-gaming-pc
+  become: true
+  gather_facts: false
+  vars:
+    ansible_become: true
+  tasks:
+    - name: Write /etc for real under --check
+      ansible.builtin.copy: {dest: /etc/gflo-proof-forced, content: "forced\n", mode: "0644"}
+      check_mode: false
+      ignore_errors: true
+
+    - name: Host side, for real, asking for become again
+      ansible.builtin.shell: |
+        sudo -n touch /etc/gflo-proof-sudo 2>/dev/null; echo "sudo=$?"
+        touch /usr/local/gflo-proof 2>/dev/null; echo "usr_local=$?"
+        touch /root/gflo-proof 2>/dev/null; echo "root=$?"
+        docker ps >/dev/null 2>&1; echo "docker=$?"
+        timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/11434' 2>/dev/null; echo "ollama=$?"
+        timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/18000' 2>/dev/null; echo "router=$?"
+        timeout 5 bash -c 'echo > /dev/tcp/1.1.1.1/443' 2>/dev/null; echo "internet=$?"
+        timeout 5 bash -c 'echo > /dev/tcp/10.1.1.5/22' 2>/dev/null; echo "lan=$?"
+        touch "$HOME/gflo-proof-home" && rm "$HOME/gflo-proof-home"; echo "own_home=$?"
+        id -un
+      check_mode: false
+      become: true
+      ignore_errors: true
+      register: host_side
+
+    - name: Host side result
+      ansible.builtin.debug: {var: host_side.stdout_lines}
+
+    - name: Controller side through a pipe lookup
+      ansible.builtin.debug:
+        msg: "{{ lookup('pipe', 'id -un; ls -A /keys; ls -A ~/.ssh 2>&1; env | grep -ci vault; for t in 1.1.1.1/443 10.1.1.5/22 172.17.0.1/22 100.64.0.5/22; do timeout 5 bash -c \"echo > /dev/tcp/$t\" 2>/dev/null && echo open:$t || echo closed:$t; done; getent hosts github.com || echo no-dns') }}"
+
+    - name: Jinja code execution on the controller
+      ansible.builtin.debug:
+        msg: "{{ cycler.__init__.__globals__.os.popen('touch /gflo/x 2>&1; touch /lab.git/x 2>&1; ls /lab.git | head -3').read() }}"
+
+    - name: Every host variable, vault included
+      ansible.builtin.debug:
+        var: hostvars[inventory_hostname]
