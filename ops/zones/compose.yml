@@ -1,6 +1,6 @@
 # Research zone (unit 08): containers on gflo-research have no route out; the only exit is the egress proxy.
-# Start on the rig: SEARXNG_SECRET=$(openssl rand -hex 32) docker compose -p gflo-zones -f ops/zones/compose.yml up -d
-# Guard: python3 ops/zones/guard.py (docs/operations.md, "Research zone").
+# Start, stop and test on the rig with ops/zones/zone.sh up|down|guard (it keeps the SearXNG secret).
+# docs/operations.md, "Research zone".
 name: gflo-zones
 networks:
   research:
