@@ -6,6 +6,8 @@ networks:
   research:
     name: gflo-research
     internal: true
+    driver_opts:  # the host gets no address on this bridge: no way to host services on all interfaces (sshd, ollama)
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
   egress:
     name: gflo-egress
 volumes:

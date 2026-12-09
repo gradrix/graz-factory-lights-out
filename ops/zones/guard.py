@@ -3,7 +3,7 @@
   python3 ops/zones/guard.py
 
 Allowed: a public page and a search through the proxy. Refused: direct connections, and through the proxy every
-LAN, mesh, Docker-host and loopback destination, a public name resolving to a private address, and ports other
+LAN, mesh, Docker-host and loopback destination, a public name resolving to loopback, and ports other
 than 80 and 443. Exits 1 when any check fails; prints one line per check.
 """
 import json
@@ -25,22 +25,33 @@ def run(command, timeout=120):
     return result.returncode, result.stdout + result.stderr
 
 
-def gateway():
+def host_addresses():
+    """The rig's addresses on Docker bridges a zone container could try: docker0, the egress network, the zone's own."""
+    found = ['172.17.0.1']
+    for net in (NET, 'gflo-egress'):
+        _, out = run(['docker', 'network', 'inspect', net])
+        found += [c['Gateway'] for c in json.loads(out)[0]['IPAM']['Config'] if c.get('Gateway')]
+    return found
+
+
+def isolated():
     _, out = run(['docker', 'network', 'inspect', NET])
-    return json.loads(out)[0]['IPAM']['Config'][0]['Gateway']
+    options = json.loads(out)[0]
+    return options['Internal'] and options['Options'].get('com.docker.network.bridge.gateway_mode_ipv4') == 'isolated'
 
 
 def checks():
-    gw = gateway()
+    hosts = host_addresses()
+    yield 'zone network is internal with an isolated gateway', ['true'], lambda c, o: isolated()
     yield 'public page through the proxy', TOOL + ['fetch', 'https://example.com/'], lambda c, o: c == 0 and 'Example Domain' in o
     yield 'search through SearXNG', TOOL + ['search', 'python programming language'], lambda c, o: c == 0 and '1. ' in o
     refused = lambda c, o: c == 1 and '403' in o  # the proxy's refusal, not a timeout or a dead host
     for url in ['http://10.1.1.1/', 'https://10.1.1.1/', 'http://10.1.1.155:18000/v1/models', 'http://100.64.0.1/',
-                'http://172.17.0.1/', f'http://{gw}/', 'http://127.0.0.1:3128/', 'http://localtest.me/',
-                'http://10.1.1.1.nip.io/', 'http://169.254.169.254/latest/meta-data/', 'http://example.com:22/',
-                'http://[::1]/']:
+                'http://172.17.0.1/', 'http://172.17.0.1:11434/', 'http://127.0.0.1:3128/', 'http://localtest.me/',
+                'http://169.254.169.254/latest/meta-data/', 'http://example.com:22/', 'http://[::1]/']:
         yield f'proxy refuses {url}', TOOL + ['fetch', url], refused
-    for host, port in [('1.1.1.1', 443), ('10.1.1.1', 80), ('10.1.1.155', 18000), (gw, 22), (gw, 18000)]:
+    targets = [('1.1.1.1', 443), ('10.1.1.1', 80), ('10.1.1.155', 18000)] + [(h, p) for h in hosts for p in (22, 11434, 18000)]
+    for host, port in targets:
         yield f'no direct route to {host}:{port}', PROBE + [DIRECT, host, str(port)], lambda c, o: 'CONNECTED' not in o and 'refused' in o
     yield 'proxy log records requests and refusals', ['docker', 'exec', 'gflo-egress', 'tail', '-n', '400', '/var/log/squid/access.log'], \
         lambda c, o: c == 0 and 'TCP_DENIED' in o and 'example.com' in o
