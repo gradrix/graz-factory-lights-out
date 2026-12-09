@@ -11,7 +11,8 @@ OUT/items.json holds the items; keep it on the rig (the answers are in it, and t
 The model gets tools list, read, grep over the snapshot, search and fetch through the research zone (`gflo-webtool`,
 docs/operations.md "Research zone") and answer; OpenAI tool calls through the router; at most MAX_CALLS calls.
 Score per item: `correct` (exact after normalising, or F1 = 1 for sets), `f1` for sets, and the share of well-formed
-tool calls (known tool, JSON arguments, required arguments present). Run through rolebench.py --role researcher.
+tool calls (known tool, JSON arguments, required arguments present; turns without a call are counted apart as
+idle turns and spend the budget too). Run through rolebench.py --role researcher.
 """
 import argparse
 import ast
@@ -19,11 +20,14 @@ import builtins
 import hashlib
 import json
 import re
+import signal
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 MAX_CALLS = 24
+GREP_SECONDS = 10
 RESULT_CHARS = 12000
 KINDS = ('definition', 'default', 'constant', 'callers')
 STOP = set(dir(str) + dir(list) + dir(dict) + dir(set) + dir(Path) + dir(builtins)) | {
@@ -77,17 +81,18 @@ def index(root):
             continue
 
         def visit(node, prefix, module_level):
+            """Every def, also inside with/if/try/for blocks; the block keeps its enclosing scope's name."""
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     qual = prefix + child.name
                     functions.append({'name': child.name, 'qual': qual, 'path': rel, 'line': child.lineno,
                                       'module_level': module_level, 'node': child})
-                    calls[(rel, qual)] = {c.func.id if isinstance(c.func, ast.Name) else c.func.attr
-                                          for c in ast.walk(child) if isinstance(c, ast.Call)
-                                          and isinstance(c.func, (ast.Name, ast.Attribute))}
+                    calls[(rel, qual)] = own_calls(child)
                     visit(child, qual + '.', False)
                 elif isinstance(child, ast.ClassDef):
                     visit(child, prefix + child.name + '.', False)
+                else:
+                    visit(child, prefix, module_level)
 
         visit(tree, '', True)
         for stmt in tree.body:
@@ -95,6 +100,19 @@ def index(root):
                     and stmt.targets[0].id.isupper() and literal(stmt.value) is not None):
                 constants.append({'name': stmt.targets[0].id, 'path': rel, 'value': ast.unparse(stmt.value)})
     return functions, constants, calls
+
+
+def own_calls(function):
+    """Names called directly in FUNCTION's own body: calls inside nested defs and classes belong to those."""
+    names, stack = set(), list(ast.iter_child_nodes(function))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            names.add(node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+        stack.extend(ast.iter_child_nodes(node))
+    return names
 
 
 def literal(node):
@@ -186,9 +204,10 @@ def words(text):
 
 
 def as_literal(text):
+    """Comparable form of a literal answer: repr keeps False apart from 0 and True from 1."""
     text = str(text).strip().strip('`').strip()
     try:
-        return ('lit', ast.literal_eval(text))
+        return ('lit', repr(ast.literal_eval(text)))
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
         return ('text', text)
 
@@ -197,10 +216,16 @@ def entries(text):
     found = set()
     for part in re.split(r'[\n,;]+', str(text)):
         part = part.strip().strip('-*` ').strip()
-        part = re.sub(r'\(\)$', '', part)
+        part = re.sub(r'\(\)$', '', re.sub(r'\s*:\s*', ':', part))
         if part:
             found.add(part.removeprefix('./'))
     return found
+
+
+def same_path(given, truth):
+    """Whole path segments: the snapshot path itself, a shorter tail of it, or it under an extra prefix."""
+    given = given.removeprefix('./')
+    return given == truth or truth.endswith('/' + given) or given.endswith('/' + truth)
 
 
 def caller_match(given, truth):
@@ -208,7 +233,14 @@ def caller_match(given, truth):
     given_path, sep, given_qual = given.rpartition(':')
     if not sep:
         given_path, given_qual = '', given
-    return given_qual == qual and (not given_path or given_path.endswith(path) or path.endswith(given_path))
+    return given_qual == qual and (not given_path or same_path(given_path, path))
+
+
+def title(text):
+    """A title without case, parenthesised abbreviations, a leading RFC/PEP number or a leading article."""
+    text = re.sub(r'\([^)]*\)', ' ', str(text))
+    text = re.sub(r'^\W*(rfc|pep)\s*\d+\W*', '', text.strip(), flags=re.I)
+    return re.sub(r'^the ', '', words(text))
 
 
 def score(item, answer, truth):
@@ -219,7 +251,7 @@ def score(item, answer, truth):
     if kind == 'definition':
         found = re.search(r'([\w./-]+\.py)\s*:\s*(\d+)', str(answer))
         path, line = truth.rsplit(':', 1)
-        return bool(found) and found.group(1).removeprefix('./').endswith(path) and int(found.group(2)) == int(line), None
+        return bool(found) and same_path(found.group(1), path) and int(found.group(2)) == int(line), None
     if kind in ('default', 'constant'):
         return as_literal(answer) == as_literal(truth), None
     if kind == 'callers':
@@ -233,8 +265,7 @@ def score(item, answer, truth):
         return str(answer).strip().strip('`').lstrip('vV') == str(truth).lstrip('vV'), None
     if kind == 'pep_status':
         return words(answer) == words(truth), None
-    given, want = words(answer), words(truth)  # titles: exact after normalising, or the title plus little else
-    return given == want or (want in given and len(given) <= 2 * len(want)), None
+    return title(answer) == title(truth), None
 
 
 # ---------- tools ----------
@@ -271,6 +302,10 @@ class Tools:
         if len(pattern) > 200:
             raise ValueError('pattern longer than 200 characters')
         regex = re.compile(pattern)
+        with time_limit(GREP_SECONDS):
+            return self._grep(root, target, regex)
+
+    def _grep(self, root, target, regex):
         hits = []
         for file in ([target] if target.is_file() else sorted(p for p in target.rglob('*') if p.is_file() and not p.is_symlink())):
             if any(part.startswith('.') for part in file.relative_to(root).parts) or file.stat().st_size > 2_000_000:
@@ -289,6 +324,24 @@ class Tools:
         return self.web('fetch', url)
 
 
+@contextmanager
+def time_limit(seconds):
+    """Stop a model-supplied regular expression that backtracks without end (main thread only, as rolebench runs)."""
+    def expire(signum, frame):
+        raise TimeoutError(f"grep stopped after {seconds} s; use a simpler pattern")
+    try:
+        previous = signal.signal(signal.SIGALRM, expire)
+    except ValueError:  # not the main thread: no timer
+        yield
+        return
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def zone(command, argument, limit=RESULT_CHARS):
     extra = ['--limit', str(limit)] if command == 'fetch' else []
     result = subprocess.run(['docker', 'run', '--rm', '--network', 'gflo-research', 'gflo-webtool', command, argument, *extra],
@@ -305,9 +358,9 @@ def zone_json(url):
 
 def call(tools, name, raw):
     """(well_formed, result text) of one tool call."""
-    try:
-        args = json.loads(raw or '{}')
-    except json.JSONDecodeError:
+    try:  # some servers send the arguments as an object instead of a JSON string
+        args = raw if isinstance(raw, dict) else json.loads(raw or '{}')
+    except (json.JSONDecodeError, TypeError):
         return False, 'error: arguments are not JSON'
     if name not in REQUIRED or not isinstance(args, dict) or any(k not in args for k in REQUIRED[name]):
         return False, f'error: unknown tool or missing arguments; tools: {", ".join(REQUIRED)}'
@@ -327,8 +380,8 @@ def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS):
     """Run one item; returns answer and tool-call counts (no scoring)."""
     messages = [{'role': 'system', 'content': SYSTEM + ('\n\n' + skill_text if skill_text else '')},
                 {'role': 'user', 'content': item['question'] + (f"\nSnapshots: {', '.join(tools.snapshots)}." if tools.snapshots else '')}]
-    calls = well = 0
-    while calls < max_calls:
+    calls = well = idle = 0
+    while calls + idle < max_calls:
         body = {'model': config['model'], 'messages': messages, 'tools': TOOLS, 'max_tokens': 8192,
                 'reasoning_effort': config.get('reasoning', 'medium')}
         message = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message']
@@ -337,17 +390,19 @@ def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS):
                         else {'role': 'assistant', 'content': message.get('content') or ''})
         if not tool_calls:
             messages.append({'role': 'user', 'content': 'Use the tools; give the final answer with the answer tool.'})
-            calls += 1  # a turn without a call spends the budget too
+            idle += 1  # a turn without a call spends the budget but is not a malformed call
             continue
         for tc in tool_calls:
+            if calls + idle >= max_calls:  # several calls in one turn stop at the budget too
+                break
             calls += 1
             name = tc.get('function', {}).get('name')
             ok, result = call(tools, name, tc.get('function', {}).get('arguments'))
             well += ok
             if ok and name == 'answer':
-                return {'answer': result, 'calls': calls, 'well_formed': well}
+                return {'answer': result, 'calls': calls, 'well_formed': well, 'idle_turns': idle}
             messages.append({'role': 'tool', 'tool_call_id': tc.get('id', ''), 'content': result})
-    return {'answer': None, 'calls': calls, 'well_formed': well}
+    return {'answer': None, 'calls': calls, 'well_formed': well, 'idle_turns': idle}
 
 
 def research_row(client, config, item, tools, skill_text='', fetch_json=None):
@@ -383,7 +438,7 @@ def summary(found):
             'answered': sum(r.get('answer') is not None for r in scored),
             'callers_f1': round(sum(f1) / len(f1), 3) if f1 else None,
             'well_formed': round(sum(r.get('well_formed', 0) for r in scored) / calls, 3) if calls else None,
-            'unscored': len(found) - len(scored), 'by_kind': {k: f'{a}/{b}' for k, (a, b) in sorted(by_kind.items())},
+            'idle_turns': sum(r.get('idle_turns', 0) for r in scored), 'unscored': len(found) - len(scored), 'by_kind': {k: f'{a}/{b}' for k, (a, b) in sorted(by_kind.items())},
             'median_s': times[len(times) // 2] if times else None}
 
 

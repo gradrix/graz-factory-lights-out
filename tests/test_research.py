@@ -166,7 +166,65 @@ class LoopTests(unittest.TestCase):
             tools = research.Tools({'demo': snapshot(root)})
             client = FakeClient([[('list', '{"snapshot": "demo"}')]] * 3)
             result = research.ask(client, {'model': 'm'}, {'question': 'q'}, tools, max_calls=3)
-        self.assertEqual(result, {'answer': None, 'calls': 3, 'well_formed': 3})
+        self.assertEqual(result, {'answer': None, 'calls': 3, 'well_formed': 3, 'idle_turns': 0})
+
+
+
+
+class ReviewFindingTests(unittest.TestCase):
+    """qa-ae346b6 findings 1-5."""
+
+    def test_functions_inside_blocks_count_and_callers_are_the_innermost_function(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'm.py').write_text(
+                'def score_tree_x(a):\n    return a\n\n\n'
+                'def build_task_y(p):\n    with open(p) as f:\n        def hidden_pass_z():\n            return score_tree_x(f)\n'
+                '    return hidden_pass_z\n\n\n'
+                'if True:\n    def guarded_helper_q():\n        return score_tree_x(1)\n')
+            items = research.derive(root, 'demo', per_kind=50)
+        (callers,) = [i for i in items if i['kind'] == 'callers' and 'score_tree_x' in i['question']]
+        self.assertEqual(callers['answer'], ['m.py:build_task_y.hidden_pass_z', 'm.py:guarded_helper_q'])
+        self.assertTrue(any('guarded_helper_q' in i['question'] for i in items if i['kind'] == 'definition'))
+
+    def test_booleans_are_not_numbers(self):
+        self.assertFalse(research.score({'kind': 'default'}, '0', 'False')[0])
+        self.assertFalse(research.score({'kind': 'default'}, '1', 'True')[0])
+        self.assertTrue(research.score({'kind': 'default'}, 'False', 'False')[0])
+
+    def test_caller_entries_tolerate_spaces_and_paths_match_on_whole_segments(self):
+        truth = ['src/pkg/models.py:Prepared.prepare_url']
+        self.assertEqual(research.score({'kind': 'callers'}, 'src/pkg/models.py: Prepared.prepare_url', truth), (True, 1.0))
+        self.assertEqual(research.score({'kind': 'callers'}, 'pkg/models.py:Prepared.prepare_url', truth), (True, 1.0))
+        self.assertFalse(research.score({'kind': 'callers'}, 'odels.py:Prepared.prepare_url', truth)[0])
+        self.assertTrue(research.score({'kind': 'definition'}, 'pkg/models.py:12', 'src/pkg/models.py:12')[0])
+        self.assertFalse(research.score({'kind': 'definition'}, 'odels.py:12', 'src/pkg/models.py:12')[0])
+
+    def test_titles_ignore_case_a_leading_the_number_prefixes_and_parenthesised_abbreviations(self):
+        title = {'kind': 'rfc_title'}
+        self.assertTrue(research.score(title, 'JSON Web Token', 'JSON Web Token (JWT)')[0])
+        self.assertTrue(research.score(title, 'RFC 7519: JSON Web Token (JWT)', 'JSON Web Token (JWT)')[0])
+        self.assertTrue(research.score(title, 'Websocket protocol', 'The WebSocket Protocol')[0])
+        self.assertFalse(research.score({'kind': 'pep_title'}, 'Not Type Hints', 'Type Hints')[0])
+
+    def test_object_arguments_the_call_budget_and_turns_without_calls(self):
+        with tempfile.TemporaryDirectory() as root:
+            tools = research.Tools({'demo': snapshot(root)})
+            self.assertEqual(research.call(tools, 'answer', {'answer': 'x'}), (True, 'x'))
+            many = FakeClient([[('list', '{"snapshot": "demo"}')] * 5])
+            self.assertEqual(research.ask(many, {'model': 'm'}, {'question': 'q'}, tools, max_calls=3)['calls'], 3)
+            idle = FakeClient([[], [('answer', '{"answer": "a"}')]])
+            result = research.ask(idle, {'model': 'm'}, {'question': 'q'}, tools)
+        self.assertEqual((result['calls'], result['well_formed'], result['idle_turns']), (1, 1, 1))
+
+    def test_a_pathological_pattern_is_stopped(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'a.txt').write_text('a' * 40 + '!\n')
+            tools = research.Tools({'demo': root})
+            started = research.time.time()
+            ok, text = research.call(tools, 'grep', json.dumps({'snapshot': 'demo', 'pattern': '(a+)+$', 'path': 'a.txt'}))
+        self.assertTrue(ok)
+        self.assertIn('error', text)
+        self.assertLess(research.time.time() - started, 15)
 
 
 if __name__ == '__main__':

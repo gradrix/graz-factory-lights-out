@@ -269,8 +269,8 @@ TABLES = {
            lambda s: [f'{s["correct"]}/{s["defective"]}', f'{s["accepted_correct"]}/{s["correct"]}', f'{s["caught"]}/{s["defective"]}',
                       s['located'], s['needs_input'], s['malformed'], s['unscored'], s['balanced'], s['median_s']],
            'Items (correct/defective)'),
-    'researcher': (['Correct', 'Answered', 'Callers F1', 'Well-formed calls', 'Unscored', 'By kind', 'Median s'],
-                   lambda s: [s['items'], s['correct'], s['answered'], s['callers_f1'], s['well_formed'], s['unscored'],
+    'researcher': (['Correct', 'Answered', 'Callers F1', 'Well-formed calls', 'Idle turns', 'Unscored', 'By kind', 'Median s'],
+                   lambda s: [s['items'], s['correct'], s['answered'], s['callers_f1'], s['well_formed'], s.get('idle_turns', 0), s['unscored'],
                               ' '.join(f'{k} {v}' for k, v in s['by_kind'].items()), s['median_s']], 'Items'),
 }
 

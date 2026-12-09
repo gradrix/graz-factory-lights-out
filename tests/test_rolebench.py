@@ -238,7 +238,7 @@ class ResearcherTests(unittest.TestCase):
         self.assertEqual(seen, [('m1', 'w1', False)])  # only the unscored item is asked again
         self.assertEqual((summary['items'], summary['correct'], summary['well_formed'], summary['by_kind']),
                          (2, 1, 0.833, {'definition': '1/1', 'pypi': '0/1'}))
-        self.assertIn('| m1 | none | 2 | 1 | 2 |', report)
+        self.assertIn('| m1 | none | 2 | 1 | 2 | None | 0.833 | 0 | 0 |', report)
 
 
 if __name__ == '__main__':
