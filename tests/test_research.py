@@ -222,6 +222,11 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertTrue(research.score({'kind': 'constant'}, "{'b': 2, 'a': 1}", "{'a': 1, 'b': 2}")[0])
         self.assertFalse(research.score({'kind': 'constant'}, "{'a': 0}", "{'a': False}")[0])
 
+    def test_scalar_answers_keep_their_python_spelling_qa_273f884(self):
+        tools = research.Tools({})
+        self.assertEqual(research.call(tools, 'answer', {'answer': True}), (True, 'True'))
+        self.assertEqual(research.call(tools, 'answer', {'answer': {'a': 1}}), (True, '{"a": 1}'))
+
     def test_a_pathological_pattern_is_stopped(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / 'a.txt').write_text('a' * 40 + '!\n')
