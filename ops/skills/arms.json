@@ -1,8 +1,10 @@
 {
- "about": "Skill arms of the role benchmark (docs/decisions/architecture/017-role-benchmark-design.md): for each arm, the pinned skill directory under ops/skills/ given to each role. Arm none gives no skill.",
+ "about": "Skill arms of the role benchmark (docs/decisions/architecture/017-role-benchmark-design.md): for each arm, the pinned skill directory or file under ops/skills/ given to each role. Arm none gives no skill; the -lite arms are short rewrites for small models (ops/skills/lite/SOURCE.md).",
  "arms": {
   "none": {},
   "sflo": {"coder": "sflo/s-dev", "qa": "sflo/s-qa", "researcher": "sflo/smart-shot", "orchestrator": "sflo/s-waydriver"},
-  "matt": {"coder": "matt/tdd", "qa": "matt/code-review", "researcher": "matt/research", "orchestrator": "matt/to-tickets"}
+  "matt": {"coder": "matt/tdd", "qa": "matt/code-review", "researcher": "matt/research", "orchestrator": "matt/to-tickets"},
+  "sflo-lite": {"coder": "lite/sflo/coder.md", "qa": "lite/sflo/qa.md", "researcher": "lite/sflo/researcher.md", "orchestrator": "lite/sflo/orchestrator.md"},
+  "matt-lite": {"coder": "lite/matt/coder.md", "qa": "lite/matt/qa.md", "researcher": "lite/matt/researcher.md", "orchestrator": "lite/matt/orchestrator.md"}
  }
 }
