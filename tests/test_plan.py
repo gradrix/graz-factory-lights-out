@@ -36,7 +36,7 @@ PATCH = '''diff --git a/pkg/table.py b/pkg/table.py
 +            out.append('')
          return out
 
-@@ -14,3 +15,4 @@ def helper(x):
+@@ -15,2 +16,3 @@ def helper(x):
  def helper(x):
      return x + 1
 +
@@ -54,8 +54,8 @@ class GoldTests(unittest.TestCase):
     def test_files_and_innermost_functions_of_changed_and_inserted_lines(self):
         files, functions = plan.gold(PATCH, lambda path: BASE if path == 'pkg/table.py' else None)
         self.assertEqual(files, ['docs/notes.txt', 'pkg/table.py'])
-        self.assertEqual(functions, ['Table.render', 'helper'])  # the trailing addition sits after helper's last line
-        self.assertEqual(plan.changed_lines(PATCH)['pkg/table.py'], {11, 15})
+        self.assertEqual(functions, ['Table.render'])  # the trailing addition after helper's last line is not inside helper
+        self.assertEqual(plan.changed_lines(PATCH)['pkg/table.py'], {11, 11.5, 16.5})
 
     def test_selection_is_fixed_mostly_hard_and_spread_over_repositories(self):
         configs = [{'instance_id': f'r{r}__{i}', 'repo': f'org/r{r}', 'difficulty': '1-4 hours' if i % 2 else '<15 min fix',

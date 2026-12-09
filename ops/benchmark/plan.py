@@ -10,7 +10,7 @@ to OUT/snap/<instance> (bare clones cached in --cache), derives the gold files a
 and writes OUT/items.json. Keep OUT on the rig: it holds the gold answers.
 
 Gold functions: the innermost function (qualified name) around each removed or changed line of the base version, and
-around the insertion point of pure additions; lines outside any function count for the file only.
+around each insertion point that lies inside a function body; lines outside any function count for the file only.
 The planner gets the issue, the researcher's read-only tools over its snapshot (list, read, grep; no web, so the
 fix cannot be looked up) and ends with the answer tool holding a JSON plan. Run through rolebench.py --role orchestrator.
 """
@@ -41,7 +41,8 @@ def patch_files(patch):
 
 
 def changed_lines(patch):
-    """{path: base-version line numbers}: removed lines, and for pure additions the line before the insertion."""
+    """{path: base-version lines}: removed lines, and insertion points as half lines (old - 0.5), so an addition just
+    after a function's last line is not credited to that function."""
     found, path, old, added_at = {}, None, 0, None
     for line in patch.splitlines():
         if line.startswith('diff --git '):
@@ -57,7 +58,7 @@ def changed_lines(patch):
             found.setdefault(path, set()).add(old)
             old += 1
         elif line.startswith('+'):
-            found.setdefault(path, set()).add(max(old - 1, 1))
+            found.setdefault(path, set()).add(old - 0.5)  # between two base lines: inside a function only if both are
         else:
             old += 1
     return found
