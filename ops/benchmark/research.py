@@ -353,8 +353,9 @@ def time_limit(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
-def zone(command, argument, limit=RESULT_CHARS):
+def zone(command, argument, limit=RESULT_CHARS, max_bytes=None):
     extra = ['--limit', str(limit)] if command == 'fetch' else []
+    extra += ['--max-bytes', str(max_bytes)] if max_bytes else []
     result = subprocess.run(['docker', 'run', '--rm', '--network', 'gflo-research', 'gflo-webtool', command, argument, *extra],
                             capture_output=True, text=True, timeout=120)
     return (result.stdout or result.stderr).strip()
@@ -362,7 +363,7 @@ def zone(command, argument, limit=RESULT_CHARS):
 
 def zone_json(url):
     """A JSON document through the research zone (oracles)."""
-    text = zone('fetch', url, limit=5_000_000)
+    text = zone('fetch', url, limit=30_000_000, max_bytes=20_000_000)  # numpy's PyPI JSON is 3.8 MB
     body = text.split('\n\n', 1)[1] if text.startswith('URL: ') and '\n\n' in text else text
     return json.loads(body)
 

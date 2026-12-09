@@ -1,7 +1,7 @@
 """Web tools of the research zone: search and fetch as plain text.
 
   webtool.py search QUERY [--n 8]
-  webtool.py fetch URL [--limit 20000]
+  webtool.py fetch URL [--limit 20000] [--max-bytes 3000000]
 
 Runs in a throwaway container on the gflo-research network (docs/operations.md, "Research zone"): SearXNG answers
 searches, every page comes through the egress proxy, which refuses private destinations. The controller passes the
@@ -91,11 +91,11 @@ def opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({'http': PROXY, 'https': PROXY}))
 
 
-def fetch(url, limit):
+def fetch(url, limit, max_bytes=MAX_BYTES):
     request = urllib.request.Request(check_url(url), headers={'User-Agent': AGENT, 'Accept': 'text/html,text/plain,*/*;q=0.5'})
     with opener().open(request, timeout=25) as response:
         check_url(response.geturl())
-        return render_page(response.geturl(), response.headers.get('Content-Type', ''), response.read(MAX_BYTES), limit)
+        return render_page(response.geturl(), response.headers.get('Content-Type', ''), response.read(max_bytes), limit)
 
 
 def format_results(payload, n):
@@ -123,9 +123,10 @@ def main():
     f = sub.add_parser('fetch')
     f.add_argument('url')
     f.add_argument('--limit', type=int, default=20000)
+    f.add_argument('--max-bytes', type=int, default=MAX_BYTES, help='bytes read from the response (oracles only)')
     args = parser.parse_args()
     try:
-        print(search(args.query, args.n) if args.command == 'search' else fetch(args.url, args.limit))
+        print(search(args.query, args.n) if args.command == 'search' else fetch(args.url, args.limit, args.max_bytes))
     except (ValueError, OSError) as error:  # refusals by the proxy arrive as HTTP 403 (an OSError)
         print(f'webtool: {error}', file=sys.stderr)
         sys.exit(1)
