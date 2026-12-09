@@ -74,7 +74,7 @@ def render_page(url, content_type, body, limit):
     charset = re.search(r'charset=([\w-]+)', content_type or '')
     try:
         raw = body.decode(charset.group(1) if charset else 'utf-8', errors='replace')
-    except LookupError:  # unknown or non-text charset (a page can declare anything): read it as utf-8
+    except (LookupError, UnicodeError):  # unknown or non-text charset (idna raises UnicodeError) (a page can declare anything): read it as utf-8
         raw = body.decode('utf-8', errors='replace')
     if kind in ('text/html', 'application/xhtml+xml'):
         title, text = html_text(raw)

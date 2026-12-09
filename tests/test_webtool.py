@@ -27,7 +27,7 @@ class TextTests(unittest.TestCase):
         self.assertIn('not text', webtool.render_page('https://e.org/a.png', 'image/png', b'\x89PNG', limit=50))
 
     def test_an_unknown_or_non_text_charset_falls_back_to_utf8(self):
-        for charset in ('foo', 'base64', 'rot13'):
+        for charset in ('foo', 'base64', 'rot13', 'idna'):
             with self.subTest(charset=charset):
                 self.assertIn('héllo', webtool.render_page('https://e.org/', f'text/plain; charset={charset}', 'héllo'.encode(), limit=50))
 
