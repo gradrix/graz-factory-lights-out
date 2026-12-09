@@ -1,5 +1,7 @@
 # SearXNG of the research zone (unit 08): JSON output for webtool; all engine traffic through the egress proxy.
-use_default_settings: true
+use_default_settings:
+  engines:
+    remove: ["radio browser"]  # resolves names itself at start; the zone has no DNS
 general:
   instance_name: gflo-research
 server:
