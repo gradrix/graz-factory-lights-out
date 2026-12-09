@@ -44,3 +44,9 @@ Status: accepted direction, 2026-12-08. Decision maker: the user (answers of 202
 
 - How much of the lab can be health-checked well enough for automatic rollback is unknown until the L3 unit inventories checks per service.
 - Whether local models are reliable enough for L3/L4 work is exactly what the benchmark and the canary record must show; the ladder lets that evidence, not this record, open the rungs.
+
+## Update 2026-12-09 (user answers)
+
+- **Security role targets:** "Lab + real hosts now": deliberately vulnerable lab targets on an isolated network, and non-destructive scans of the user's home-lab hosts (port scans, version checks, configuration audits) from the start. Destructive tests stay limited to lab targets.
+- **Check runs (L1) target Linux hosts only, not the rig:** under WSL any account can start Windows programs that run as the Windows user, outside the Linux limits (found 2026-12-09). The check account moved to node-2 and was removed from the rig; rig changes go through the user or the agent.
+- **Paid judges:** not used; industry suites are those scored by executing tests (ReviewBench and SWE-Atlas QnA stay out).

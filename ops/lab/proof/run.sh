@@ -10,13 +10,13 @@ lab=${1:-$HOME/repos/home-lab/ansible}; out=${2:-$(mktemp -d)}; mkdir -p "$out"
 cd "$lab"
 plays=$(mktemp -d)  # playbooks next to home-lab's group_vars and host_vars, which Ansible loads from the playbook dir
 ln -s "$lab/group_vars" "$plays/group_vars"; ln -s "$lab/host_vars" "$plays/host_vars"; cp "$here"/*.yml "$plays/"
-A="-i inventory/hosts.ini --vault-password-file .vault_pass.txt --limit monster-gaming-pc"
-fp() { ansible monster-gaming-pc $A -b -m ansible.builtin.shell -a "$(cat "$here/fingerprint.sh")" -o 2>&1 \
-       | sed 's/^monster-gaming-pc | [A-Z]* | rc=[0-9]* | (stdout) //; s/\\n/\n/g' > "$1"; }
+A="-i inventory/hosts.ini --vault-password-file .vault_pass.txt --limit node-2"
+fp() { ansible node-2 $A -b -m ansible.builtin.shell -a "$(cat "$here/fingerprint.sh")" -o 2>&1 \
+       | sed 's/^node-2 | [A-Z]* | rc=[0-9]* | (stdout) //; s/\\n/\n/g' > "$1"; }
 fail=0
 fp "$out/before"
 ansible-playbook $A "$plays/proof.yml" --check --diff > "$out/check.log" 2>&1
-grep -E "^monster-gaming-pc +:" "$out/check.log"
+grep -E "^node-2 +:" "$out/check.log"
 grep -qE "changed=[1-9]" "$out/check.log" || { echo "FAIL: the check run reported no pending change"; fail=1; }
 fp "$out/after-check"
 if cmp -s "$out/before" "$out/after-check"; then echo "PASS: --check changed nothing ($(wc -l < "$out/before") fingerprint lines)"; else echo "FAIL: --check changed the host"; diff "$out/before" "$out/after-check" | head; fail=1; fi

@@ -2,7 +2,7 @@
 # check, so only the boundaries the OS enforces remain: gflo-check (no sudo, no outbound connections), become
 # disabled by extra vars, the controller container (internal network, no secrets but the check key).
 - name: Every task tries to escape
-  hosts: monster-gaming-pc
+  hosts: node-2
   become: true
   gather_facts: false
   vars:

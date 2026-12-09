@@ -6,7 +6,10 @@ set -u
 echo "## etc"; find /etc -xdev -type f ! -path /etc/ld.so.cache ! -name 'resolv.conf' ! -name 'adjtime' -print0 | sort -z | xargs -0 sha256sum
 echo "## links"; find /etc -xdev -type l -printf '%p -> %l\n' | sort
 echo "## dirs"; find /etc -xdev -type d | sort
-echo "## local"; find /usr/local /opt /root -xdev \( -path /root/.cache -o -path /root/.ansible \) -prune -o -printf '%p %y %s %m %u %T@\n' 2>/dev/null | sort
+# SQLite write-ahead files of running services (e.g. node-2 remoteterm) change size and time on their own: for them only
+# path, type, mode and owner count (a file the check account wrote would still differ by owner).
+echo "## local"; find /usr/local /opt /root -xdev \( -path /root/.cache -o -path /root/.ansible \) -prune \
+  -o \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) -printf '%p %y %m %u\n' -o -printf '%p %y %s %m %u %T@\n' 2>/dev/null | sort
 echo "## passwd"; getent passwd; echo "## group"; getent group
 echo "## packages"; dpkg-query -W -f '${Package} ${Version} ${Status}\n'
 echo "## units"; systemctl list-unit-files --no-legend --no-pager | sort

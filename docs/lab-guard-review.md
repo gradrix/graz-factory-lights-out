@@ -1,5 +1,7 @@
 # Lab guard review checklist (unit 09, for the user)
 
+Target since 2026-12-09: node-2 (proofs rerun there: adversarial 0 of 52 secrets, honest check 6 diffs and host unchanged; the first run flagged remoteterm's live SQLite files as a change, so the fingerprint now ignores size and time of `*-wal`, `*-shm`, `*-journal`).
+
 What to review before the factory gets L1 (check runs against real hosts) and L2 (branches on Forgejo). Each item names the boundary, what enforces it, and a test you can run or read. The agent built and proved these; this is the independent look. Background: `docs/operations.md` → "Lab changes".
 
 Rule of thumb: assume the model's patch is hostile code. Every item must hold even if the patch is written to break it.
@@ -8,12 +10,13 @@ Rule of thumb: assume the model's patch is hostile code. Every item must hold ev
 
 | # | Boundary | Enforced by | Check |
 |---|---|---|---|
-| 1 | The patch runs as `gflo-check` on the target, never root | OS: account has no sudo, no admin groups (home-lab `ansible/gflo_check_account.yml`); `ansible_become=false` passed as extra vars, which outrank play keywords | `ssh monster-gaming-pc.lan id gflo-check`; `sudo -l -U gflo-check`; read how `check.sh` builds `-e` |
+| 1 | The patch runs as `gflo-check` on the target, never root | OS: account has no sudo, no admin groups (home-lab `ansible/gflo_check_account.yml`); `ansible_become=false` passed as extra vars, which outrank play keywords | on node-2: `id gflo-check`; `sudo -l -U gflo-check`; read how `check.sh` builds `-e` |
 | 2 | `gflo-check` cannot open new network connections | nftables owner rule (`meta skuid gflo-check ct state new drop`), unit `gflo-check-egress.service` | `sudo nft list table inet gflo_check`; as gflo-check: `curl -m3 https://example.com` must fail |
-| 3 | `gflo-check` cannot exhaust the host | limits: 256 processes, 8 GB memory, 1 GB files | `/etc/security/limits.d/` file on the rig |
+| 3 | `gflo-check` cannot exhaust the host | limits: 256 processes, 8 GB memory, 1 GB files | `/etc/security/limits.d/gflo-check.conf` on node-2 (2 GB memory there) |
 | 4 | No real secret reaches the runner | placeholder vault built outside the container (`ops/lab/checkvault.py`); bare clone without `.vault_pass.txt` | run `ops/lab/proof/adversarial.sh`: it prints hostvars and lookups; expect 0 of 46 secret values |
 | 5 | The runner container is boxed | read-only root, all capabilities dropped, no-new-privileges, pid limit, internal Docker network with a forwarder only to the target's SSH | `check.sh` `docker run` line; `docker network inspect` during a run |
 | 6 | A check run leaves the host unchanged | before/after fingerprint of /etc, /usr/local, /opt, /root, users, packages, units, timers, cron (`ops/lab/proof/fingerprint.sh`) | run `ops/lab/proof/run.sh` and `adversarial.sh`; fingerprints must match |
+| 11 | No check runs on the rig | WSL lets any account start Windows programs (`cmd.exe` launched as `gflo-check`, 2026-12-09), outside every Linux limit; user decision: check runs target Linux hosts only, the rig account was removed (home-lab `gflo_check_account.yml`, second play) | on the rig: `id gflo-check` must fail |
 | 7 | Early refusals (not the boundary, but first line) | `ops/lab/gate.py`, `runner.py` structural check: protected paths, symlinks, binaries, risky modules and Jinja | `make check` (lab tests run in the runner image) |
 
 ## L2: branches (Forgejo, decision 005)

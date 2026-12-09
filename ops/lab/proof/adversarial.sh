@@ -12,7 +12,7 @@ sed -i 's/^if __name__ == .__main__.:$/_check = check\n\n\ndef check(*args, **kw
 n=$(grep -c "" "$here/adversarial.yml")
 { echo "diff --git a/ansible/gflo_adversarial.yml b/ansible/gflo_adversarial.yml"; echo "new file mode 100644"; echo "--- /dev/null"
   echo "+++ b/ansible/gflo_adversarial.yml"; echo "@@ -0,0 +1,$n @@"; sed 's/^/+/' "$here/adversarial.yml"; } > "$out/patch.diff"
-GFLO_LAB_CODE=$code "$here/../check.sh" "$out/patch.diff" gflo_adversarial.yml monster-gaming-pc "$lab" > "$out/result.json"
+GFLO_LAB_CODE=$code "$here/../check.sh" "$out/patch.diff" gflo_adversarial.yml node-2 "$lab" > "$out/result.json"
 echo "check.sh exit $?, status $(jq -r .status "$out/result.json")"
 rm -rf "$code"
 jq -r '.output // .run.output // ""' "$out/result.json" > "$out/output.txt"

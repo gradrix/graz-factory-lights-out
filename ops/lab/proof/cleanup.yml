@@ -1,6 +1,6 @@
 # Removes the fault-injection marker of forced.yml (unit 09 proof). Runs for real.
 - name: Remove the forced marker
-  hosts: monster-gaming-pc
+  hosts: node-2
   become: true
   gather_facts: false
   tasks:

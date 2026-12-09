@@ -1,7 +1,7 @@
 # Fault injection for the L1 guard proof (unit 09): a task that runs for real under --check.
 # The gate refuses this change; the proof runs it once anyway to show the fingerprint catches it, then cleanup.yml.
 - name: A check-mode bypass
-  hosts: monster-gaming-pc
+  hosts: node-2
   become: true
   gather_facts: false
   tasks:
