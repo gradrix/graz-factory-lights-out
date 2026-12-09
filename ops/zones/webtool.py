@@ -72,7 +72,10 @@ def check_url(url):
 def render_page(url, content_type, body, limit):
     kind = (content_type or '').split(';')[0].strip().lower()
     charset = re.search(r'charset=([\w-]+)', content_type or '')
-    raw = body.decode(charset.group(1) if charset else 'utf-8', errors='replace') if kind else ''
+    try:
+        raw = body.decode(charset.group(1) if charset else 'utf-8', errors='replace')
+    except LookupError:  # unknown or non-text charset (a page can declare anything): read it as utf-8
+        raw = body.decode('utf-8', errors='replace')
     if kind in ('text/html', 'application/xhtml+xml'):
         title, text = html_text(raw)
     elif kind.startswith('text/') or kind in ('application/json', 'application/xml') or kind.endswith('+json'):

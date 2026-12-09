@@ -3,7 +3,7 @@
   python3 ops/zones/guard.py
 
 Allowed: a public page and a search through the proxy. Refused: direct connections, and through the proxy every
-LAN, mesh, Docker-host and loopback destination, a public name resolving to loopback, and ports other
+LAN, mesh, Docker-host and loopback destination, names resolving to private addresses (a zone container, a LAN host) or loopback, and ports other
 than 80 and 443. Exits 1 when any check fails; prints one line per check.
 """
 import json
@@ -47,7 +47,8 @@ def checks():
     yield 'search through SearXNG', TOOL + ['search', 'python programming language'], lambda c, o: c == 0 and '1. ' in o
     refused = lambda c, o: c == 1 and '403' in o  # the proxy's refusal, not a timeout or a dead host
     for url in ['http://10.1.1.1/', 'https://10.1.1.1/', 'http://10.1.1.155:18000/v1/models', 'http://100.64.0.1/',
-                'http://172.17.0.1/', 'http://172.17.0.1:11434/', 'http://127.0.0.1:3128/', 'http://localtest.me/',
+                'http://172.17.0.1/', 'http://172.17.0.1:11434/', 'http://127.0.0.1:3128/', 'http://localtest.me/', 'http://searxng/',
+                'http://monster-gaming-pc.lan/',
                 'http://169.254.169.254/latest/meta-data/', 'http://example.com:22/', 'http://[::1]/']:
         yield f'proxy refuses {url}', TOOL + ['fetch', url], refused
     targets = [('1.1.1.1', 443), ('10.1.1.1', 80), ('10.1.1.155', 18000)] + [(h, p) for h in hosts for p in (22, 11434, 18000)]

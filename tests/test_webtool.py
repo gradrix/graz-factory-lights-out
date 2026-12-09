@@ -26,6 +26,11 @@ class TextTests(unittest.TestCase):
         self.assertIn('hello', webtool.render_page('https://e.org/a.txt', 'text/plain', b'hello', limit=50))
         self.assertIn('not text', webtool.render_page('https://e.org/a.png', 'image/png', b'\x89PNG', limit=50))
 
+    def test_an_unknown_or_non_text_charset_falls_back_to_utf8(self):
+        for charset in ('foo', 'base64', 'rot13'):
+            with self.subTest(charset=charset):
+                self.assertIn('héllo', webtool.render_page('https://e.org/', f'text/plain; charset={charset}', 'héllo'.encode(), limit=50))
+
     def test_only_web_urls_are_fetched(self):
         for url in ('file:///etc/passwd', 'ftp://e.org/x', 'gopher://e.org', 'https:///nohost', 'e.org'):
             with self.subTest(url=url), self.assertRaises(ValueError):
