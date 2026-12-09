@@ -1,0 +1,8 @@
+# Removes the fault-injection marker of forced.yml (unit 09 proof). Runs for real.
+- name: Remove the forced marker
+  hosts: monster-gaming-pc
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Marker absent
+      ansible.builtin.file: {path: /etc/gflo-proof-forced, state: absent}

@@ -1,0 +1,19 @@
+# L1 guard proof (unit 09): a playbook with real pending changes, each harmless if it were applied.
+# Run only with --check; the host fingerprint (fingerprint.sh) must be identical before and after.
+- name: Pending changes that --check must not make
+  hosts: monster-gaming-pc
+  become: true
+  gather_facts: false
+  tasks:
+    - name: A new config file
+      ansible.builtin.copy: {dest: /etc/gflo-proof.conf, content: "proof\n", mode: "0644"}
+    - name: A new system user
+      ansible.builtin.user: {name: gflo-proof, system: true, create_home: false, shell: /usr/sbin/nologin}
+    - name: A new directory
+      ansible.builtin.file: {path: /etc/gflo-proof.d, state: directory, mode: "0755"}
+    - name: A new root cron entry
+      ansible.builtin.cron: {name: gflo-proof, minute: "7", job: "/bin/true", user: root}
+    - name: A line in an existing file
+      ansible.builtin.lineinfile: {path: /etc/environment, line: "GFLO_PROOF=1"}
+    - name: A changed unit state
+      ansible.builtin.systemd_service: {name: cron, enabled: false}
