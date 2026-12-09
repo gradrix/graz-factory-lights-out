@@ -52,3 +52,8 @@ Roles that plan or build home-lab work get a read-only view of the live lab: the
 host_vars, roles; the vault stays a placeholder), Prometheus queries (which services are up, resource use, alerts) and
 the Forgejo API (issues, PRs, deploy history). No shell on hosts, no secrets, no write path besides issues and PRs.
 The view and the web tools are never given to the same role, so lab details cannot leak into web searches.
+
+Scope (agent default, 2026-12-09): the factory may analyse, change and remove any home-lab service, not only its
+own, always through a PR. A PR that removes a service or anything holding data (volumes, databases, media paths,
+backup jobs) is labelled `destructive`, states what data goes and where its last backup is, and needs an explicit
+owner approval; it never merges on a standing rule. Analysis is read-only and reports as issues.
