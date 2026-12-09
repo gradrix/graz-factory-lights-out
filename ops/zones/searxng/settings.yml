@@ -1,0 +1,17 @@
+# SearXNG of the research zone (unit 08): JSON output for webtool; all engine traffic through the egress proxy.
+use_default_settings: true
+general:
+  instance_name: gflo-research
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false
+  public_instance: false
+  image_proxy: false
+search:
+  formats: [html, json]
+outgoing:
+  request_timeout: 8.0
+  proxies:
+    all://:
+      - http://egress:3128
