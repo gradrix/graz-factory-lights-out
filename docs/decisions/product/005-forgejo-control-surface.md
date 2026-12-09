@@ -1,0 +1,32 @@
+# Forgejo as the factory's control surface; Ansible deployments through it
+
+Status: accepted direction, 2026-12-09. Decision maker: the user ("The question is if factory should be allowed to do ansible deployments, and change improve the existing service and infra? if it should - and if Forgejo supports it - do it that way"), choosing among options the agent laid out in [ticket 05](../../../.scratch/multimodel/issues/05-control-surface.md). Builds on [decision 004](004-self-sufficient-homelab-factory.md).
+
+## Choice
+
+**Yes, the factory may deploy with Ansible and change existing services and infrastructure**, as decision 004 already set: by rungs, each opened only after its guard is proven. Forgejo carries that path:
+
+| Step | In Forgejo | Rung |
+|---|---|---|
+| A task, a question, an idea | an issue; its comments are the thread (questions, plan, progress, acceptance evidence, reply) | — |
+| Board | project board (Kanban) | — |
+| Proposed change | branch + pull request by the `factory` account; it cannot push to `main` (protected branch) | L2 |
+| Checks on the proposal | Forgejo Actions on the pull request: lint, tests, `ansible-playbook --check --diff` as `gflo-check`, results posted on the PR; runs on an untrusted runner without the vault | L1 |
+| Approval | merge to `main` needs the user's approval (required approval, applies to admins; workflow and protected files need the user) | gate |
+| Deploy | on merge, a trusted runner (vault, deploy key) applies to a canary first, health-checks, rolls back on failure, then production host by host, reporting back in the issue and to ntfy | L3, L4 |
+
+Later, by evidence: auto-merge for change classes that passed L3 without incident (agent proposal, needs the user).
+
+**Self-work.** A goal tree (destination → objectives → measurable signals) in the forge; the factory turns signals (alerts, failing checks, `docs/todo.md`, benchmark weak spots, upstream releases, research) into its own issues labelled `factory-proposed`, worked behind the user's tasks.
+
+**Status page.** Extend Homepage and Grafana (rig metrics, a "Factory" dashboard, `managed_by` per service) instead of building a dashboard.
+
+## Why Forgejo (evidence)
+
+Self-hosted forge with issues, project boards, pull requests, branch protection with required approvals and protected file patterns, push mirrors and Actions with self-hosted runners ([branch protection](https://forgejo.org/docs/latest/user/protection/), [mirrors](https://forgejo.org/docs/latest/user/repo-mirror/), [runner](https://forgejo.org/docs/next/admin/runner-installation)). Branch protection was the missing piece on GitHub's free plan for private repositories (unit 09). Task text and lab details stay on the home network; a Discord front end stays optional.
+
+## Assumptions and open points
+
+- The primary home-lab remote moves to Forgejo, with a push mirror to GitHub as an off-site copy: this changes where the user (and the agent) push; the move waits for the user's go.
+- L1–L2 still wait on the independent security review of unit 09; the Forgejo runners add a trust boundary (untrusted PR runner, trusted deploy runner holding the vault) that the same review must cover.
+- L3–L4 (canary, rollback, restore drill, kill switch) are unit 10, not built.
