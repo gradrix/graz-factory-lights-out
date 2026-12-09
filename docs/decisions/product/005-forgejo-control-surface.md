@@ -45,3 +45,10 @@ Who pushes where today: the user and the agent (Claude, or Codex under the user'
 - Trusted controller and the untrusted PR runner both on acer; the runner is a KVM VM with no LAN, mesh or acer
   access (home-lab `forgejo_runner.yml`).
 - The node-2 → rig `gpu-jobs` root login and its crackbox GPU cron were removed (user: leftover proof of concept).
+
+## Planned: read-only infra view for the factory (2026-12-09, user asked; agent design, not built)
+
+Roles that plan or build home-lab work get a read-only view of the live lab: the home-lab repository (inventory,
+host_vars, roles; the vault stays a placeholder), Prometheus queries (which services are up, resource use, alerts) and
+the Forgejo API (issues, PRs, deploy history). No shell on hosts, no secrets, no write path besides issues and PRs.
+The view and the web tools are never given to the same role, so lab details cannot leak into web searches.
