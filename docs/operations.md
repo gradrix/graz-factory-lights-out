@@ -61,6 +61,16 @@ It snapshots HEAD to `~/gflo-mm/<rev>` on the rig, runs `rolebench.py run` and t
 - An output directory is bound to the code revision, the router image, the base config and each model's registry entry, and refuses mixed results; a model that passes preflight on a rerun loses its old failure record; rerunning the same command resumes. `report` writes `summary.json` and `report.md` with counts only.
 - Rig queues that wait for another job: wait on a marker file or a pid, never on `pgrep -f PATTERN`: a watcher loop whose own command line holds the pattern matches itself and the queue never starts (a unit 20 queue sat idle about 3 hours this way, 2026-12-09).
 
+## Research zone: web search and fetch (since 2026-12-09)
+
+Models get the web only through the research zone on the rig ([decision 004](decisions/product/004-self-sufficient-homelab-factory.md) network zones, unit 08). `ops/zones/compose.yml`: the `gflo-research` Docker network is internal with an isolated gateway (no route out, and the rig has no address on it, so host services on all interfaces such as sshd and Ollama are out of reach); its only exit is `gflo-egress`, a Squid proxy (pinned `ubuntu/squid`) that refuses private, mesh, loopback and link-local destinations after DNS resolution, allows only ports 80 and 443, caches nothing and logs every request to the `gflo-proxy-log` volume. SearXNG (pinned `searxng/searxng`) sits in the zone and sends its engine traffic through the proxy.
+
+- `ops/zones/zone.sh up|down|guard` on the rig (from a snapshot of this checkout, e.g. `~/gflo-zones/code`). `up` builds the `gflo-webtool` image and (re)creates the zone; the SearXNG secret is kept in `~/.local/state/gflo-zones/`.
+- Tools: `docker run --rm --network gflo-research gflo-webtool search "QUERY"` and `... fetch URL` (`ops/zones/webtool.py`: numbered results, or the page as plain text cut at 20,000 characters). The controller hands their output to a model as text; nothing else crosses between the zone and the lab.
+- Guard: `zone.sh guard` (`ops/zones/guard.py`) checks with real traffic that a public page and a search work and that LAN, mesh, Docker-host, loopback, metadata and non-web-port destinations are refused through the proxy and unreachable directly. Proven by fault injection on 2026-12-09: an open proxy (`http_access allow all`) failed 11 checks (the zone reached the LAN router), a zone network without the isolated gateway reached the rig's sshd; both caught.
+- Proxy log: `docker exec gflo-egress tail /var/log/squid/access.log` (time, client, status, method, URL, server address, bytes).
+- Squid needs `max_filedescriptors` (set): Docker's default open-file limit makes it try to allocate about 1 TB and abort.
+
 ## Apps: static web apps on apps.lmgx.site (since 2026-12-08)
 
 The factory can build a static web app (HTML, CSS, JS, images; no server code) and put it live at `https://NAME.apps.lmgx.site/` ([decision 004](decisions/product/004-self-sufficient-homelab-factory.md), static apps rung). Hosting is home-lab `apps.yml`: azure-vm's public Caddy terminates TLS and forwards to the isolated `apps-web` container, which serves `/srv/apps/NAME.apps.lmgx.site/current`; certificates are issued only for names that have an app.
