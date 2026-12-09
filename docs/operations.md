@@ -87,6 +87,14 @@ The factory's home-lab patches are treated as arbitrary code. The guards rest on
 
 **L1 and L2 are open since 2026-12-09** (user review of `docs/lab-guard-review.md`). L1 targets Linux hosts with the check account (node-2; not the rig, where WSL interop lets any account start Windows programs). **L2, branches only**: home-lab lives on Forgejo (decision 005), `main` protected; the `factory` account has write access for branches and pull requests (token `~/.local/state/forgejo/factory-token` on the rig) and was proven unable to push to `main` or merge its own PR. Earlier design, still in `ops/lab/`: the factory holds no GitHub credentials. It pushes to a bare mirror made by `ops/lab/mirror.sh MIRROR UPSTREAM`, whose hook accepts only `gflo/<name>` branches, and reaches it only through git transport. `ops/lab/sync.sh MIRROR UPSTREAM` publishes only `refs/heads/gflo/*` to the URL it is given (the mirror's remote config and hooks are ignored) and refuses branches that change `.github/`, `.gitlab-ci*` or `.githooks/` (home-lab sets core.hooksPath to it). GitHub branch protection is not available for private repositories on the free plan; Actions is disabled on home-lab (re-enable: `gh api -X PUT repos/gradrix/home-lab/actions/permissions -F enabled=true`).
 
+### Trusted path check (lab guard item 9, 2026-12-09)
+
+`ops/controller/pathguard.sh` runs on acer every minute (user timer `gflo-pathguard`; `systemctl --user status gflo-pathguard.timer`).
+For each open PR in `gradrix/home-lab` and `gradrix/control-plane` it posts the commit status `trusted/paths`: failure when
+anyone but gradrix changes a sensitive path (patterns in the script), success otherwise. Both repositories require that
+status on `main`, so such a PR cannot merge even with an approval; gradrix's direct pushes bypass protection. New guarded
+repository: add its patterns to `GUARD` and `trusted/paths` to its branch protection.
+
 ## Apps: static web apps on apps.lmgx.site (since 2026-12-08)
 
 The factory can build a static web app (HTML, CSS, JS, images; no server code) and put it live at `https://NAME.apps.lmgx.site/` ([decision 004](decisions/product/004-self-sufficient-homelab-factory.md), static apps rung). Hosting is home-lab `apps.yml`: azure-vm's public Caddy terminates TLS and forwards to the isolated `apps-web` container, which serves `/srv/apps/NAME.apps.lmgx.site/current`; certificates are issued only for names that have an app.
