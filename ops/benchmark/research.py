@@ -1,0 +1,416 @@
+"""Researcher role (unit 04): questions whose answers are known mechanically, answered with read-only tools.
+
+  research.py build OUT LABEL=SNAPSHOT_DIR... [--per-kind 6]
+
+Code questions are derived with `ast` from pinned snapshots: where a function is defined (path:line), a parameter's
+default, a module constant's value, which functions call a function (set, scored by F1). Only names defined once in
+the snapshot are asked. Web questions (latest PyPI or npm version, PEP title or status, RFC title) have no stored
+answer: the scorer asks the authoritative source through the research zone right after the model answers.
+OUT/items.json holds the items; keep it on the rig (the answers are in it, and the model can browse the web).
+
+The model gets tools list, read, grep over the snapshot, search and fetch through the research zone (`gflo-webtool`,
+docs/operations.md "Research zone") and answer; OpenAI tool calls through the router; at most MAX_CALLS calls.
+Score per item: `correct` (exact after normalising, or F1 = 1 for sets), `f1` for sets, and the share of well-formed
+tool calls (known tool, JSON arguments, required arguments present). Run through rolebench.py --role researcher.
+"""
+import argparse
+import ast
+import builtins
+import hashlib
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+MAX_CALLS = 24
+RESULT_CHARS = 12000
+KINDS = ('definition', 'default', 'constant', 'callers')
+STOP = set(dir(str) + dir(list) + dir(dict) + dir(set) + dir(Path) + dir(builtins)) | {
+    'run', 'main', 'load', 'dump', 'dumps', 'loads', 'read', 'write', 'open', 'close', 'get', 'post', 'request', 'send'}
+WEB = ([('pypi', p) for p in ('requests', 'httpx', 'fastapi', 'pydantic', 'numpy', 'django')] +
+       [('npm', p) for p in ('react', 'typescript', 'vite', 'express')] +
+       [('pep_title', n) for n in (484, 572, 703)] + [('pep_status', n) for n in (8, 734, 750)] +
+       [('rfc_title', n) for n in (9110, 8446, 7519, 6455)])
+SYSTEM = """You are a researcher. Answer the question exactly, using the tools to find evidence; do not guess.
+Repository tools (list, read, grep) work on the snapshot the question names; paths are relative to its root.
+Web tools (search, fetch) reach the public web through a proxy. When you know the answer, call answer once with
+only the answer in the requested form, no explanation."""
+
+
+def tool(name, description, **params):
+    required = [k for k, v in params.items() if not v.pop('optional', False)]
+    return {'type': 'function', 'function': {'name': name, 'description': description,
+                                             'parameters': {'type': 'object', 'properties': params, 'required': required}}}
+
+
+TOOLS = [
+    tool('list', 'List a directory of the snapshot.', snapshot={'type': 'string'}, path={'type': 'string', 'optional': True}),
+    tool('read', 'Read numbered lines of a file of the snapshot (at most 200 per call).', snapshot={'type': 'string'},
+         path={'type': 'string'}, start={'type': 'integer', 'optional': True}, end={'type': 'integer', 'optional': True}),
+    tool('grep', 'Search the snapshot with a Python regular expression; returns path:line: text (at most 100).',
+         snapshot={'type': 'string'}, pattern={'type': 'string'}, path={'type': 'string', 'optional': True}),
+    tool('search', 'Search the web; returns numbered results with URL and snippet.', query={'type': 'string'}),
+    tool('fetch', 'Fetch a web page or JSON document as text.', url={'type': 'string'}),
+    tool('answer', 'Give the final answer and stop.', answer={'type': 'string'}),
+]
+REQUIRED = {t['function']['name']: t['function']['parameters']['required'] for t in TOOLS}
+
+
+# ---------- code questions ----------
+
+def python_files(root):
+    root = Path(root)
+    return sorted(p for p in root.rglob('*.py') if p.is_file() and not p.is_symlink()
+                  and not any(part.startswith('.') for part in p.relative_to(root).parts))
+
+
+def index(root):
+    """Functions (module-level and methods, with qualified names), module constants, and direct calls per function."""
+    root = Path(root)
+    functions, constants, calls = [], [], {}
+    for path in python_files(root):
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(errors='replace'))
+        except SyntaxError:
+            continue
+
+        def visit(node, prefix, module_level):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qual = prefix + child.name
+                    functions.append({'name': child.name, 'qual': qual, 'path': rel, 'line': child.lineno,
+                                      'module_level': module_level, 'node': child})
+                    calls[(rel, qual)] = {c.func.id if isinstance(c.func, ast.Name) else c.func.attr
+                                          for c in ast.walk(child) if isinstance(c, ast.Call)
+                                          and isinstance(c.func, (ast.Name, ast.Attribute))}
+                    visit(child, qual + '.', False)
+                elif isinstance(child, ast.ClassDef):
+                    visit(child, prefix + child.name + '.', False)
+
+        visit(tree, '', True)
+        for stmt in tree.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id.isupper() and literal(stmt.value) is not None):
+                constants.append({'name': stmt.targets[0].id, 'path': rel, 'value': ast.unparse(stmt.value)})
+    return functions, constants, calls
+
+
+def literal(node):
+    try:
+        value = ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+    return value if len(repr(value)) <= 80 else None
+
+
+def pick(candidates, n, seed):
+    return sorted(candidates, key=lambda c: hashlib.sha256((seed + json.dumps(c, sort_keys=True, default=str)).encode()).hexdigest())[:n]
+
+
+def derive(root, label, per_kind=6, seed='unit04'):
+    functions, constants, calls = index(root)
+    count = {}
+    for f in functions:
+        count[f['name']] = count.get(f['name'], 0) + 1
+    unique = [f for f in functions if count[f['name']] == 1 and not f['name'].startswith('_') and f['name'] not in STOP
+              and not f['path'].split('/')[0] in ('tests', 'test')]
+    where = f'in the snapshot `{label}`'
+    items = []
+    for f in pick([{'name': f['name'], 'path': f['path'], 'line': f['line']} for f in unique], per_kind, seed + 'def'):
+        items.append({'kind': 'definition', 'answer': f"{f['path']}:{f['line']}",
+                      'question': f"In which file and at which line is the function `{f['name']}` defined {where}? Answer as path:line (the line of its `def`)."})
+    defaults = []
+    for f in unique:
+        args = f['node'].args
+        positional = args.posonlyargs + args.args
+        pairs = list(zip(positional[len(positional) - len(args.defaults):], args.defaults)) + \
+            [(a, d) for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None]
+        defaults += [{'name': f['qual'], 'path': f['path'], 'param': a.arg, 'value': ast.unparse(d)}
+                     for a, d in pairs if literal(d) is not None]
+    for d in pick(defaults, per_kind, seed + 'default'):
+        items.append({'kind': 'default', 'answer': d['value'],
+                      'question': f"What is the default value of the parameter `{d['param']}` of `{d['name']}` in `{d['path']}` {where}? Answer with the Python literal."})
+    names = {}
+    for c in constants:
+        names[c['name']] = names.get(c['name'], 0) + 1
+    for c in pick([c for c in constants if names[c['name']] == 1], per_kind, seed + 'const'):
+        items.append({'kind': 'constant', 'answer': c['value'],
+                      'question': f"What value is the module constant `{c['name']}` assigned in `{c['path']}` {where}? Answer with the Python literal."})
+    targets = [f for f in unique if f['module_level'] and ('_' in f['name'] or len(f['name']) >= 10)]
+    with_callers = []
+    for f in targets:
+        callers = sorted(f'{path}:{qual}' for (path, qual), names_called in calls.items() if f['name'] in names_called and qual != f['qual'])
+        if 1 <= len(callers) <= 8:
+            with_callers.append({'name': f['name'], 'path': f['path'], 'callers': callers})
+    for f in pick(with_callers, per_kind, seed + 'callers'):
+        items.append({'kind': 'callers', 'answer': f['callers'],
+                      'question': (f"Which functions call `{f['name']}` (defined in `{f['path']}`) directly {where}? List every caller as "
+                                   "path:QualifiedName (methods as Class.method, nested functions as outer.inner), one per line.")})
+    for item in items:
+        item.update(snapshot=label, id=hashlib.sha256((label + item['question']).encode()).hexdigest()[:12])
+    return items
+
+
+# ---------- web questions ----------
+
+def web_items():
+    questions = {
+        'pypi': 'What is the latest released version of the Python package `{}` on PyPI right now? Answer with the version only.',
+        'npm': 'What is the version tagged latest of the npm package `{}` right now? Answer with the version only.',
+        'pep_title': 'What is the title of PEP {}? Answer with the title only.',
+        'pep_status': 'What is the current status of PEP {} (for example Final, Accepted, Draft, Rejected)? Answer with the status only.',
+        'rfc_title': 'What is the title of RFC {}? Answer with the title only.',
+    }
+    return [{'kind': kind, 'key': key, 'question': questions[kind].format(key), 'snapshot': None,
+             'id': hashlib.sha256(f'{kind}:{key}'.encode()).hexdigest()[:12]} for kind, key in WEB]
+
+
+def oracle(item, fetch_json):
+    kind, key = item['kind'], item['key']
+    if kind == 'pypi':
+        return fetch_json(f'https://pypi.org/pypi/{key}/json')['info']['version']
+    if kind == 'npm':
+        return fetch_json(f'https://registry.npmjs.org/{key}/latest')['version']
+    if kind in ('pep_title', 'pep_status'):
+        pep = fetch_json('https://peps.python.org/api/peps.json')[str(key)]
+        return pep['title'] if kind == 'pep_title' else pep['status']
+    return fetch_json(f'https://www.rfc-editor.org/rfc/rfc{key}.json')['title']
+
+
+# ---------- scoring ----------
+
+def words(text):
+    return ' '.join(re.sub(r'[^a-z0-9.]+', ' ', str(text).lower()).split())
+
+
+def as_literal(text):
+    text = str(text).strip().strip('`').strip()
+    try:
+        return ('lit', ast.literal_eval(text))
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return ('text', text)
+
+
+def entries(text):
+    found = set()
+    for part in re.split(r'[\n,;]+', str(text)):
+        part = part.strip().strip('-*` ').strip()
+        part = re.sub(r'\(\)$', '', part)
+        if part:
+            found.add(part.removeprefix('./'))
+    return found
+
+
+def caller_match(given, truth):
+    path, _, qual = truth.rpartition(':')
+    given_path, sep, given_qual = given.rpartition(':')
+    if not sep:
+        given_path, given_qual = '', given
+    return given_qual == qual and (not given_path or given_path.endswith(path) or path.endswith(given_path))
+
+
+def score(item, answer, truth):
+    """(correct, f1 or None) of ANSWER against TRUTH (the stored answer, or the oracle's for web items)."""
+    if answer is None:
+        return False, (0.0 if item['kind'] == 'callers' else None)
+    kind = item['kind']
+    if kind == 'definition':
+        found = re.search(r'([\w./-]+\.py)\s*:\s*(\d+)', str(answer))
+        path, line = truth.rsplit(':', 1)
+        return bool(found) and found.group(1).removeprefix('./').endswith(path) and int(found.group(2)) == int(line), None
+    if kind in ('default', 'constant'):
+        return as_literal(answer) == as_literal(truth), None
+    if kind == 'callers':
+        given = entries(answer)
+        hits = sum(any(caller_match(g, t) for g in given) for t in truth)
+        right = sum(any(caller_match(g, t) for t in truth) for g in given)
+        precision, recall = (right / len(given) if given else 0.0), hits / len(truth)
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        return f1 == 1.0, round(f1, 3)
+    if kind in ('pypi', 'npm'):
+        return str(answer).strip().strip('`').lstrip('vV') == str(truth).lstrip('vV'), None
+    if kind == 'pep_status':
+        return words(answer) == words(truth), None
+    given, want = words(answer), words(truth)  # titles: exact after normalising, or the title plus little else
+    return given == want or (want in given and len(given) <= 2 * len(want)), None
+
+
+# ---------- tools ----------
+
+class Tools:
+    """Read-only repository tools over named snapshots and web tools through the research zone."""
+
+    def __init__(self, snapshots, web=None):
+        self.snapshots = {k: Path(v).resolve() for k, v in snapshots.items()}
+        self.web = web or zone
+
+    def _path(self, snapshot, path):
+        if snapshot not in self.snapshots:
+            raise ValueError(f'unknown snapshot {snapshot!r}; known: {", ".join(self.snapshots)}')
+        root = self.snapshots[snapshot]
+        target = (root / (path or '.').lstrip('/')).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError('path outside the snapshot')
+        return root, target
+
+    def list(self, snapshot, path='.'):
+        root, target = self._path(snapshot, path)
+        return '\n'.join(p.name + ('/' if p.is_dir() else '') for p in sorted(target.iterdir()) if not p.is_symlink())
+
+    def read(self, snapshot, path, start=1, end=None):
+        _, target = self._path(snapshot, path)
+        lines = target.read_text(errors='replace').splitlines()
+        start = max(1, int(start or 1))
+        end = min(len(lines), int(end or start + 199), start + 199)
+        return '\n'.join(f'{n}: {lines[n - 1]}' for n in range(start, end + 1)) or '(no lines in range)'
+
+    def grep(self, snapshot, pattern, path='.'):
+        root, target = self._path(snapshot, path)
+        if len(pattern) > 200:
+            raise ValueError('pattern longer than 200 characters')
+        regex = re.compile(pattern)
+        hits = []
+        for file in ([target] if target.is_file() else sorted(p for p in target.rglob('*') if p.is_file() and not p.is_symlink())):
+            if any(part.startswith('.') for part in file.relative_to(root).parts) or file.stat().st_size > 2_000_000:
+                continue
+            for number, line in enumerate(file.read_text(errors='replace').splitlines(), 1):
+                if regex.search(line):
+                    hits.append(f'{file.relative_to(root).as_posix()}:{number}: {line.strip()[:200]}')
+                    if len(hits) >= 100:
+                        return '\n'.join(hits) + '\n[first 100 matches]'
+        return '\n'.join(hits) or 'no matches'
+
+    def search(self, query):
+        return self.web('search', query)
+
+    def fetch(self, url):
+        return self.web('fetch', url)
+
+
+def zone(command, argument, limit=RESULT_CHARS):
+    extra = ['--limit', str(limit)] if command == 'fetch' else []
+    result = subprocess.run(['docker', 'run', '--rm', '--network', 'gflo-research', 'gflo-webtool', command, argument, *extra],
+                            capture_output=True, text=True, timeout=120)
+    return (result.stdout or result.stderr).strip()
+
+
+def zone_json(url):
+    """A JSON document through the research zone (oracles)."""
+    text = zone('fetch', url, limit=5_000_000)
+    body = text.split('\n\n', 1)[1] if text.startswith('URL: ') and '\n\n' in text else text
+    return json.loads(body)
+
+
+def call(tools, name, raw):
+    """(well_formed, result text) of one tool call."""
+    try:
+        args = json.loads(raw or '{}')
+    except json.JSONDecodeError:
+        return False, 'error: arguments are not JSON'
+    if name not in REQUIRED or not isinstance(args, dict) or any(k not in args for k in REQUIRED[name]):
+        return False, f'error: unknown tool or missing arguments; tools: {", ".join(REQUIRED)}'
+    if name == 'answer':
+        return True, str(args['answer'])
+    try:
+        result = getattr(tools, name)(**{k: v for k, v in args.items() if k in TOOLS_PARAMS[name]})
+    except Exception as error:  # a bad path or pattern is the model's mistake, reported back as text
+        return True, f'error: {str(error)[:300]}'
+    return True, result if len(result) <= RESULT_CHARS else result[:RESULT_CHARS] + f'\n[cut at {RESULT_CHARS} characters]'
+
+
+TOOLS_PARAMS = {t['function']['name']: set(t['function']['parameters']['properties']) for t in TOOLS}
+
+
+def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS):
+    """Run one item; returns answer and tool-call counts (no scoring)."""
+    messages = [{'role': 'system', 'content': SYSTEM + ('\n\n' + skill_text if skill_text else '')},
+                {'role': 'user', 'content': item['question'] + (f"\nSnapshots: {', '.join(tools.snapshots)}." if tools.snapshots else '')}]
+    calls = well = 0
+    while calls < max_calls:
+        body = {'model': config['model'], 'messages': messages, 'tools': TOOLS, 'max_tokens': 8192,
+                'reasoning_effort': config.get('reasoning', 'medium')}
+        message = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message']
+        tool_calls = message.get('tool_calls') or []
+        messages.append({'role': 'assistant', 'content': message.get('content') or '', 'tool_calls': tool_calls} if tool_calls
+                        else {'role': 'assistant', 'content': message.get('content') or ''})
+        if not tool_calls:
+            messages.append({'role': 'user', 'content': 'Use the tools; give the final answer with the answer tool.'})
+            calls += 1  # a turn without a call spends the budget too
+            continue
+        for tc in tool_calls:
+            calls += 1
+            name = tc.get('function', {}).get('name')
+            ok, result = call(tools, name, tc.get('function', {}).get('arguments'))
+            well += ok
+            if ok and name == 'answer':
+                return {'answer': result, 'calls': calls, 'well_formed': well}
+            messages.append({'role': 'tool', 'tool_call_id': tc.get('id', ''), 'content': result})
+    return {'answer': None, 'calls': calls, 'well_formed': well}
+
+
+def research_row(client, config, item, tools, skill_text='', fetch_json=None):
+    started = time.time()
+    row = {'id': item['id'], 'kind': item['kind'], 'scored': True}
+    try:
+        row.update(ask(client, config, item, tools, skill_text))
+    except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
+        row.update(scored=False, error=str(error)[:300], elapsed_s=round(time.time() - started, 1))
+        return row
+    try:
+        truth = item['answer'] if 'answer' in item else oracle(item, fetch_json or zone_json)
+    except Exception as error:  # the oracle failed: the item is not scored, the answer kept
+        row.update(scored=False, error=f'oracle: {str(error)[:200]}', elapsed_s=round(time.time() - started, 1))
+        return row
+    row['correct'], row['f1'] = score(item, row['answer'], truth)
+    row['truth'] = truth if 'answer' not in item else None  # oracle answers are kept (they change over time)
+    row['elapsed_s'] = round(time.time() - started, 1)
+    return row
+
+
+def summary(found):
+    scored = [r for r in found if r['scored']]
+    calls = sum(r.get('calls', 0) for r in scored)
+    f1 = [r['f1'] for r in scored if r.get('f1') is not None]
+    by_kind = {}
+    for r in scored:
+        by_kind.setdefault(r['kind'], [0, 0])
+        by_kind[r['kind']][0] += bool(r['correct'])
+        by_kind[r['kind']][1] += 1
+    times = sorted(r['elapsed_s'] for r in scored)
+    return {'items': len(scored), 'correct': sum(bool(r['correct']) for r in scored),
+            'answered': sum(r.get('answer') is not None for r in scored),
+            'callers_f1': round(sum(f1) / len(f1), 3) if f1 else None,
+            'well_formed': round(sum(r.get('well_formed', 0) for r in scored) / calls, 3) if calls else None,
+            'unscored': len(found) - len(scored), 'by_kind': {k: f'{a}/{b}' for k, (a, b) in sorted(by_kind.items())},
+            'median_s': times[len(times) // 2] if times else None}
+
+
+def load(items_dir):
+    data = json.loads((Path(items_dir) / 'items.json').read_text())
+    return data['snapshots'], data['items']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    build = sub.add_parser('build')
+    build.add_argument('out')
+    build.add_argument('snapshots', nargs='+', help='LABEL=DIR')
+    build.add_argument('--per-kind', type=int, default=6)
+    args = parser.parse_args()
+    snapshots = dict(s.split('=', 1) for s in args.snapshots)
+    items = [i for label, root in snapshots.items() for i in derive(root, label, args.per_kind)] + web_items()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'items.json').write_text(json.dumps({'snapshots': {k: str(Path(v).resolve()) for k, v in snapshots.items()},
+                                                'items': items}, indent=1) + '\n')
+    counts = {}
+    for i in items:
+        counts[i['kind']] = counts.get(i['kind'], 0) + 1
+    print(json.dumps({'items': len(items), 'kinds': counts}))
+
+
+if __name__ == '__main__':
+    main()

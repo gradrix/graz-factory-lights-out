@@ -2,6 +2,7 @@
 
   rolebench.py run OUT --bench BENCH --config BASE --role coder --models A,B --skills none,sflo,matt [--items screen|all]
   rolebench.py run OUT --bench BENCH --config BASE --role qa --models A,B --skills none,sflo,matt [--qa-items DIR]
+  rolebench.py run OUT --bench BENCH --config BASE --role researcher --models A --skills none,sflo,matt [--research-items DIR]
   rolebench.py report OUT
 
 Design: docs/decisions/architecture/017-role-benchmark-design.md. Models are registry names (ops/models/registry.json)
@@ -21,6 +22,10 @@ plus the role skill. Score: correct items accepted and defective items caught (d
 their mean as `balanced`; malformed verdicts count as neither; `located` counts caught defects whose blocking finding
 points within 3 lines of the mutated line. OUT is also bound to the item set.
 
+Researcher role: items built by research.py (code questions from pinned snapshots, web questions checked against their
+source at scoring time); tools over the snapshots and the research zone; correct answers, callers F1 and well-formed
+tool calls per cell (research.summary). OUT is bound to the item set.
+
 `report` writes OUT/summary.json and OUT/report.md with counts only (no task content).
 """
 import argparse
@@ -38,11 +43,12 @@ REPO = HERE.parents[1]
 SKILLS = REPO / 'ops' / 'skills'
 REGISTRY = REPO / 'ops' / 'models' / 'registry.json'
 SUBSETS = HERE / 'rolebench.json'
-ROLES = ('coder', 'qa')
+ROLES = ('coder', 'qa', 'researcher')
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO))
 from gate import code_revision, drive as gate_drive, rows  # noqa: E402
 import qa_items  # noqa: E402
+import research  # noqa: E402
 from gflo.review import SYSTEM as REVIEW_SYSTEM, MalformedVerdict, complete, validate  # noqa: E402
 from gflo.worker import ModelWorker, skill_prompt  # noqa: E402
 
@@ -190,6 +196,26 @@ def run_qa(items_dir, out, base, registry, models, arms):
                         stream.write(json.dumps(qa_row(client, config, item_id, item)) + '\n')
 
 
+def run_research(items_dir, out, base, registry, models, arms):
+    snapshots, items = research.load(items_dir)
+    digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
+    claim(out, registry, models, base, {'research_items': digest})
+    tools = research.Tools(snapshots)
+    for model in models:
+        if not ready(out, 'researcher', model, cell_config(base, registry, model, 'researcher', arms[0])):
+            continue
+        for arm in arms:
+            config = cell_config(base, registry, model, 'researcher', arm)
+            cell = cell_dir(out, 'researcher', model, arm, config)
+            results = cell / 'results.jsonl'
+            done = {r['id'] for r in qa_rows(results) if r['scored']}
+            client, skill = ModelWorker(config, None), skill_prompt(config)
+            for item in items:
+                if item['id'] not in done:
+                    with results.open('a') as stream:
+                        stream.write(json.dumps(research.research_row(client, config, item, tools, skill)) + '\n')
+
+
 def qa_rows(path):
     latest = {}
     for row in map(json.loads, path.read_text().splitlines() if path.exists() else []):
@@ -222,6 +248,8 @@ def summarize(out):
         role = cell.parent.parent.name
         if role == 'qa':
             value = qa_summary(qa_rows(results))
+        elif role == 'researcher':
+            value = research.summary(qa_rows(results))
         else:
             found = rows(results)
             times = [r['elapsed_s'] for r in found if isinstance(r.get('elapsed_s'), (int, float))]
@@ -241,6 +269,9 @@ TABLES = {
            lambda s: [f'{s["correct"]}/{s["defective"]}', f'{s["accepted_correct"]}/{s["correct"]}', f'{s["caught"]}/{s["defective"]}',
                       s['located'], s['needs_input'], s['malformed'], s['unscored'], s['balanced'], s['median_s']],
            'Items (correct/defective)'),
+    'researcher': (['Correct', 'Answered', 'Callers F1', 'Well-formed calls', 'Unscored', 'By kind', 'Median s'],
+                   lambda s: [s['items'], s['correct'], s['answered'], s['callers_f1'], s['well_formed'], s['unscored'],
+                              ' '.join(f'{k} {v}' for k, v in s['by_kind'].items()), s['median_s']], 'Items'),
 }
 
 
@@ -276,6 +307,7 @@ def main():
     running.add_argument('--skills', default='none')
     running.add_argument('--items', default='screen', help='coder: all, or a subset named in ops/benchmark/rolebench.json (screen, pilot)')
     running.add_argument('--qa-items', help='qa: directory built by qa_items.py build (default: BENCH/../rolebench/qa-items)')
+    running.add_argument('--research-items', help='researcher: directory built by research.py build (default: BENCH/../rolebench/research-items)')
     reporting = sub.add_parser('report')
     reporting.add_argument('out')
     args = parser.parse_args()
@@ -285,7 +317,9 @@ def main():
     bench, out = Path(args.bench).resolve(), Path(args.out).resolve()
     base, registry = json.loads(Path(args.config).read_text()), json.loads(REGISTRY.read_text())
     models, arms = args.models.split(','), args.skills.split(',')
-    if args.role == 'qa':
+    if args.role == 'researcher':
+        run_research(Path(args.research_items or bench.parent / 'rolebench' / 'research-items'), out, base, registry, models, arms)
+    elif args.role == 'qa':
         run_qa(Path(args.qa_items or bench.parent / 'rolebench' / 'qa-items'), out, base, registry, models, arms)
     else:
         run_coder(bench, out, base, registry, json.loads((bench / 'manifest.json').read_text()), models, arms,

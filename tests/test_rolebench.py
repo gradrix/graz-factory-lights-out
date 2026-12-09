@@ -207,5 +207,39 @@ class QaTests(unittest.TestCase):
                 rolebench.run_qa(Path('/items'), Path(out), BASE, REGISTRY, ['m1'], ['none'])
 
 
+class ResearcherTests(unittest.TestCase):
+    ITEMS = [{'id': 'c1', 'kind': 'definition', 'question': 'q', 'answer': 'a.py:1', 'snapshot': 's'},
+             {'id': 'w1', 'kind': 'pypi', 'key': 'httpx', 'question': 'q', 'snapshot': None}]
+
+    def run_research(self, out, rows, arms=('none',)):
+        seen = []
+
+        def row(client, config, item, tools, skill):
+            seen.append((config['model'], item['id'], 'ROLE SKILL' in skill))
+            return dict(rows[item['id']], id=item['id'], kind=item['kind'])
+        with patch.object(rolebench, 'code_revision', return_value='c1'), \
+                patch.object(rolebench, 'preflight', side_effect=lambda config: None), \
+                patch.object(rolebench.research, 'load', return_value=({'s': out}, self.ITEMS)), \
+                patch.object(rolebench.research, 'research_row', side_effect=row):
+            rolebench.run_research(Path('/items'), Path(out), BASE, REGISTRY, ['m1'], list(arms))
+        return seen
+
+    def test_each_item_once_per_arm_with_the_researcher_skill_and_a_rerun_resumes(self):
+        with tempfile.TemporaryDirectory() as out:
+            rows = {'c1': {'scored': True, 'correct': True, 'f1': None, 'answer': 'a.py:1', 'calls': 4, 'well_formed': 4, 'elapsed_s': 10},
+                    'w1': {'scored': False, 'error': 'HTTP 500', 'elapsed_s': 1}}
+            seen = self.run_research(out, rows, arms=('none', 'sflo'))
+            self.assertEqual(seen, [('m1', 'c1', False), ('m1', 'w1', False), ('m1', 'c1', True), ('m1', 'w1', True)])
+            rows['w1'] = {'scored': True, 'correct': False, 'f1': None, 'answer': '0.1', 'calls': 2, 'well_formed': 1, 'elapsed_s': 20}
+            seen = self.run_research(out, rows)
+            summary = rolebench.summarize(Path(out))['researcher']['m1']['none']
+            rolebench.report(Path(out))
+            report = (Path(out) / 'report.md').read_text()
+        self.assertEqual(seen, [('m1', 'w1', False)])  # only the unscored item is asked again
+        self.assertEqual((summary['items'], summary['correct'], summary['well_formed'], summary['by_kind']),
+                         (2, 1, 0.833, {'definition': '1/1', 'pypi': '0/1'}))
+        self.assertIn('| m1 | none | 2 | 1 | 2 |', report)
+
+
 if __name__ == '__main__':
     unittest.main()

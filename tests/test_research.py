@@ -1,0 +1,173 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ops' / 'benchmark'))
+import research  # noqa: E402
+
+SOURCE = {
+    'pkg/core.py': '''LIMIT_BYTES = 4096
+NAMES = ('a', 'b')
+DYNAMIC = len('x')
+
+
+def parse_header(text, strict=True, *, width=80):
+    return text
+
+
+class Reader:
+    def load_all(self, path):
+        def inner_step():
+            return parse_header(path)
+        return parse_header(path, strict=False)
+
+
+def unrelated_helper():
+    return 1
+''',
+    'pkg/util.py': '''from pkg.core import parse_header
+
+
+def shared(x=None):
+    return parse_header(x)
+
+
+def render_table(rows):
+    return rows
+''',
+    'pkg/other.py': 'def shared(y=2):\n    return y\n',
+    'tests/test_core.py': 'def test_header_parsing_works():\n    pass\n',
+}
+
+
+def snapshot(root):
+    for rel, text in SOURCE.items():
+        (Path(root) / rel).parent.mkdir(parents=True, exist_ok=True)
+        (Path(root) / rel).write_text(text)
+    return root
+
+
+class DeriveTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.items = research.derive(snapshot(self.dir.name), 'demo', per_kind=50)
+        self.by = lambda kind: [i for i in self.items if i['kind'] == kind]
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_definitions_are_unique_names_outside_tests_with_the_def_line(self):
+        answers = {i['answer'] for i in self.by('definition')}
+        self.assertIn('pkg/core.py:6', answers)
+        self.assertIn('pkg/core.py:11', answers)  # Reader.load_all
+        self.assertFalse(any('shared' in i['question'] for i in self.by('definition')))  # defined twice
+        self.assertFalse(any('test_header' in i['question'] for i in self.by('definition')))
+
+    def test_defaults_and_constants_are_literals(self):
+        defaults = {(i['question'].split('`')[1], i['answer']) for i in self.by('default')}
+        self.assertEqual(defaults, {('strict', 'True'), ('width', '80')})
+        constants = {i['answer'] for i in self.by('constant')}
+        self.assertEqual(constants, {'4096', "('a', 'b')"})  # DYNAMIC is not a literal
+
+    def test_callers_include_methods_and_nested_functions(self):
+        (item,) = [i for i in self.by('callers') if '`parse_header`' in i['question']]
+        self.assertEqual(item['answer'], ['pkg/core.py:Reader.load_all', 'pkg/core.py:Reader.load_all.inner_step',
+                                          'pkg/util.py:shared'])
+        self.assertTrue(all(i['snapshot'] == 'demo' and len(i['id']) == 12 for i in self.items))
+
+
+class ScoreTests(unittest.TestCase):
+    def test_code_answers(self):
+        definition = {'kind': 'definition'}
+        self.assertTrue(research.score(definition, './pkg/core.py:6', 'pkg/core.py:6')[0])
+        self.assertTrue(research.score(definition, 'It is at `pkg/core.py:6`.', 'pkg/core.py:6')[0])
+        self.assertFalse(research.score(definition, 'pkg/core.py:7', 'pkg/core.py:6')[0])
+        self.assertTrue(research.score({'kind': 'default'}, '"x"', "'x'")[0])
+        self.assertFalse(research.score({'kind': 'constant'}, '4097', '4096')[0])
+        self.assertFalse(research.score({'kind': 'default'}, None, 'True')[0])
+
+    def test_callers_are_scored_by_f1_and_tolerate_missing_paths(self):
+        truth = ['pkg/core.py:Reader.load_all', 'pkg/util.py:shared']
+        self.assertEqual(research.score({'kind': 'callers'}, 'pkg/core.py:Reader.load_all\nshared()', truth), (True, 1.0))
+        correct, f1 = research.score({'kind': 'callers'}, 'pkg/util.py:shared, pkg/x.py:other', truth)
+        self.assertFalse(correct)
+        self.assertEqual(f1, 0.5)
+
+    def test_web_answers(self):
+        self.assertTrue(research.score({'kind': 'pypi'}, 'v2.32.3', '2.32.3')[0])
+        self.assertFalse(research.score({'kind': 'npm'}, '19.3', '19.3.1')[0])
+        self.assertTrue(research.score({'kind': 'rfc_title'}, '"HTTP Semantics"', 'HTTP Semantics')[0])
+        self.assertFalse(research.score({'kind': 'rfc_title'}, 'HTTP', 'HTTP Semantics')[0])
+        self.assertTrue(research.score({'kind': 'pep_status'}, 'final', 'Final')[0])
+
+    def test_oracles_ask_the_authoritative_source(self):
+        seen = []
+
+        def fetch_json(url):
+            seen.append(url)
+            return {'info': {'version': '1.0'}, 'version': '2.0', 'title': 'T', '484': {'title': 'Type Hints', 'status': 'Final'}}
+        self.assertEqual(research.oracle({'kind': 'pypi', 'key': 'httpx'}, fetch_json), '1.0')
+        self.assertEqual(research.oracle({'kind': 'pep_status', 'key': 484}, fetch_json), 'Final')
+        self.assertEqual(seen, ['https://pypi.org/pypi/httpx/json', 'https://peps.python.org/api/peps.json'])
+        self.assertEqual(len({i['id'] for i in research.web_items()}), len(research.WEB))
+
+
+class ToolTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.tools = research.Tools({'demo': snapshot(self.dir.name)}, web=lambda command, arg: f'{command}:{arg}')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_repository_tools_stay_inside_the_snapshot(self):
+        self.assertIn('core.py', self.tools.list('demo', 'pkg'))
+        self.assertTrue(self.tools.read('demo', 'pkg/core.py', 6, 6).startswith('6: def parse_header'))
+        self.assertIn('pkg/util.py:5:', self.tools.grep('demo', r'parse_header\(x\)'))
+        for bad in ('../..', '/etc'):
+            ok, text = research.call(self.tools, 'read', json.dumps({'snapshot': 'demo', 'path': bad + '/passwd'}))
+            self.assertTrue(ok)
+            self.assertIn('error', text)
+
+    def test_malformed_calls_are_counted_and_answered_with_an_error(self):
+        self.assertEqual(research.call(self.tools, 'read', '{not json')[0], False)
+        self.assertEqual(research.call(self.tools, 'shell', '{}')[0], False)
+        self.assertEqual(research.call(self.tools, 'grep', '{"snapshot": "demo"}')[0], False)
+        self.assertEqual(research.call(self.tools, 'search', '{"query": "q"}'), (True, 'search:q'))
+
+
+class FakeClient:
+    def __init__(self, turns):
+        self.turns, self.bodies = list(turns), []
+
+    def request(self, path, body, timeout=0):
+        self.bodies.append(body)
+        calls = self.turns.pop(0)
+        return {'choices': [{'message': {'content': '', 'tool_calls': [
+            {'id': str(n), 'type': 'function', 'function': {'name': name, 'arguments': args}} for n, (name, args) in enumerate(calls)]}}]}
+
+
+class LoopTests(unittest.TestCase):
+    def test_a_research_row_counts_calls_and_scores_against_the_oracle(self):
+        with tempfile.TemporaryDirectory() as root:
+            tools = research.Tools({'demo': snapshot(root)}, web=lambda c, a: 'httpx 0.28.1')
+            client = FakeClient([[('search', '{"query": "httpx pypi"}'), ('read', '{bad')],
+                                 [('answer', '{"answer": "0.28.1"}')]])
+            item = {'id': 'x', 'kind': 'pypi', 'key': 'httpx', 'question': 'q', 'snapshot': None}
+            row = research.research_row(client, {'model': 'm'}, item, tools, fetch_json=lambda url: {'info': {'version': '0.28.1'}})
+        self.assertEqual((row['correct'], row['calls'], row['well_formed'], row['truth']), (True, 3, 2, '0.28.1'))
+        self.assertEqual([m['role'] for m in client.bodies[1]['messages']].count('tool'), 2)  # both results went back
+        self.assertEqual(research.summary([row])['well_formed'], 0.667)
+
+    def test_the_call_budget_ends_a_run_without_an_answer(self):
+        with tempfile.TemporaryDirectory() as root:
+            tools = research.Tools({'demo': snapshot(root)})
+            client = FakeClient([[('list', '{"snapshot": "demo"}')]] * 3)
+            result = research.ask(client, {'model': 'm'}, {'question': 'q'}, tools, max_calls=3)
+        self.assertEqual(result, {'answer': None, 'calls': 3, 'well_formed': 3})
+
+
+if __name__ == '__main__':
+    unittest.main()
