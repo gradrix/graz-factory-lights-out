@@ -180,10 +180,11 @@ def function_match(given, truth):
 
 
 def score(item, answer):
-    steps = parse_plan(answer)
+    """No plan (no answer at all, e.g. the budget ran out) and a malformed plan both score zero and are counted apart."""
+    steps = parse_plan(answer) if answer is not None else None
     if steps is None:
         none = 0.0 if item['gold_functions'] else None
-        return {'malformed': True, 'file_recall': 0.0, 'file_precision': 0.0, 'function_recall': none, 'function_precision': none,
+        return {'malformed': answer is not None, 'no_plan': answer is None, 'file_recall': 0.0, 'file_precision': 0.0, 'function_recall': none, 'function_precision': none,
                 'steps': 0}
     files = sorted({f.strip().strip('`').removeprefix('./') for s in steps for f in as_list(s.get('files'))})
     functions = sorted({f for s in steps for f in as_list(s.get('functions'))})
@@ -191,7 +192,7 @@ def score(item, answer):
     right = [f for f in files if any(research.same_path(f, g) for g in item['gold_files'])]
     hit = [g for g in item['gold_functions'] if any(function_match(f, g) for f in functions)]
     named = [f for f in functions if any(function_match(f, g) for g in item['gold_functions'])]
-    return {'malformed': False, 'file_recall': round(len(found) / len(item['gold_files']), 3),
+    return {'malformed': False, 'no_plan': False, 'file_recall': round(len(found) / len(item['gold_files']), 3),
             'file_precision': round(len(right) / len(files), 3) if files else 0.0,
             'function_recall': round(len(hit) / len(item['gold_functions']), 3) if item['gold_functions'] else None,
             'function_precision': (round(len(named) / len(functions), 3) if functions else 0.0) if item['gold_functions'] else None,
@@ -203,7 +204,7 @@ def plan_row(client, config, item, snapshot, skill_text=''):
     row = {'id': item['id'], 'scored': True, 'gold_files': len(item['gold_files'])}
     try:
         result = research.ask(client, config, item, research.Tools({item['id']: snapshot}), skill_text,
-                              system=SYSTEM, specs=SPECS)
+                              system=SYSTEM, specs=SPECS, final_turn=True)
     except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
         row.update(scored=False, error=str(error)[:300], elapsed_s=round(time.time() - started, 1))
         return row
@@ -223,7 +224,8 @@ def summary(found):
             'function_items': sum(r.get('function_recall') is not None for r in scored), 'all_files': sum(r.get('file_recall') == 1.0 for r in scored),
             'median_steps': statistics.median([r['steps'] for r in scored]) if scored else None,
             'well_formed': round(sum(r.get('well_formed', 0) for r in scored) / calls, 3) if calls else None,
-            'malformed': sum(bool(r.get('malformed')) for r in scored), 'unscored': len(found) - len(scored),
+            'malformed': sum(bool(r.get('malformed')) for r in scored), 'no_plan': sum(bool(r.get('no_plan')) for r in scored),
+            'forced': sum(bool(r.get('forced')) for r in scored), 'unscored': len(found) - len(scored),
             'median_s': times[len(times) // 2] if times else None}
 
 

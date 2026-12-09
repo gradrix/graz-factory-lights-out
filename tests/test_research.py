@@ -168,6 +168,40 @@ class LoopTests(unittest.TestCase):
             result = research.ask(client, {'model': 'm'}, {'question': 'q'}, tools, max_calls=3)
         self.assertEqual(result, {'answer': None, 'calls': 3, 'well_formed': 3, 'idle_turns': 0})
 
+    def test_a_final_turn_after_the_budget_asks_for_the_answer_with_only_the_answer_tool(self):
+        with tempfile.TemporaryDirectory() as root:
+            tools = research.Tools({'demo': snapshot(root)})
+            client = FakeClient([[('list', '{"snapshot": "demo"}'), ('list', '{"snapshot": "demo"}')],
+                                 [('answer', '{"answer": "late"}')]])
+            result = research.ask(client, {'model': 'm'}, {'question': 'q'}, tools, max_calls=2, final_turn=True)
+        self.assertEqual(result, {'answer': 'late', 'calls': 2, 'well_formed': 2, 'idle_turns': 0, 'forced': True})
+        last = client.bodies[-1]
+        self.assertEqual([s['function']['name'] for s in last['tools']], ['answer'])
+        self.assertEqual(last['tool_choice'], 'required')
+        assistant = [i for i, m in enumerate(last['messages']) if m.get('tool_calls')]
+        answered = {m['tool_call_id'] for m in last['messages'] if m['role'] == 'tool'}
+        self.assertEqual(answered, {'0', '1'})  # every call of the history has a result, so the server accepts it
+        self.assertIn('budget', last['messages'][-1]['content'])
+
+    def test_a_server_that_refuses_tool_choice_is_asked_again_without_it(self):
+        class Strict(FakeClient):
+            def request(self, path, body, timeout=0):
+                if 'tool_choice' in body:
+                    raise RuntimeError('HTTP 400: tool_choice')
+                return super().request(path, body, timeout)
+        with tempfile.TemporaryDirectory() as root:
+            tools = research.Tools({'demo': snapshot(root)})
+            client = Strict([[('list', '{"snapshot": "demo"}')], [('answer', '{"answer": "late"}')]])
+            result = research.ask(client, {'model': 'm'}, {'question': 'q'}, tools, max_calls=1, final_turn=True)
+        self.assertEqual(result['answer'], 'late')
+
+    def test_a_final_turn_without_an_answer_call_still_ends_without_an_answer(self):
+        with tempfile.TemporaryDirectory() as root:
+            tools = research.Tools({'demo': snapshot(root)})
+            client = FakeClient([[('list', '{"snapshot": "demo"}')], []])
+            result = research.ask(client, {'model': 'm'}, {'question': 'q'}, tools, max_calls=1, final_turn=True)
+        self.assertEqual((result['answer'], result['forced']), (None, True))
+
 
 
 

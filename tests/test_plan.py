@@ -76,10 +76,20 @@ class ScoreTests(unittest.TestCase):
             {'goal': 'g', 'files': ['pkg/table.py'], 'functions': ['render()']},
             {'goal': 'h', 'files': ['src/pkg/other.py', './src/pkg/table.py'], 'functions': ['src/pkg/util.py:helper']}]}) + '\n```'
         self.assertEqual(plan.score(ITEM, answer),
-                         {'malformed': False, 'file_recall': 0.5, 'file_precision': 0.667, 'function_recall': 1.0, 'function_precision': 1.0, 'steps': 2})  # two spellings of table.py both count as right
+                         {'malformed': False, 'no_plan': False, 'file_recall': 0.5, 'file_precision': 0.667, 'function_recall': 1.0, 'function_precision': 1.0, 'steps': 2})  # two spellings of table.py both count as right
 
+
+    def test_no_plan_is_not_a_malformed_plan(self):
+        item = {'gold_files': ['a.py'], 'gold_functions': ['f']}
+        self.assertEqual((plan.score(item, None)['no_plan'], plan.score(item, None)['malformed']), (True, False))
+        self.assertEqual((plan.score(item, 'not json')['no_plan'], plan.score(item, 'not json')['malformed']), (False, True))
+        rows = [dict(plan.score(item, None), scored=True, steps=0, calls=24, well_formed=24, elapsed_s=1, forced=True),
+                dict(plan.score(item, '{"steps": [{"files": ["a.py"], "functions": ["f"]}]}'), scored=True, calls=24, well_formed=24, elapsed_s=1, forced=True),
+                dict(plan.score(item, 'x'), scored=True, calls=3, well_formed=3, elapsed_s=1)]
+        s = plan.summary(rows)
+        self.assertEqual((s['no_plan'], s['malformed'], s['forced']), (1, 1, 2))
     def test_malformed_plans_score_zero(self):
-        for answer in (None, 'no plan', '{"steps": []}', '{"steps": ["a"]}', '{"step": [{}]}'):
+        for answer in ('no plan', '{"steps": []}', '{"steps": ["a"]}', '{"step": [{}]}'):
             with self.subTest(answer=answer):
                 self.assertEqual(plan.score(ITEM, answer)['malformed'], True)
 

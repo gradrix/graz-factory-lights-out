@@ -259,7 +259,7 @@ class OrchestratorTests(unittest.TestCase):
             rolebench.report(Path(out))
             report = (Path(out) / 'report.md').read_text()
         self.assertEqual(seen, [('a__1', '/snap/a__1', False), ('a__1', '/snap/a__1', True)])
-        self.assertIn('| m1 | sflo | 1 | 1.0 | 0.5 | 1.0 | None | 1 | 1 | 3 | 1.0 | 0 | 0 | 30 |', report)
+        self.assertIn('| m1 | sflo | 1 | 1.0 | 0.5 | 1.0 | None | 1 | 1 | 3 | 1.0 | 0 | 0 | 0 | 0 | 30 |', report)
 
 
 if __name__ == '__main__':

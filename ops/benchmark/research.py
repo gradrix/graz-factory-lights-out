@@ -389,8 +389,10 @@ def call(tools, name, raw, allowed=None):
 TOOLS_PARAMS = {t['function']['name']: set(t['function']['parameters']['properties']) for t in TOOLS}
 
 
-def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS, system=SYSTEM, specs=TOOLS):
-    """Run one item; returns answer and tool-call counts (no scoring). SYSTEM and SPECS let other roles reuse the loop."""
+def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS, system=SYSTEM, specs=TOOLS, final_turn=False):
+    """Run one item; returns answer and tool-call counts (no scoring). SYSTEM and SPECS let other roles reuse the loop.
+    FINAL_TURN: when the budget is spent without an answer, one more turn offers only the answer tool (as agent
+    harnesses force a submission), and the result says forced."""
     allowed = [s['function']['name'] for s in specs]
     messages = [{'role': 'system', 'content': system + ('\n\n' + skill_text if skill_text else '')},
                 {'role': 'user', 'content': item['question'] + (f"\nSnapshots: {', '.join(tools.snapshots)}." if tools.snapshots else '')}]
@@ -416,7 +418,34 @@ def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS, system=
             if ok and name == 'answer':
                 return {'answer': result, 'calls': calls, 'well_formed': well, 'idle_turns': idle}
             messages.append({'role': 'tool', 'tool_call_id': tc.get('id', ''), 'content': result})
+    if final_turn and 'answer' in allowed:
+        return forced_answer(client, config, messages, specs, calls, well, idle)
     return {'answer': None, 'calls': calls, 'well_formed': well, 'idle_turns': idle}
+
+
+FINAL = 'The tool budget is spent. Give your final answer now with the answer tool, from what you have found.'
+
+
+def forced_answer(client, config, messages, specs, calls, well, idle):
+    last = messages[-1] if messages[-1]['role'] == 'assistant' else next(m for m in reversed(messages) if m['role'] == 'assistant')
+    answered = {m.get('tool_call_id') for m in messages if m['role'] == 'tool'}
+    for tc in last.get('tool_calls') or []:  # calls cut off by the budget still need a result in the history
+        if tc.get('id', '') not in answered:
+            messages.append({'role': 'tool', 'tool_call_id': tc.get('id', ''), 'content': 'not run: the tool budget is spent'})
+    messages.append({'role': 'user', 'content': FINAL})
+    only = [s for s in specs if s['function']['name'] == 'answer']
+    body = {'model': config['model'], 'messages': messages, 'tools': only, 'tool_choice': 'required', 'max_tokens': 8192,
+            'reasoning_effort': config.get('reasoning', 'medium')}
+    try:
+        message = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message']
+    except Exception:  # a server without tool_choice support: ask again with the answer tool alone
+        body.pop('tool_choice')
+        message = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message']
+    for tc in message.get('tool_calls') or []:
+        ok, result = call(None, tc.get('function', {}).get('name'), tc.get('function', {}).get('arguments'), ['answer'])
+        if ok and tc['function']['name'] == 'answer':
+            return {'answer': result, 'calls': calls, 'well_formed': well, 'idle_turns': idle, 'forced': True}
+    return {'answer': None, 'calls': calls, 'well_formed': well, 'idle_turns': idle, 'forced': True}
 
 
 def research_row(client, config, item, tools, skill_text='', fetch_json=None):
