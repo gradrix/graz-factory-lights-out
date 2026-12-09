@@ -3,6 +3,7 @@
   rolebench.py run OUT --bench BENCH --config BASE --role coder --models A,B --skills none,sflo,matt [--items screen|all]
   rolebench.py run OUT --bench BENCH --config BASE --role qa --models A,B --skills none,sflo,matt [--qa-items DIR]
   rolebench.py run OUT --bench BENCH --config BASE --role researcher --models A --skills none,sflo,matt [--research-items DIR]
+  rolebench.py run OUT --bench BENCH --config BASE --role orchestrator --models A --skills none,sflo,matt [--plan-items DIR]
   rolebench.py report OUT
 
 Design: docs/decisions/architecture/017-role-benchmark-design.md. Models are registry names (ops/models/registry.json)
@@ -26,6 +27,10 @@ Researcher role: items built by research.py (code questions from pinned snapshot
 source at scoring time); tools over the snapshots and the research zone; correct answers, callers F1 and well-formed
 tool calls per cell (research.summary). OUT is bound to the item set.
 
+Orchestrator role: items built by plan.py (SWE-bench Verified issues with gold files and functions from the reference
+patch); read-only tools over the snapshot; file recall and precision, function recall and steps per cell, a
+localization proxy for plan quality (plan.summary). OUT is bound to the item set.
+
 `report` writes OUT/summary.json and OUT/report.md with counts only (no task content).
 """
 import argparse
@@ -43,12 +48,13 @@ REPO = HERE.parents[1]
 SKILLS = REPO / 'ops' / 'skills'
 REGISTRY = REPO / 'ops' / 'models' / 'registry.json'
 SUBSETS = HERE / 'rolebench.json'
-ROLES = ('coder', 'qa', 'researcher')
+ROLES = ('coder', 'qa', 'researcher', 'orchestrator')
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO))
 from gate import code_revision, drive as gate_drive, rows  # noqa: E402
 import qa_items  # noqa: E402
 import research  # noqa: E402
+import plan  # noqa: E402
 from gflo.review import SYSTEM as REVIEW_SYSTEM, MalformedVerdict, complete, validate  # noqa: E402
 from gflo.worker import ModelWorker, skill_prompt  # noqa: E402
 
@@ -216,6 +222,25 @@ def run_research(items_dir, out, base, registry, models, arms):
                         stream.write(json.dumps(research.research_row(client, config, item, tools, skill)) + '\n')
 
 
+def run_orchestrator(items_dir, out, base, registry, models, arms):
+    snapshots, items = plan.load(items_dir)
+    digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
+    claim(out, registry, models, base, {'plan_items': digest})
+    for model in models:
+        if not ready(out, 'orchestrator', model, cell_config(base, registry, model, 'orchestrator', arms[0])):
+            continue
+        for arm in arms:
+            config = cell_config(base, registry, model, 'orchestrator', arm)
+            cell = cell_dir(out, 'orchestrator', model, arm, config)
+            results = cell / 'results.jsonl'
+            done = {r['id'] for r in qa_rows(results) if r['scored']}
+            client, skill = ModelWorker(config, None), skill_prompt(config)
+            for item in items:
+                if item['id'] not in done:
+                    with results.open('a') as stream:
+                        stream.write(json.dumps(plan.plan_row(client, config, item, snapshots[item['id']], skill)) + '\n')
+
+
 def qa_rows(path):
     latest = {}
     for row in map(json.loads, path.read_text().splitlines() if path.exists() else []):
@@ -250,6 +275,8 @@ def summarize(out):
             value = qa_summary(qa_rows(results))
         elif role == 'researcher':
             value = research.summary(qa_rows(results))
+        elif role == 'orchestrator':
+            value = plan.summary(qa_rows(results))
         else:
             found = rows(results)
             times = [r['elapsed_s'] for r in found if isinstance(r.get('elapsed_s'), (int, float))]
@@ -269,6 +296,9 @@ TABLES = {
            lambda s: [f'{s["correct"]}/{s["defective"]}', f'{s["accepted_correct"]}/{s["correct"]}', f'{s["caught"]}/{s["defective"]}',
                       s['located'], s['needs_input'], s['malformed'], s['unscored'], s['balanced'], s['median_s']],
            'Items (correct/defective)'),
+    'orchestrator': (['File recall', 'File precision', 'Function recall', 'All files found', 'Median steps', 'Well-formed calls', 'Malformed', 'Unscored', 'Median s'],
+                     lambda s: [s['items'], s['file_recall'], s['file_precision'], s['function_recall'], s['all_files'], s['median_steps'],
+                                s['well_formed'], s['malformed'], s['unscored'], s['median_s']], 'Items (localization proxy)'),
     'researcher': (['Correct', 'Answered', 'Callers F1', 'Well-formed calls', 'Idle turns', 'Unscored', 'By kind', 'Median s'],
                    lambda s: [s['items'], s['correct'], s['answered'], s['callers_f1'], s['well_formed'], s.get('idle_turns', 0), s['unscored'],
                               ' '.join(f'{k} {v}' for k, v in s['by_kind'].items()), s['median_s']], 'Items'),
@@ -308,6 +338,7 @@ def main():
     running.add_argument('--items', default='screen', help='coder: all, or a subset named in ops/benchmark/rolebench.json (screen, pilot)')
     running.add_argument('--qa-items', help='qa: directory built by qa_items.py build (default: BENCH/../rolebench/qa-items)')
     running.add_argument('--research-items', help='researcher: directory built by research.py build (default: BENCH/../rolebench/research-items)')
+    running.add_argument('--plan-items', help='orchestrator: directory built by plan.py build (default: BENCH/../rolebench/plan-items)')
     reporting = sub.add_parser('report')
     reporting.add_argument('out')
     args = parser.parse_args()
@@ -317,7 +348,9 @@ def main():
     bench, out = Path(args.bench).resolve(), Path(args.out).resolve()
     base, registry = json.loads(Path(args.config).read_text()), json.loads(REGISTRY.read_text())
     models, arms = args.models.split(','), args.skills.split(',')
-    if args.role == 'researcher':
+    if args.role == 'orchestrator':
+        run_orchestrator(Path(args.plan_items or bench.parent / 'rolebench' / 'plan-items'), out, base, registry, models, arms)
+    elif args.role == 'researcher':
         run_research(Path(args.research_items or bench.parent / 'rolebench' / 'research-items'), out, base, registry, models, arms)
     elif args.role == 'qa':
         run_qa(Path(args.qa_items or bench.parent / 'rolebench' / 'qa-items'), out, base, registry, models, arms)

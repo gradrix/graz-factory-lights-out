@@ -241,5 +241,26 @@ class ResearcherTests(unittest.TestCase):
         self.assertIn('| m1 | none | 2 | 1 | 2 | None | 0.833 | 0 | 0 |', report)
 
 
+class OrchestratorTests(unittest.TestCase):
+    def test_each_item_with_its_own_snapshot_and_the_orchestrator_skill_then_a_report(self):
+        items = [{'id': 'a__1', 'question': 'q', 'gold_files': ['a.py'], 'gold_functions': ['f']}]
+        seen = []
+
+        def row(client, config, item, snapshot, skill):
+            seen.append((item['id'], snapshot, 'ROLE SKILL' in skill))
+            return {'id': item['id'], 'scored': True, 'file_recall': 1.0, 'file_precision': 0.5, 'function_recall': 1.0,
+                    'steps': 3, 'calls': 5, 'well_formed': 5, 'malformed': False, 'elapsed_s': 30}
+        with tempfile.TemporaryDirectory() as out:
+            with patch.object(rolebench, 'code_revision', return_value='c1'), \
+                    patch.object(rolebench, 'preflight', side_effect=lambda config: None), \
+                    patch.object(rolebench.plan, 'load', return_value=({'a__1': '/snap/a__1'}, items)), \
+                    patch.object(rolebench.plan, 'plan_row', side_effect=row):
+                rolebench.run_orchestrator(Path('/items'), Path(out), BASE, REGISTRY, ['m1'], ['none', 'sflo'])
+            rolebench.report(Path(out))
+            report = (Path(out) / 'report.md').read_text()
+        self.assertEqual(seen, [('a__1', '/snap/a__1', False), ('a__1', '/snap/a__1', True)])
+        self.assertIn('| m1 | sflo | 1 | 1.0 | 0.5 | 1.0 | 1 | 3 | 1.0 | 0 | 0 | 30 |', report)
+
+
 if __name__ == '__main__':
     unittest.main()

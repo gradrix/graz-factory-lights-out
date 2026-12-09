@@ -367,14 +367,14 @@ def zone_json(url):
     return json.loads(body)
 
 
-def call(tools, name, raw):
-    """(well_formed, result text) of one tool call."""
+def call(tools, name, raw, allowed=None):
+    """(well_formed, result text) of one tool call; ALLOWED limits the tool names (default: all)."""
     try:  # some servers send the arguments as an object instead of a JSON string
         args = raw if isinstance(raw, dict) else json.loads(raw or '{}')
     except (json.JSONDecodeError, TypeError):
         return False, 'error: arguments are not JSON'
-    if name not in REQUIRED or not isinstance(args, dict) or any(k not in args for k in REQUIRED[name]):
-        return False, f'error: unknown tool or missing arguments; tools: {", ".join(REQUIRED)}'
+    if name not in REQUIRED or (allowed is not None and name not in allowed) or not isinstance(args, dict) or any(k not in args for k in REQUIRED[name]):
+        return False, f'error: unknown tool or missing arguments; tools: {", ".join(allowed or REQUIRED)}'
     if name == 'answer':
         return True, str(args['answer'])
     try:
@@ -387,13 +387,14 @@ def call(tools, name, raw):
 TOOLS_PARAMS = {t['function']['name']: set(t['function']['parameters']['properties']) for t in TOOLS}
 
 
-def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS):
-    """Run one item; returns answer and tool-call counts (no scoring)."""
-    messages = [{'role': 'system', 'content': SYSTEM + ('\n\n' + skill_text if skill_text else '')},
+def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS, system=SYSTEM, specs=TOOLS):
+    """Run one item; returns answer and tool-call counts (no scoring). SYSTEM and SPECS let other roles reuse the loop."""
+    allowed = [s['function']['name'] for s in specs]
+    messages = [{'role': 'system', 'content': system + ('\n\n' + skill_text if skill_text else '')},
                 {'role': 'user', 'content': item['question'] + (f"\nSnapshots: {', '.join(tools.snapshots)}." if tools.snapshots else '')}]
     calls = well = idle = 0
     while calls + idle < max_calls:
-        body = {'model': config['model'], 'messages': messages, 'tools': TOOLS, 'max_tokens': 8192,
+        body = {'model': config['model'], 'messages': messages, 'tools': specs, 'max_tokens': 8192,
                 'reasoning_effort': config.get('reasoning', 'medium')}
         message = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message']
         tool_calls = message.get('tool_calls') or []
@@ -408,7 +409,7 @@ def ask(client, config, item, tools, skill_text='', max_calls=MAX_CALLS):
                 break
             calls += 1
             name = tc.get('function', {}).get('name')
-            ok, result = call(tools, name, tc.get('function', {}).get('arguments'))
+            ok, result = call(tools, name, tc.get('function', {}).get('arguments'), allowed)
             well += ok
             if ok and name == 'answer':
                 return {'answer': result, 'calls': calls, 'well_formed': well, 'idle_turns': idle}
