@@ -34,6 +34,9 @@ The plain worker therefore stays the default; the other two are opt-in ([decisio
 - applying, merging or publishing its own patches.
 
 Every accepted patch still needs your review.
+Run notes, delivery maps and QA reports linked as `.scratch/...` are kept in a private repository since 2026-12-09 (they map
+the author's lab); the decision records in `docs/decisions/` carry the results and their evidence summaries.
+
 
 ## Change an existing Python project
 
