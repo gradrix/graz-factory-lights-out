@@ -24,7 +24,7 @@ Rule of thumb: assume the model's patch is hostile code. Every item must hold ev
 | # | Boundary | Enforced by | Check |
 |---|---|---|---|
 | 8 | The factory cannot change `main` | Forgejo branch protection: push only by `gradrix`, merge needs `gradrix`'s approval, applies to admins | repo settings → Branches; the 2026-12-09 proof (push and self-merge refused) |
-| 9 | The factory cannot change protected files even in a PR you approve by habit | protected file patterns (`.forgejo/**`, `.github/**`, `.githooks/**`, `ansible.cfg`, vault, `vars/*secrets*`, `inventory/**`, `requirements.yml`) | repo settings → Branches → main |
+| 9 | (changed after the review, 2026-12-09) Protected file patterns are off: Forgejo applies them to direct pushes by admins too, so the vault and workflows could change only through PRs. Factory PRs still need your approval; a trusted gate check on sensitive paths comes with the controller | repo settings → Branches → main |
 | 10 | GitHub mirror cannot be used to bypass Forgejo | deploy key belongs to Forgejo's push mirror only; the factory has no GitHub credential | GitHub → home-lab → Deploy keys (one key, "forgejo push mirror") |
 
 ## Not built yet (reviewed when they exist)
