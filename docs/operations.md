@@ -80,6 +80,8 @@ Before the factory runs `ansible-playbook --check --diff` on a home-lab change i
 
 L1 proof: `ops/lab/proof/run.sh` (fingerprint of /etc, users, packages, units and cron on the rig before and after a `--check` run with 6 pending changes; a forced `check_mode: false` task is refused by the gate and, run anyway, caught by the fingerprint). L2: the factory gets no GitHub credentials; it pushes to a bare mirror made by `ops/lab/mirror.sh MIRROR UPSTREAM` whose hook accepts only `gflo/<name>` branches, and `ops/lab/sync.sh MIRROR` publishes only `refs/heads/gflo/*` (GitHub branch protection is not available for private repositories on the free plan). Proven on home-lab 2026-12-09.
 
+Check a factory patch: `ops/lab/check.sh PATCH PLAYBOOK HOST [LAB_REPO]` (image: `docker build -t gflo-lab-runner --build-arg UID=$(id -u) -f ops/lab/images/runner.Dockerfile ops/lab`). It runs `ops/lab/runner.py` in that container: gate, apply on a fresh clone, host fingerprint, `--check --diff --limit HOST`, fingerprint again; JSON status `checked`, `refused`, `does-not-apply`, `unreachable` or `guard-breach` (the check run changed the host: stop using L1 and investigate). The container has the host network (LAN and internet) and no model.
+
 ## Apps: static web apps on apps.lmgx.site (since 2026-12-08)
 
 The factory can build a static web app (HTML, CSS, JS, images; no server code) and put it live at `https://NAME.apps.lmgx.site/` ([decision 004](decisions/product/004-self-sufficient-homelab-factory.md), static apps rung). Hosting is home-lab `apps.yml`: azure-vm's public Caddy terminates TLS and forwards to the isolated `apps-web` container, which serves `/srv/apps/NAME.apps.lmgx.site/current`; certificates are issued only for names that have an app.
