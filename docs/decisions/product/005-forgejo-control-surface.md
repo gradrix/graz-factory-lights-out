@@ -30,3 +30,9 @@ Self-hosted forge with issues, project boards, pull requests, branch protection 
 - The primary home-lab remote moves to Forgejo, with a push mirror to GitHub as an off-site copy: this changes where the user (and the agent) push; the move waits for the user's go.
 - L1–L2 still wait on the independent security review of unit 09; the Forgejo runners add a trust boundary (untrusted PR runner, trusted deploy runner holding the vault) that the same review must cover.
 - L3–L4 (canary, rollback, restore drill, kill switch) are unit 10, not built.
+
+## Update 2026-12-09: end state is a dark factory; who goes through review
+
+User: "Maybe I would review it - but later the factory should be fully dark/autonomous." The user reviews the L1–L2 guards first ([checklist](../../lab-guard-review.md)); the target is no human in the loop. Route there (agent proposal): the human approval on merge is the first rung, then replaced class by class by required status checks (tests, check-mode diff, benchmark not worse, canary health) and a gate account that approves only when they pass; the user stays the only one who can change protected files and the guards themselves.
+
+Who pushes where today: the user and the agent (Claude, or Codex under the user's account) push to `main` directly as `gradrix` (standing authorisation of 2026-12-08); only the factory's local models go through branches, pull requests and review. Only home-lab moved to Forgejo; gflo stays on GitHub (public), other repositories unchanged.
