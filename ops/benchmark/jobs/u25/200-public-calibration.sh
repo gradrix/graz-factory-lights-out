@@ -1,3 +1,4 @@
+# eta_min: 720
 # Stage 2a: calibrate four public suites on the anchor model (qwen4-35b, the screen's best all-rounder) before spending
 # GPU days on them. 6 fixed tasks each: featurebench-lite (feature-sized work, October's failure), swe-gen-js features
 # (JS/TS), devopsgym (DevOps-flavoured code and test generation), slopcodebench (multi-checkpoint work: planning).

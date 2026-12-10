@@ -1,3 +1,4 @@
+# eta_min: 40
 # Stage 1a: does a schema-held verdict (json_schema grammar) work with thinking on this router? Probe on the model with the
 # most malformed verdicts (gpt-oss-20b, 61/70) and on the QA leader (qwen4-35b, 1/70). Gate: both cells have >= 63 of 70
 # rows scored (errors and timeouts do not count as success), gpt-oss malformed <= 10, and qwen4 balanced >= 0.808 (greedy

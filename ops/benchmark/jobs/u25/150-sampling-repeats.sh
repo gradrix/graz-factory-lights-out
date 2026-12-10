@@ -1,3 +1,4 @@
+# eta_min: 840
 # Stage 1e (step 3): publisher sampling with three seeds (repeats) on the leaders of each cheap role, against greedy.
 # Leaders: up to 4 per role from the standings so far (QA from the constrained run if stage 1a passed, else the screen).
 # Decision rule for the plan: sampled replaces greedy for a role when its mean over seeds is not lower and the paired

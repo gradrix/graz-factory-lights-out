@@ -1,3 +1,4 @@
+# eta_min: 420
 # Stage 1c: tier B (experts in RAM) on the researcher and orchestrator roles, and reruns of incomplete screen cells.
 CODE=__CODE__; source $CODE/ops/benchmark/queue_lib.sh
 OUT=~/rolebench/u25/s1-tierb

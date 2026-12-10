@@ -1,3 +1,4 @@
+# eta_min: 240
 # Stage 1d: the October blocker. The model gate's features suite (6 mined multi-commit features, hidden tests; October
 # baseline 2/6 delivered with 3 false accepts, gate >= 4/6 with <= 1) on the two best coders of the screen, each at its
 # registry reasoning level for work and review (as in the screen).

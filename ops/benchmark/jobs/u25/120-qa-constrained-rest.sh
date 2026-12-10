@@ -1,3 +1,4 @@
+# eta_min: 360
 # Stage 1b: QA with constrained verdicts on every other model, tier B included (runs only if 1a passed).
 CODE=__CODE__; source $CODE/ops/benchmark/queue_lib.sh
 ls $Q/done/110-*.sh >/dev/null 2>&1 || { echo "stage 1a did not pass"; exit 1; }
