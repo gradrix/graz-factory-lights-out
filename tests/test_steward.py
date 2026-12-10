@@ -39,7 +39,7 @@ class Steward(unittest.TestCase):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', GFLO_REPO=str(self.home / 'repo'),
                    GFLO_STEWARD_STATE=str(self.state), GFLO_STEWARD_CONF=str(self.conf), FAKE_PROBE=str(self.probe),
                    FAKE_NOTES=str(self.home / 'notes'), FAKE_RUNS=str(self.home / 'runs'), FAKE_STATUS=status, FAKE_RC=str(rc))
-        done = subprocess.run(['bash', str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(['bash', str(SCRIPT), *args], env=env, cwd=self.home, capture_output=True, text=True, timeout=60)
         return done
 
     def sessions(self):
@@ -113,6 +113,7 @@ class Steward(unittest.TestCase):
         done = self.run_steward('alive=1 stop=0; touch /tmp/pwned jobs=1 pending_min=1 done=0 failed=0')
         self.assertEqual(self.sessions(), 0)
         self.assertIn('bad probe', self.notes())
+        self.assertFalse((self.home / 'jobs=1').exists())  # `touch` from the probe text would create it here (cwd)
         self.assertNotEqual(done.returncode, 0)
 
     def test_probe_mode_runs_nothing(self):
