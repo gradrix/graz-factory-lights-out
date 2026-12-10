@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from ops import serve
 
@@ -148,6 +149,75 @@ class ContainerTests(unittest.TestCase):
             self.assertEqual(len(model['sha256']), len(model['files']), name)
             for digest in model['sha256']:
                 self.assertRegex(digest, r'^[0-9a-f]{64}$')
+
+
+class FitTests(unittest.TestCase):
+    """`fit` only adjusts options nobody set: with a layer count, llama.cpp gives up fitting and a model larger than the
+    VRAM spills into shared memory (gpt-oss-120b read prompts at 82 tokens/s and answered no QA item, 2026-12-10)."""
+
+    def render(self, args):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'm.gguf').write_bytes(b'GGUF')
+            return serve.render_preset({'defaults': {'n-gpu-layers': 99, 'fit': 'off'},
+                                        'models': {'m': {'files': ['m.gguf'], 'args': args}}}, root)[0]
+
+    def test_fit_with_an_inherited_or_own_layer_count_is_refused(self):
+        for args in ({'fit': 'on'}, {'fit': 'on', 'n-gpu-layers': 40}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.render(args)
+
+    def test_fit_with_automatic_layers_is_written(self):
+        self.assertIn('n-gpu-layers = auto', self.render({'fit': 'on', 'n-gpu-layers': 'auto'}))
+
+    def test_a_model_without_fit_keeps_the_shared_layer_count(self):
+        self.assertNotIn('auto', self.render({'c': 4096}))
+
+    def test_the_committed_registry_renders_with_every_model_present(self):
+        registry = json.loads(serve.REGISTRY.read_text())
+        for model in registry['models'].values():
+            model.pop('sizes')
+        with tempfile.TemporaryDirectory() as root:
+            for model in registry['models'].values():
+                for name in model['files']:
+                    (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(root) / name).write_bytes(b'GGUF')
+            text, missing = serve.render_preset(registry, root)
+        self.assertEqual(missing, {})
+        self.assertIn('[gpt-oss-120b]', text)
+
+
+class ReloadTests(unittest.TestCase):
+    def reload(self, current):
+        with tempfile.TemporaryDirectory() as state:
+            state = Path(state)
+            (state / 'models.ini').write_text('old')
+            inode = (state / 'models.ini').stat().st_ino
+            with mock.patch.object(serve, 'STATE', state), mock.patch.object(serve, 'ROOT', state), \
+                    mock.patch.object(serve, 'inspect', return_value=current), mock.patch.object(serve, 'docker') as docker, \
+                    mock.patch.object(serve, 'get'), mock.patch.object(serve, 'status'):
+                try:
+                    serve.reload()
+                finally:
+                    calls = [c.args for c in docker.call_args_list]
+                    text = (state / 'models.ini').read_text()
+                    same = (state / 'models.ini').stat().st_ino == inode
+        return calls, text, same
+
+    def container(self, **changes):
+        image = json.loads(serve.REGISTRY.read_text())['image']
+        return dict({'Image': image, 'Config': {'Image': image, 'Labels': {'gflo.owner': 'router'}}}, **changes)
+
+    def test_reload_rewrites_the_mounted_preset_and_restarts_without_removing(self):
+        calls, text, same = self.reload(self.container())
+        self.assertEqual(calls, [('restart', serve.NAME)])
+        self.assertTrue(text.startswith('version = 1'))
+        self.assertTrue(same)  # a single-file bind mount follows the inode: a replaced file would not be seen
+
+    def test_reload_refuses_a_missing_foreign_or_differently_imaged_container(self):
+        foreign = self.container(Config={'Image': 'x', 'Labels': {}})
+        for current in (None, foreign, self.container(Image='sha256:' + 'b' * 64)):
+            with self.subTest(current=current), self.assertRaises(RuntimeError):
+                self.reload(current)
 
 
 if __name__ == '__main__':

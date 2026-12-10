@@ -2,6 +2,7 @@
 """Serve every downloaded registry model behind one endpoint on the rig: llama.cpp router mode (gflo-router).
 
   serve.py up        write the preset from ops/models/registry.json and (re)start the router
+  serve.py reload    rewrite the preset and restart the existing router container in place (registry args changed)
   serve.py down      stop and remove the router container
   serve.py status    container state, served models and their load state, registry models whose files are missing
   serve.py verify [NAME...]  hash model files against the registry SHA256 (after a download; reads every byte)
@@ -59,6 +60,10 @@ def render_preset(registry, root):
         if not NAME_PATTERN.fullmatch(name):
             raise ValueError(f'model name not allowed: {name!r}')
         args = [f'{ini_key(k)} = {ini_value(v)}' for k, v in model.get('args', {}).items()]
+        merged = {**registry.get('defaults', {}), **model.get('args', {})}
+        if str(merged.get('fit')).lower() in ('on', 'true', '1') and merged.get('n-gpu-layers', 'auto') != 'auto':
+            # llama.cpp fits only options nobody set; with a layer count it gives up and the model spills out of VRAM.
+            raise ValueError(f'{name}: fit needs n-gpu-layers = auto')
         files = model['files']
         if not files or any(Path(f).is_absolute() or '..' in Path(f).parts for f in files):
             raise ValueError(f'{name}: files must be paths relative to the model root')
@@ -147,6 +152,27 @@ def up():
     (STATE / 'models.ini').write_text(text)
     remove_owned()
     docker(*docker_args(registry, ROOT, STATE))
+    wait_healthy()
+    status(missing)
+
+
+def reload():
+    """Serve changed registry arguments without replacing the container. The preset is rewritten in place (the bind mount
+    follows the file). A change of image or mounts needs `up`."""
+    registry = json.loads(REGISTRY.read_text())
+    text, missing = render_preset(registry, ROOT)
+    current = inspect()
+    if not current or current['Config'].get('Labels', {}).get('gflo.owner') != 'router':
+        raise RuntimeError(f'no {NAME} container of ours to reload')
+    if registry['image'] != current['Image']:
+        raise RuntimeError('the router runs another image than the registry names: use `up`')
+    (STATE / 'models.ini').write_text(text)
+    docker('restart', NAME)
+    wait_healthy()
+    status(missing)
+
+
+def wait_healthy():
     for _ in range(60):
         try:
             get('/health')
@@ -155,7 +181,6 @@ def up():
             time.sleep(1)
     else:
         raise RuntimeError(f'router did not become healthy: docker logs {NAME}')
-    status(missing)
 
 
 def status(missing=None):
@@ -172,7 +197,7 @@ def status(missing=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['up', 'down', 'status', 'verify'])
+    parser.add_argument('action', choices=['up', 'reload', 'down', 'status', 'verify'])
     parser.add_argument('models', nargs='*', help='verify: registry names (default: all with files present)')
     parsed = parser.parse_args()
     action = parsed.action
@@ -187,6 +212,8 @@ def main():
         return
     if action == 'up':
         up()
+    elif action == 'reload':
+        reload()
     elif action == 'down':
         remove_owned()
     else:

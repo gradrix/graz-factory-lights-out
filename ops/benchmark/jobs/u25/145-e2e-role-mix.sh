@@ -8,7 +8,7 @@
 CODE=__CODE__; source $CODE/ops/benchmark/queue_lib.sh
 family() { echo "${1%-abl}" | sed 's/-unc$//'; }
 if ls $Q/done/110-*.sh >/dev/null 2>&1; then QA_OUTS=$HOME/rolebench/u25/s1-constrained; QA_KEYS='constrained=true'
-else QA_OUTS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-qa-new"; QA_KEYS='constrained=false'; fi
+else QA_OUTS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-qa-fit"; QA_KEYS='constrained=false'; fi
 coder=$(advance coder 1 ~/rolebench/u06 | cut -d' ' -f1)
 reviewer=$(for m in $(advance qa 6 $QA_OUTS); do [ "$(family $m)" != "$(family $coder)" ] && echo $m; done | head -1)
 [ -n "$coder" ] && [ -n "$reviewer" ] || { echo "no coder ($coder) or reviewer ($reviewer)"; exit 1; }

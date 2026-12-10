@@ -7,7 +7,7 @@
 # (not greedy): those requests never set a temperature.
 CODE=__CODE__; source $CODE/ops/benchmark/queue_lib.sh
 if ls $Q/done/110-*.sh >/dev/null 2>&1; then QA_OUTS=$HOME/rolebench/u25/s1-constrained; QA_KEYS='constrained=true'
-else QA_OUTS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-qa-new"; QA_KEYS='constrained=false'; fi
+else QA_OUTS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-qa-fit"; QA_KEYS='constrained=false'; fi
 fails=0
 for r in qa researcher orchestrator; do
   case $r in qa) outs=$QA_OUTS;; *) outs="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-tierb";; esac

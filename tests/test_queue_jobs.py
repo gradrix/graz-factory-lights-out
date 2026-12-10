@@ -110,7 +110,7 @@ class Gate110(unittest.TestCase):
 
 class JobDependencies(unittest.TestCase):
     def test_jobs_that_depend_on_110_check_done(self):
-        for name in ('120-qa-constrained-rest.sh', '150-sampling-repeats.sh'):
+        for name in ('135-stage2c-harder-items.sh', '145-e2e-role-mix.sh', '150-sampling-repeats.sh'):
             self.assertIn('done/110-', (JOBS / name).read_text(), name)
 
     def test_every_job_declares_an_estimate(self):
@@ -118,8 +118,6 @@ class JobDependencies(unittest.TestCase):
             self.assertRegex(job.read_text().splitlines()[0], r'^# eta_min: \d+$', job.name)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 DOCKER_STUB = '''#!/bin/sh
@@ -200,3 +198,66 @@ class HarderItemJobs(unittest.TestCase):
         self.assertIn('harvest.done', harvest)
         self.assertIn('harvest.failed', harvest)
         self.assertIn('until [ -f $Q/harvest.done ] || [ -f $Q/harvest.failed ]', later)
+
+
+FAKE_SERVE = 'import sys\nprint("serve", *sys.argv[1:])\n'
+FAKE_PROBE = """import os, sys
+usable = os.environ['USABLE'].split()
+open(sys.argv[2], 'w').write(' '.join(m for m in sys.argv[3:] if m in usable) + '\\n')
+sys.exit(0 if usable else 1)
+"""
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash needed')
+class TierB(unittest.TestCase):
+    """Job 127 lists the tier B models that are fast enough; jobs 128 and 130 run those and fail without a list."""
+
+    def run_jobs(self, jobs, usable='', router_log='', stale=None):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            code, queue, bin_dir, state = home / 'code', home / 'queue', home / 'bin', home / 'state'
+            for path in (code / 'ops' / 'benchmark', code / 'ops' / 'models', queue / 'logs', bin_dir, state, home / 'rolebench'):
+                path.mkdir(parents=True)
+            for name in ('queue_lib.sh', 'standings.py'):
+                shutil.copy(ROOT / 'ops' / 'benchmark' / name, code / 'ops' / 'benchmark' / name)
+            shutil.copy(ROOT / 'ops' / 'models' / 'registry.json', code / 'ops' / 'models' / 'registry.json')
+            (code / 'ops' / 'serve.py').write_text(FAKE_SERVE)
+            (code / 'ops' / 'benchmark' / 'serve_probe.py').write_text(FAKE_PROBE)
+            (code / 'ops' / 'benchmark' / 'rolebench.py').write_text(
+                'import os, sys\nif sys.argv[1] == "run": open(os.environ["STATE"] + "/ran", "a").write('
+                'sys.argv[sys.argv.index("--models") + 1] + "\\n")\n')
+            (queue / 'harvest.done').touch()
+            if stale:
+                (queue / 'tierb-ok.txt').write_text(stale)
+            (bin_dir / 'docker').write_text(DOCKER_STUB)
+            (bin_dir / 'docker').chmod(0o755)
+            (bin_dir / 'python3').symlink_to(shutil.which('python3') or shutil.which('python'))
+            (home / 'router.log').write_text(router_log)
+            env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:{os.environ["PATH"]}', GFLO_QUEUE=str(queue),
+                       STATE=str(state), GPU_ANSWERS='0', ROUTER_LOG=str(home / 'router.log'), USABLE=usable)
+            codes = []
+            for name in jobs:
+                job = home / name
+                job.write_text((JOBS / name).read_text().replace('__CODE__', str(code)))
+                codes.append(subprocess.run(['bash', str(job)], env=env, capture_output=True, text=True, timeout=60).returncode)
+            ran = (state / 'ran').read_text().split() if (state / 'ran').exists() else []
+            return codes, ran
+
+    def test_only_the_fast_enough_models_run(self):
+        codes, ran = self.run_jobs(['127-tierb-serving.sh', '128-qa-new-models.sh'], usable='qwen3-coder-next')
+        self.assertEqual((codes, ran), ([0, 0], ['seed-oss-36b', 'qwen3-coder-next']))
+        codes, ran = self.run_jobs(['127-tierb-serving.sh', '130-tierb-cheap.sh'], usable='qwen3-coder-next')
+        self.assertEqual((codes, ran), ([0, 0], ['qwen3-coder-next'] * 2))
+
+    def test_no_fast_model_fails_the_gate_and_tier_b_does_not_run(self):
+        codes, ran = self.run_jobs(['127-tierb-serving.sh', '128-qa-new-models.sh', '130-tierb-cheap.sh'], stale='haru-122b')
+        self.assertEqual((codes, ran), ([1, 1, 1], ['seed-oss-36b']))
+
+    def test_a_model_the_router_could_not_fit_fails_the_gate(self):
+        log = 'W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort'
+        codes, ran = self.run_jobs(['127-tierb-serving.sh', '130-tierb-cheap.sh'], usable='haru-122b', router_log=log)
+        self.assertEqual((codes, ran), ([1, 1], []))
+
+
+if __name__ == '__main__':
+    unittest.main()

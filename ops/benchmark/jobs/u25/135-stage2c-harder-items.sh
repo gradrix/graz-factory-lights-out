@@ -6,7 +6,7 @@ CODE=__CODE__; source $CODE/ops/benchmark/queue_lib.sh
 fails=0
 until [ -f $Q/harvest.done ] || [ -f $Q/harvest.failed ]; do sleep 120; done
 if ls $Q/done/110-*.sh >/dev/null 2>&1; then QA_OUTS=$HOME/rolebench/u25/s1-constrained; QA_CFG=$Q/configs/constrained.json
-else QA_OUTS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-qa-new"; QA_CFG=$HOME/rolebench/base.json; fi
+else QA_OUTS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-qa-fit"; QA_CFG=$HOME/rolebench/base.json; fi
 if [ -f $Q/harvest.done ]; then
   cat ~/rolebench/qa-real/items/harvest.json
   for m in $(advance qa 4 $QA_OUTS); do run_role ~/rolebench/u25/s2c-qa-real qa $m $QA_CFG --qa-items ~/rolebench/qa-real/items || fails=$((fails+1)); done

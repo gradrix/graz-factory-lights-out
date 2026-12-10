@@ -273,6 +273,7 @@
    ],
    "args": {
     "fit": "on",
+    "n-gpu-layers": "auto",
     "c": 65536
    },
    "sizes": [
@@ -296,6 +297,7 @@
    ],
    "args": {
     "fit": "on",
+    "n-gpu-layers": "auto",
     "c": 65536
    },
    "sizes": [
@@ -320,6 +322,7 @@
    ],
    "args": {
     "fit": "on",
+    "n-gpu-layers": "auto",
     "c": 65536
    },
    "sizes": [
@@ -345,6 +348,7 @@
    ],
    "args": {
     "fit": "on",
+    "n-gpu-layers": "auto",
     "c": 98304,
     "cache-type-k": "q4_0",
     "cache-type-v": "q4_0"
