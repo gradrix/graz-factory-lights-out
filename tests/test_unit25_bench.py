@@ -113,21 +113,21 @@ class Standings(unittest.TestCase):
 
     def test_repeats_average_per_item(self):
         with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
-            write_cell(one, 'coder', 'a', [{'commit': 'x', 'scored': True, 'hidden_pass': True},
+            write_cell(one, 'coder', 'a', [{'commit': 'x', 'scored': True, 'hidden_pass': True, 'delivered': True},
                                            {'commit': 'y', 'scored': True, 'hidden_pass': False}])
-            write_cell(two, 'coder', 'a', [{'commit': 'x', 'scored': True, 'hidden_pass': True},
-                                           {'commit': 'y', 'scored': True, 'hidden_pass': True}])
+            write_cell(two, 'coder', 'a', [{'commit': 'x', 'scored': True, 'hidden_pass': True, 'delivered': True},
+                                           {'commit': 'y', 'scored': True, 'hidden_pass': True, 'delivered': True}])
             result = standings.standings('coder', [one, two], draws=100)
         self.assertEqual((result['models'][0]['score'], result['models'][0]['repeats']), (0.75, 2))
 
     def test_qa_malformed_counts_as_wrong_and_scores_are_balanced(self):
-        rows = ([{'id': f'c{k}', 'label': 'correct', 'decision': 'pass'} for k in range(4)] +
-                [{'id': f'd{k}', 'label': 'defective', 'decision': 'repair'} for k in range(2)] +
-                [{'id': f'd{k}', 'label': 'defective', 'decision': None, 'malformed': True} for k in range(2, 4)])
+        rows = ([{'id': f'c{k}', 'label': 'correct', 'decision': 'pass', 'scored': True} for k in range(4)] +
+                [{'id': f'd{k}', 'label': 'defective', 'decision': 'repair', 'scored': True} for k in range(2)] +
+                [{'id': f'd{k}', 'label': 'defective', 'decision': None, 'malformed': True, 'scored': True} for k in range(2, 4)])
         with tempfile.TemporaryDirectory() as out:
             write_cell(out, 'qa', 'a', rows)
             result = standings.standings('qa', [out], draws=100)
-        self.assertEqual(result['models'][0]['score'], 0.75)  # (4/4 + 2/4) / 2
+        self.assertAlmostEqual(result['models'][0]['score'], 2 / 3, places=3)  # (1 * 4/4 + 2 * 2/4) / 3: false accepts weigh twice
 
     def test_orchestrator_scores_file_f2_and_no_plan_zero(self):
         self.assertAlmostEqual(standings.item_score('orchestrator', {'file_recall': 1.0, 'file_precision': 0.5}), 5 / 6)  # F2
@@ -156,7 +156,7 @@ class StandingsReviewFixes(unittest.TestCase):
             for m in ('b', 'a', 'c'):
                 self.nested(out, m, self.rows(15))
             results = {tuple(standings.standings('researcher', [out], keep=2, draws=50)['advance']) for _ in range(3)}
-        self.assertEqual(results, {('a', 'b')})
+        self.assertEqual(results, {('a', 'b', 'c')})  # all tied at the cap advance, the same on every run
 
     def test_cpu_fallback_cells_are_not_scored(self):
         with tempfile.TemporaryDirectory() as out:
@@ -209,3 +209,72 @@ class PublicSuites(unittest.TestCase):
             self.assertEqual(large[:3], small)
             self.assertTrue(all(int(n.split('t')[-1]) % 2 for n in large))
             self.assertEqual(harbor_pick.pick(d, 3, skip=2), harbor_pick.pick(d, 5)[2:5])
+
+
+class AuditRescoring(unittest.TestCase):
+    """Unit 25 validity audit (2026-12-10): model faults, shipped-and-correct coder, ties at the cap, paired gates."""
+
+    def write(self, out, role, model, rows):
+        write_cell(out, role, model, rows)
+
+    def test_model_faults_count_as_wrong_and_context_overflow_stays_unscored(self):
+        rows = [{'id': f'i{k}', 'scored': True, 'correct': True} for k in range(8)]
+        rows += [{'id': 'i8', 'scored': False, 'error': 'Local model HTTP 500: Failed to parse tool call arguments'},
+                 {'id': 'i9', 'scored': False, 'error': 'Local model HTTP 400: request (9 tokens) exceeds the available context'}]
+        with tempfile.TemporaryDirectory() as out:
+            self.write(out, 'researcher', 'a', rows)
+            self.write(out, 'researcher', 'b', [{'id': f'i{k}', 'scored': True, 'correct': True} for k in range(10)])
+            result = standings.standings('researcher', [out], draws=20)
+        scores = {r['model']: r['score'] for r in result['models']}
+        self.assertEqual(result['items'], 9)  # i9 is a configuration fault: unscored, not compared
+        self.assertAlmostEqual(scores['a'], 8 / 9, places=3)
+
+    def test_coder_needs_delivery_and_a_false_accept_scores_zero(self):
+        self.assertEqual(standings.item_score('coder', {'hidden_pass': True, 'delivered': False}), 0.0)
+        self.assertEqual(standings.item_score('coder', {'hidden_pass': False, 'delivered': True, 'false_accept': True}), 0.0)
+        self.assertEqual(standings.item_score('coder', {'hidden_pass': True, 'delivered': True}), 1.0)
+
+    def test_orchestrator_averages_file_f2_and_function_recall(self):
+        self.assertAlmostEqual(standings.item_score('orchestrator', {'file_recall': 1.0, 'file_precision': 1.0, 'function_recall': 0.5}), 0.75)
+
+    def test_models_tied_at_the_cap_all_advance(self):
+        with tempfile.TemporaryDirectory() as out:
+            for m, right in (('a', 20), ('b', 19), ('c', 19), ('d', 19)):
+                self.write(out, 'researcher', m, [{'id': f'i{k}', 'scored': True, 'correct': k < right} for k in range(20)])
+            result = standings.standings('researcher', [out], keep=2, draws=200)
+        self.assertEqual(result['advance'], ['a', 'b', 'c', 'd'])
+        self.assertEqual({r['model']: (r['wins'], r['losses']) for r in result['models']}['b'], (0, 1))
+
+    def test_paired_compares_a_model_with_itself_before_and_after(self):
+        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as new:
+            self.write(base, 'researcher', 'a', [{'id': f'i{k}', 'scored': True, 'correct': k < 10} for k in range(20)])
+            self.write(new, 'researcher', 'a', [{'id': f'i{k}', 'scored': True, 'correct': k < 19} for k in range(20)])
+            result = standings.paired('researcher', 'a', [base], [new], draws=300)
+        self.assertEqual((result['items'], result['diff']), (20, 0.45))
+        self.assertGreater(result['interval'][0], 0)
+
+
+class SettingsAwareRepeats(unittest.TestCase):
+    def cell(self, out, model, rows, config, registry):
+        cell = Path(out) / 'researcher' / model / 'researcher' / model / 'none'
+        cell.mkdir(parents=True, exist_ok=True)
+        (cell / 'results.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        (cell / 'config.json').write_text(json.dumps(config))
+        (Path(out) / 'researcher' / model / 'identity.json').write_text(json.dumps({'base': {}, 'models': {model: registry}}))
+
+    def rows(self, right):
+        return [{'id': f'i{k}', 'scored': True, 'correct': k < right} for k in range(10)]
+
+    def test_seeds_are_repeats(self):
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            self.cell(one, 'a', self.rows(10), {'sampling': {'temperature': 1, 'seed': 1}}, {'c': 1})
+            self.cell(two, 'a', self.rows(0), {'sampling': {'temperature': 1, 'seed': 2}}, {'c': 1})
+            result = standings.standings('researcher', [one, two], draws=20)
+        self.assertEqual((result['models'][0]['score'], result['models'][0]['repeats']), (0.5, 2))
+
+    def test_a_changed_registry_entry_replaces_the_older_rows(self):
+        with tempfile.TemporaryDirectory() as old, tempfile.TemporaryDirectory() as new:
+            self.cell(old, 'a', self.rows(2), {}, {'c': 32768})
+            self.cell(new, 'a', self.rows(9), {}, {'c': 65536})
+            result = standings.standings('researcher', [old, new], draws=20)
+        self.assertEqual((result['models'][0]['score'], result['models'][0]['repeats']), (0.9, 1))

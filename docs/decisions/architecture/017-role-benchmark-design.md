@@ -64,3 +64,17 @@ Decision maker: the agent, under that request. Changes to the design above:
 - **Coverage still to build** (stage 2 onward): coder suite to about 40 items with web/JS and Ansible work, orchestrator
   scored on plan quality end to end, harder researcher items, and an end-to-end suite of 15-20 real requests that decides
   whether the factory works as a whole.
+
+## Scoring corrections (2026-12-10, unit 25 audit and dig-deeper)
+
+Two independent reviews (a validity audit of each role's score, and a dig-deeper diagnosis of the process) found that
+the role screens could drop clearly weaker models but could not pick a winner, and that several cuts were decided by
+scoring rules rather than by the models: model and config errors were dropped as "unscored" (51 rows, all model or
+config faults), ties were cut by name, QA weighted false accepts like false rejects, the coder score credited work the
+factory had not delivered, and gates used fixed thresholds inside the noise. All are corrected in `standings.py` and the
+unit 25 jobs (operations: "Scoring rules after the unit 25 validity audit"). Decision maker: the agent, after the user
+asked for meaningful tests and a review of the process (2026-12-10). The weights (false accept 2x, orchestrator file F2
+plus function recall) are judgement, to be replaced by whatever predicts end-to-end delivery once stage 4 measures it.
+The root cause the diagnosis found: the scoring code was reviewed and tested, while the machinery around it (gates, job
+scripts, alarms, model lists, per-model config, the choice of metric) was not, and missing data turned into neutral
+values. Since then gates and alarms ship with tests that show them failing on bad input.

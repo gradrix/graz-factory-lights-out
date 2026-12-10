@@ -1,0 +1,14 @@
+{
+ "about": "Model roster for the role benchmark (decision 017; ticket 03, widened 2026-12-08). Every candidate is either in ops/models/registry.json or listed under excluded with a reason, so a planned model cannot silently drop out of a screen again (2026-12-10: tier B and the October baseline were downloaded but never registered). tests/test_roster.py checks it; queue jobs take their model lists from the registry.",
+ "candidates": {
+  "qwen4-35b": "A", "qwen4-35b-abl": "A", "inkling2-mini": "A", "inkling2-mini-unc": "A", "qwen36-35b": "A",
+  "gemma4-26b": "A", "nemotron35-30b": "A", "seed-oss-36b": "A", "devstral2-24b": "A", "gpt-oss-20b": "A",
+  "qwen38-27b": "A",
+  "gpt-oss-120b": "B", "qwen3-coder-next": "B", "haru-122b": "B", "flash-next-coder": "B (October baseline)"
+ },
+ "excluded": {
+  "step-3.5-flash": "deferred by ticket 03: added only if tier B earns it; not downloaded",
+  "laguna-s-2.1": "deferred by ticket 03: added only if tier B earns it; not downloaded",
+  "mistral-small-4-119b": "deferred by ticket 03: added only if tier B earns it; not downloaded"
+ }
+}

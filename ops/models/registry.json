@@ -185,7 +185,9 @@
     "seed-oss-36b/Seed-OSS-36B-Instruct-UD-Q4_K_XL.gguf"
    ],
    "args": {
-    "c": 32768
+    "c": 65536,
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0"
    },
    "sizes": [
     22030273696
@@ -197,7 +199,8 @@
     "temperature": 1.1,
     "top_p": 0.95,
     "source": "model card, agent recall (not in gguf)"
-   }
+   },
+   "args_note": "c 32768 lost 32 of 70 QA items to context overflow (unit 25 audit); 64K with q8_0 KV to fit 32 GB"
   },
   "devstral2-24b": {
    "source": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF UD-Q4_K_XL",
@@ -329,6 +332,36 @@
    "sha256": [
     "bdc72e7284682e65455035ab52691f01c32102fad5939569aacb43204eacb64f"
    ]
+  },
+  "flash-next-coder": {
+   "source": "ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO Coder IQ1_M (October baseline, decision 016; hard links of ~/benchmark-5090/flash)",
+   "verified": false,
+   "tier": "B: experts in RAM",
+   "files": [
+    "flash-next-coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf",
+    "flash-next-coder/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00002-of-00002.gguf"
+   ],
+   "args": {
+    "fit": "on",
+    "c": 98304,
+    "cache-type-k": "q4_0",
+    "cache-type-v": "q4_0"
+   },
+   "args_note": "October profile: 96K context, q4_0 KV",
+   "sizes": [
+    29608446496,
+    28800138432
+   ],
+   "sha256": [
+    "e11083ba855e7666b48ea3f2db6a9c3a20c18751a012cc24f948de91b7087fad",
+    "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"
+   ],
+   "sampling": {
+    "temperature": 1,
+    "top_p": 0.95,
+    "top_k": 20,
+    "source": "gguf general.sampling"
+   }
   }
  }
 }

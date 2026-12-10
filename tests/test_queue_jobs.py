@@ -1,0 +1,122 @@
+"""The rig queue's gates run against known-good and known-bad results (unit 25 dig-deeper, 2026-12-10).
+
+A gate or alarm that was never shown to fail is not a gate. These tests run the real job scripts from
+ops/benchmark/jobs/u25/ with bash, in a fake HOME: `docker` is a stub (GPU present, no CPU fallback in the router log),
+and rolebench.py is replaced by a stub that writes the results a test supplies, so the job's own logic (cell checks,
+standings, gate arithmetic, done/ dependencies) is what is exercised.
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+JOBS = ROOT / 'ops' / 'benchmark' / 'jobs' / 'u25'
+
+FAKE_ROLEBENCH = '''import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[0] == 'report':
+    sys.exit(0)
+out = Path(args[1]); role = args[args.index('--role') + 1]; model = args[args.index('--models') + 1]
+fixture = Path(os.environ['FAKE_RESULTS']) / f'{role}-{model}.jsonl'
+if not fixture.exists():
+    sys.exit(3)  # the model failed to run at all
+cell = out / role / model / 'none'
+cell.mkdir(parents=True, exist_ok=True)
+shutil = __import__('shutil'); shutil.copy(fixture, cell / 'results.jsonl')
+'''
+
+
+def qa_rows(right, n_correct=16, n_defective=54, **extra):
+    """QA rows: the first RIGHT items (correct first, then defective) get the right verdict."""
+    rows = []
+    for k in range(n_correct + n_defective):
+        label = 'correct' if k < n_correct else 'defective'
+        good = 'pass' if label == 'correct' else 'repair'
+        bad = 'repair' if label == 'correct' else 'pass'
+        rows.append(dict({'id': f'q{k}', 'label': label, 'scored': True, 'malformed': False,
+                          'decision': good if k < right else bad}, **extra))
+    return rows
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash needed')
+class Gate110(unittest.TestCase):
+    """Constrained QA verdicts: adopt only with enough scored rows, few malformed, and qwen4 not shown worse."""
+
+    def run_job(self, gpt_rows, qwen_rows, greedy_rows):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            code = home / 'code'
+            (code / 'ops' / 'benchmark').mkdir(parents=True)
+            for name in ('queue_lib.sh', 'standings.py'):
+                shutil.copy(ROOT / 'ops' / 'benchmark' / name, code / 'ops' / 'benchmark' / name)
+            (code / 'ops' / 'benchmark' / 'rolebench.py').write_text(FAKE_ROLEBENCH)
+            (code / 'ops' / 'models').mkdir()
+            shutil.copy(ROOT / 'ops' / 'models' / 'registry.json', code / 'ops' / 'models' / 'registry.json')
+            bin_dir = home / 'bin'
+            bin_dir.mkdir()
+            (bin_dir / 'docker').write_text('#!/bin/sh\nexit 0\n')  # GPU present; router log without CPU fallback
+            (bin_dir / 'docker').chmod(0o755)
+            (bin_dir / 'python3').symlink_to(shutil.which('python3') or shutil.which('python'))
+            fixtures = home / 'fixtures'
+            fixtures.mkdir()
+            for model, rows in (('gpt-oss-20b', gpt_rows), ('qwen4-35b', qwen_rows)):
+                if rows is not None:
+                    (fixtures / f'qa-{model}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            greedy = home / 'rolebench' / 'u06' / 'qa' / 'qwen4-35b' / 'qa' / 'qwen4-35b' / 'none'
+            greedy.mkdir(parents=True)
+            (greedy / 'results.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in greedy_rows))
+            (home / 'rolebench' / 'base.json').write_text(json.dumps({'endpoint': 'http://127.0.0.1:1', 'model': 'unset'}))
+            job = home / '110.sh'
+            job.write_text((JOBS / '110-probe-constrained.sh').read_text().replace('__CODE__', str(code)))
+            env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:{os.environ["PATH"]}', FAKE_RESULTS=str(fixtures),
+                       GFLO_QUEUE=str(home / 'queue'))
+            done = subprocess.run(['bash', str(job)], env=env, capture_output=True, text=True, timeout=120)
+            return done.returncode, done.stdout + done.stderr
+
+    def test_passes_when_constrained_output_works(self):
+        rc, log = self.run_job(qa_rows(60), qa_rows(60), qa_rows(60))
+        self.assertEqual(rc, 0, log)
+        self.assertIn('GATE PASS', log)
+
+    def test_fails_when_every_request_errored(self):
+        errors = [dict(r, scored=False, error='HTTP 500') for r in qa_rows(0)]
+        rc, log = self.run_job(errors, qa_rows(60), qa_rows(60))
+        self.assertNotEqual(rc, 0, log)
+
+    def test_fails_when_a_model_produced_no_results(self):
+        rc, log = self.run_job(None, qa_rows(60), qa_rows(60))
+        self.assertNotEqual(rc, 0, log)
+
+    def test_fails_when_rows_lack_the_scored_flag(self):
+        unflagged = [{k: v for k, v in r.items() if k != 'scored'} for r in qa_rows(60)]
+        rc, log = self.run_job(unflagged, qa_rows(60), qa_rows(60))
+        self.assertNotEqual(rc, 0, log)
+
+    def test_fails_when_most_verdicts_are_still_malformed(self):
+        malformed = [dict(r, malformed=True, decision=None) if k < 30 else r for k, r in enumerate(qa_rows(60))]
+        rc, log = self.run_job(malformed, qa_rows(60), qa_rows(60))
+        self.assertNotEqual(rc, 0, log)
+
+    def test_fails_when_the_leader_gets_clearly_worse(self):
+        rc, log = self.run_job(qa_rows(60), qa_rows(30), qa_rows(65))
+        self.assertNotEqual(rc, 0, log)
+        self.assertIn('GATE FAIL', log)
+
+
+class JobDependencies(unittest.TestCase):
+    def test_jobs_that_depend_on_110_check_done(self):
+        for name in ('120-qa-constrained-rest.sh', '150-sampling-repeats.sh'):
+            self.assertIn('done/110-', (JOBS / name).read_text(), name)
+
+    def test_every_job_declares_an_estimate(self):
+        for job in JOBS.glob('*.sh'):
+            self.assertRegex(job.read_text().splitlines()[0], r'^# eta_min: \d+$', job.name)
+
+
+if __name__ == '__main__':
+    unittest.main()

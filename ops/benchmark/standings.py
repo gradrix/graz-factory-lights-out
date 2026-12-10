@@ -29,8 +29,10 @@ ROLES = ('coder', 'qa', 'researcher', 'orchestrator')
 def item_score(role, row):
     if 'reward' in row:  # a public suite through Harbor (harbor_rows.py): the verifier's reward, 0..1
         return min(max(float(row['reward'] or 0.0), 0.0), 1.0)
-    if role == 'coder':
-        return float(bool(row.get('hidden_pass')))
+    if row.get('model_fault'):  # see fault(): an answer the model could not produce is a wrong answer
+        return 0.0
+    if role == 'coder':  # shipped and correct: the factory delivered it and the hidden tests pass (a false accept is 0)
+        return float(bool(row.get('hidden_pass')) and bool(row.get('delivered')) and not row.get('false_accept'))
     if role == 'qa':
         right = 'pass' if row.get('label') == 'correct' else 'repair'
         return float(not row.get('malformed') and row.get('decision') == right)
@@ -41,35 +43,78 @@ def item_score(role, row):
     recall, precision = row.get('file_recall'), row.get('file_precision')
     if row.get('no_plan') or not recall or not precision:
         return 0.0
-    return 5 * recall * precision / (4 * precision + recall)
+    f2 = 5 * recall * precision / (4 * precision + recall)
+    functions = row.get('function_recall')  # the functions to change, when the reference fix names any
+    return f2 if functions is None else (f2 + functions) / 2
+
+
+# Unscored rows whose error the model or its configuration caused (unit 25 validity audit, 2026-12-10): a chat-template
+# failure, output the server could not parse as a tool call or as the schema. They count as wrong answers, because the
+# factory would get no answer either. A request over the context window is a configuration fault (the registry's `c`):
+# the row stays unscored and the cell is listed for a rerun once the configuration is fixed.
+MODEL_FAULTS = ('While executing', 'The model produced output', 'Failed to parse tool call')
+
+
+def fault(row):
+    error = str(row.get('error') or '')
+    if 'exceeds the available context' in error:
+        return 'config'
+    return 'model' if any(m in error for m in MODEL_FAULTS) else None
 
 
 def item_key(role, row):
     return row.get('commit') if role == 'coder' else row['id']
 
 
+def _unseeded(value):
+    if isinstance(value, dict):
+        return {k: _unseeded(v) for k, v in value.items() if k != 'seed'}
+    return value
+
+
+def setup_of(results, model):
+    """What produced a cell, minus the repeat seed: its config.json and the model's registry entry and base config from
+    the nearest identity.json above it (rolebench binds each OUT there). None for cells without them (Harbor rows)."""
+    config = results.parent / 'config.json'
+    identity = next((p / 'identity.json' for p in results.parents if (p / 'identity.json').exists()), None)
+    found = json.loads(identity.read_text()) if identity else {}
+    return _unseeded({'config': json.loads(config.read_text()) if config.exists() else None,
+                      'registry': found.get('models', {}).get(model), 'base': found.get('base')})
+
+
 def collect(role, outs):
     """{model: {item: [scores over repeats]}} and {item: label} (QA only), from every OUT's cells of ROLE. A skill arm
     other than `none` is its own entry (MODEL+ARM), never a repeat of the model. Cells marked INVALID_CPU (the GPU guard
     saw a CPU fallback) are skipped."""
-    scores, labels = {}, {}
+    scores, labels, setups = {}, {}, {}
     for out in outs:
         for results in sorted(Path(out).glob(f'{role}/*/{role}/*/*/results.jsonl')) + sorted(Path(out).glob(f'{role}/*/*/results.jsonl')):
             if any((parent / 'INVALID_CPU').exists() for parent in results.parents if Path(out) in parent.parents or parent == Path(out)):
                 continue
             arm = results.parent.name
             model = results.parent.parent.name + ('' if arm == 'none' else '+' + arm)
+            # Repeats only under the same settings: a cell whose config differs (other than the repeat seed) from the
+            # model's earlier cells replaces them (later OUTs win), so e.g. a context fix is not averaged with old rows.
+            setup = setup_of(results, results.parent.parent.name)
+            if model in setups and setups[model] != setup:
+                scores.pop(model, None)
+            setups[model] = setup
             for line in results.read_text().splitlines():
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                if not row.get('scored', True):
-                    continue
+                if row.get('scored') is not True:  # fail closed: a row without the flag is not evidence
+                    if fault(row) != 'model':
+                        continue
+                    row = dict(row, model_fault=True)
                 key = item_key(role, row)
                 scores.setdefault(model, {}).setdefault(key, []).append(item_score(role, row))
                 if role == 'qa':
                     labels[key] = row.get('label')
     return scores, labels
+
+
+QA_WEIGHTS = {'correct': 1, 'defective': 2}
 
 
 def role_score(role, per_item, labels, items):
@@ -79,9 +124,11 @@ def role_score(role, per_item, labels, items):
         return None
     if role != 'qa':
         return statistics.mean(v for _, v in means)
-    groups = [[v for i, v in means if labels.get(i) == label] for label in ('correct', 'defective')]
-    rates = [statistics.mean(g) for g in groups if g]
-    return statistics.mean(rates) if rates else None
+    # Cost-weighted: a defect let through (false accept) weighs twice a good patch sent back (false reject). The factory's
+    # binding limit is false accepts (the gate allows one); a false reject costs a repair round. (Was: equal weights.)
+    weighted = [(QA_WEIGHTS[label], statistics.mean(g)) for label in ('correct', 'defective')
+                if (g := [v for i, v in means if labels.get(i) == label])]
+    return sum(w * r for w, r in weighted) / sum(w for w, _ in weighted) if weighted else None
 
 
 def standings(role, outs, keep=3, draws=2000, seed=0):
@@ -108,19 +155,38 @@ def standings(role, outs, keep=3, draws=2000, seed=0):
     for m in ranked:
         diff = interval([a - b for a, b in zip(boot[m], boot[leader]) if a is not None and b is not None]) if m != leader else [0.0, 0.0]
         repeats = round(statistics.mean(len(v) for v in scores[m].values()), 2)
+        mine, theirs = ([statistics.mean(scores[x][i]) for i in common] for x in (m, leader))
         rows.append({'model': m, 'score': round(point[m], 3), 'interval': interval(boot[m]), 'vs_leader': diff,
-                     'items': len(common), 'repeats': repeats})
-    advance = [r['model'] for r in rows if r['model'] == leader or (r['vs_leader'][1] is not None and r['vs_leader'][1] >= 0)][:keep]
+                     'items': len(common), 'repeats': repeats,
+                     'wins': sum(a > b for a, b in zip(mine, theirs)), 'losses': sum(a < b for a, b in zip(mine, theirs))})
+    eligible = [r for r in rows if r['model'] == leader or (r['vs_leader'][1] is not None and r['vs_leader'][1] >= 0)]
+    # Every model tied with the last one kept advances too: a cut must not be decided by name (unit 25 audit).
+    advance = [r['model'] for r in eligible if r in eligible[:keep] or (len(eligible) > keep and r['score'] == eligible[keep - 1]['score'])]
     incomplete = {m: {'items': len(scores[m]), 'of': len(union)} for m in sorted(set(scores) - complete)}
     return {'role': role, 'items': len(common), 'models': rows, 'advance': advance, 'rerun': incomplete}
 
 
+def paired(role, model, base_outs, new_outs, draws=2000, seed=0):
+    """MODEL under a changed setup (NEW_OUTS) against itself before (BASE_OUTS), on the items both scored: mean
+    difference new minus base and its 90% paired bootstrap interval. Used by gates: adopt a change only if the interval's
+    upper bound is >= 0 (not shown worse), instead of a fixed threshold that sits inside the noise."""
+    (base, labels), (new, _) = collect(role, base_outs), collect(role, new_outs)
+    if model not in base or model not in new:
+        return {'model': model, 'items': 0, 'diff': None, 'interval': [None, None]}
+    common = sorted(set(base[model]) & set(new[model]))
+    rng = random.Random(seed)
+    one = lambda items: role_score(role, new[model], labels, items) - role_score(role, base[model], labels, items)
+    boots = sorted(one(s) for s in ([rng.choice(common) for _ in common] for _ in range(draws)))
+    return {'model': model, 'items': len(common), 'diff': round(one(common), 3),
+            'interval': [round(boots[int(0.05 * (draws - 1))], 3), round(boots[int(0.95 * (draws - 1))], 3)]}
+
+
 def table(result):
     lines = [f"## {result['role']} ({result.get('items', 0)} items in common)", '',
-             '| Model | Score | 90% interval | vs leader (90%) | Repeats |', '|---|---|---|---|---|']
+             '| Model | Score | 90% interval | vs leader (90%) | Items won/lost vs leader | Repeats |', '|---|---|---|---|---|---|']
     for r in result['models']:
         lines.append(f"| {r['model']} | {r['score']} | {r['interval'][0]}–{r['interval'][1]} | "
-                     f"{r['vs_leader'][0]}–{r['vs_leader'][1]} | {r['repeats']} |")
+                     f"{r['vs_leader'][0]}–{r['vs_leader'][1]} | {r['wins']}/{r['losses']} | {r['repeats']} |")
     lines += ['', 'Advance: ' + ', '.join(result['advance'])]
     if result.get('rerun'):
         lines.append('Rerun (under 90% of items scored): ' + ', '.join(f"{m} {v['items']}/{v['of']}" for m, v in result['rerun'].items()))
@@ -133,7 +199,12 @@ def main():
     parser.add_argument('outs', nargs='+')
     parser.add_argument('--keep', type=int, default=3)
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--against', nargs=2, metavar=('MODEL', 'BASE_OUT'),
+                        help='paired difference of MODEL in OUTS against itself in BASE_OUT (JSON)')
     args = parser.parse_args()
+    if args.against:
+        print(json.dumps(paired(args.role, args.against[0], [args.against[1]], args.outs)))
+        return
     result = standings(args.role, args.outs, keep=args.keep)
     print(json.dumps(result, indent=1) if args.json else table(result))
 

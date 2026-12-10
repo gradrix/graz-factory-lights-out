@@ -79,7 +79,7 @@ reasoning() {
 cell_ok() {
   local f; f=$(ls $1/$2/$3/$2/$3/none/results.jsonl 2>/dev/null | head -1)
   [ -n "$f" ] || { echo "no results for $3"; return 1; }
-  local n; n=$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("scored", True)))' "$f")
+  local n; n=$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("scored") is True))' "$f")
   echo "$3: $n rows scored"; [ "$n" -ge "$4" ]
 }
 
@@ -101,4 +101,11 @@ harbor_cell() {
   python3 "$CODE/ops/benchmark/harbor_rows.py" ~/harbor/jobs/$job ~/rolebench/u25/s2-public $suite $model
   echo "$(date +%T) $suite $model harbor exit $rc"
   return $rc
+}
+
+# registry_models [TIER_PREFIX]: registered model names (all, or those whose `tier` starts with TIER_PREFIX, e.g. "B"),
+# from the pinned code's registry, so jobs never carry hand-copied model lists (unit 25 dig-deeper).
+registry_models() {
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["models"]; p=sys.argv[2]
+print(" ".join(m for m, v in r.items() if not p or v.get("tier", "A").startswith(p)))' "$CODE/ops/models/registry.json" "${1:-}"
 }
