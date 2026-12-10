@@ -12,7 +12,7 @@ The factory has two modes that run the same engine (intake, intent, plan, steps,
 - **Skills and loops.** Role skills, the intent step and the produce–check loop live in the engine, not in a model.
 - **Improves with new models.** A newly released model is a registry entry. The role benchmark and end-to-end requests measure it, and it takes a role only when it measurably wins there. Local mode is the factory and also a standing benchmark for new open models.
 
-**Hybrid mode (frontier master, local volume).** A frontier Claude model is the master:
+**Hybrid mode (frontier master, local volume).** A frontier model is the master. For now that is OpenAI's `gpt-6.1-sol` at medium effort through Codex CLI (`codex exec` on the user's ChatGPT login, run as the external baseline runs it). This is the user's choice of 2026-12-10, replacing the agent's proposal of Claude. The master slot is configuration, so it can change later without changing the engine. The master:
 - it states the intent and acceptance;
 - it decomposes the request;
 - it decides after repeated local failure;
@@ -24,7 +24,7 @@ Local models do the volume: each step's coding, test runs, first-pass QA and loo
 
 - The user wants infrastructure for autonomy that improves as open models improve (local mode), and a practical mode that is cheaper and more efficient than a frontier model alone (hybrid).
 - One engine keeps both modes honest. The same requests run in local, hybrid and frontier-only form, so each mode's benefit is measured, not assumed.
-- **Hybrid runs teach local mode.** Master plans and decompositions from hybrid runs, kept with the outcome of each step, become examples and skills for the local orchestrator. This is distillation through skills, not weights. Hybrid runs on private repositories stay private: their transcripts stay on the rig or under `.gflo/`, as for local runs.
+- **Hybrid runs teach local mode.** The master's plans and decompositions from hybrid runs, kept with the outcome of each step, become examples and skills for the local orchestrator. This is distillation through skills, not weights. Hybrid runs on private repositories stay private: their transcripts stay on the rig or under `.gflo/`, as for local runs.
 
 ## Acceptance measures (to be met, not yet measured)
 
@@ -39,5 +39,5 @@ Each mode is measured on the end-to-end suite (unit 25 step 4, real requests wit
 ## Remaining assumptions
 
 - How fine a step must be for a local coder, and whether splitting more raises delivery or only raises integration failures, is unmeasured. The end-to-end suite and job 145 (role mix) are the first evidence.
-- Frontier-only means Claude Code run headless on the same request, with the same acceptance. Its cost depends on the user's plan, so it is reported in tokens as well as money.
+- Frontier-only means the master model alone (Codex CLI with `gpt-6.1-sol`, headless) on the same request, with the same acceptance. Its cost depends on the user's plan, so it is reported in tokens as well as money.
 - The guard ladder (decision 004) limits both modes equally: a hybrid master does not widen what a change may touch.
