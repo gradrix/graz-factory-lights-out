@@ -72,6 +72,8 @@ class ModelWorker:
         if self.config.get('api_key_file'):
             key = Path(self.config['api_key_file']).expanduser().read_text().strip()
             headers['Authorization'] = 'Bearer ' + key
+        if body is not None and self.config.get('sampling') and path.endswith('/chat/completions'):
+            body = with_sampling(body, self.config['sampling'])
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.endpoint + path, data=data, headers=headers)
         try:
@@ -326,3 +328,17 @@ def tree_state(workspace):
                 continue
             entries.append((os.path.relpath(path, workspace), info.st_size, info.st_mtime_ns))
     return sorted(entries)
+
+
+SAMPLING_KEYS = ('temperature', 'top_p', 'top_k', 'min_p')
+
+
+def with_sampling(body, sampling):
+    """The model's recommended sampling (config `sampling`, from the registry) replaces the request's own values for every
+    chat request, so a role run uses the publisher's settings instead of greedy decoding or the server default. A `seed`
+    in the config makes sampled runs repeatable per repeat index (rolebench repeats)."""
+    body = dict(body)
+    body.update({k: sampling[k] for k in SAMPLING_KEYS if k in sampling})
+    if 'seed' in sampling:
+        body['seed'] = sampling['seed']
+    return body

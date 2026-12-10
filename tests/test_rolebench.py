@@ -155,8 +155,9 @@ def verdict(decision, line=1):
 class QaTests(unittest.TestCase):
     def run_qa(self, out, answers, arms=('none',), models=('m1',)):
         seen = []
-        def complete(client, system, payload, phase, timeout=120):
+        def complete(client, system, payload, phase, timeout=120, schema=None):
             seen.append((client.config['model'], system, json.loads(payload)))
+            assert schema['properties']['findings']['items']['properties']['path']['enum'] == ['a.py']
             answer = answers[json.loads(payload)['files']['a.py'] + json.loads(payload)['patch']]
             if isinstance(answer, Exception):
                 raise answer

@@ -41,3 +41,26 @@ The coder role reuses `ops/delivery/drive.py` (arms as config overlays, hidden-t
 - Agent-written QA mutants and researcher questions can favour some models; mutants are generated mechanically and must fail hidden tests, questions are derived from the code, not written freehand.
 - The coder suite is small (16); differences of one or two tasks are noise.
 - Orchestrator scoring by file recall is a proxy; it is labelled as such until the end-to-end check exists.
+
+## Stages v2 (2026-12-10, unit 25)
+
+The user asked whether the suites are enough to judge the roles and the factory (2026-12-10) and then for all six
+improvements as a plan that runs and adapts by itself ("make an executable plan which you automatically follow").
+Decision maker: the agent, under that request. Changes to the design above:
+
+- **Uncertainty and cuts**: `ops/benchmark/standings.py` scores every item per model (mean over repeats), reports a 90%
+  paired bootstrap interval, and names the models that advance: the leader and every model not shown worse at 90%, capped
+  per stage. A malformed QA verdict counts as wrong (the factory cannot use it). Models with under 90% of items scored are
+  not compared but listed for a rerun. This replaces "one repeat of any cell within one item of the leader".
+- **Output and sampling arms**: QA verdicts may be held to a JSON schema by the server's grammar (config `constrained`,
+  `gflo/review.py` `review_schema`); every role may use the publisher's sampling (config `"sampling": "recommended"` with
+  a `seed`, values per model in the registry, `gflo/worker.py` `with_sampling`). Both are arms, adopted per role only on
+  measured evidence. Screen evidence for the output arm: most malformed QA verdicts were schema errors (gpt-oss-20b
+  61/70, nemotron 29, gemma 18), not wrong judgements.
+- **Tier B in practice**: gpt-oss-120b, qwen3-coder-next and haru-122b were downloaded on 2026-12-08 but never registered,
+  so the first screen left them out. They are registered (`fit: on`, experts spill to RAM) and screened in stage 1.
+- **Runner**: stages run as jobs in a rig queue (`ops/rig_queue.sh`, jobs `ops/benchmark/jobs/u25/`); each job holds its
+  own gate and later jobs skip when it failed. The issue loop's `yield` flag lets factory questions in between models.
+- **Coverage still to build** (stage 2 onward): coder suite to about 40 items with web/JS and Ansible work, orchestrator
+  scored on plan quality end to end, harder researcher items, and an end-to-end suite of 15-20 real requests that decides
+  whether the factory works as a whole.

@@ -55,7 +55,7 @@ from gate import code_revision, drive as gate_drive, rows  # noqa: E402
 import qa_items  # noqa: E402
 import research  # noqa: E402
 import plan  # noqa: E402
-from gflo.review import SYSTEM as REVIEW_SYSTEM, MalformedVerdict, complete, validate  # noqa: E402
+from gflo.review import SYSTEM as REVIEW_SYSTEM, MalformedVerdict, complete, review_schema, validate  # noqa: E402
 from gflo.worker import ModelWorker, skill_prompt  # noqa: E402
 
 
@@ -67,6 +67,11 @@ def cell_config(base, registry, model, role, arm):
         raise SystemExit(f'unknown skill arm {arm!r}; known: {", ".join(arms)}')
     level = registry['models'][model].get('reasoning', base.get('reasoning', 'medium'))
     config = dict(base, model=model, reasoning=level, review_reasoning=level)
+    # Sampling arm (unit 25): base `"sampling": "recommended"` sends the registry's publisher settings with every request;
+    # otherwise each request keeps its own (greedy for QA and coder, server default for researcher and orchestrator).
+    config.pop('sampling', None)
+    if base.get('sampling') == 'recommended':
+        config['sampling'] = dict(registry['models'][model].get('sampling') or {}, **({'seed': base['seed']} if 'seed' in base else {}))
     config.pop('skill_file', None)
     if arms[arm].get(role):
         config['skill_file'] = str(SKILLS / arms[arm][role])
@@ -168,7 +173,8 @@ def qa_row(client, config, item_id, item, skill=None):
     payload = json.dumps({'objective': item['objective'], 'patch': item['patch'], 'files': item['files']})
     try:
         text = skill_prompt(config) if skill is None else skill
-        verdict = validate(complete(client, REVIEW_SYSTEM + QA_SCOPE + text, payload, 'qa', timeout=900), item['files'])
+        verdict = validate(complete(client, REVIEW_SYSTEM + QA_SCOPE + text, payload, 'qa', timeout=900,
+                                    schema=review_schema(item['files'])), item['files'])
         row['decision'] = verdict['decision']
         row['verdict'] = verdict
         mutation = item.get('mutation')

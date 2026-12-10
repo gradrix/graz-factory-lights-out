@@ -80,6 +80,7 @@ handle() {  # REPO ISSUE_JSON
   grep -qx stuck <<<"$labels" && drop_label "$repo" "$n" stuck
   busy=""; [ -z "${GFLO_IGNORE_BUSY:-}" ] && busy=$(gpu_busy || true)
   if [ -n "$busy" ]; then
+    YIELD=1  # the rig queue (ops/rig_queue.sh) hands the GPU over between models while a question waits
     queued=$(jq -r '.[-1].kind // "" | . == "queued"' <<<"$comments")
     [ "$queued" = true ] && return 0
     comment "$repo" "$n" queued "Queued: the rig's GPU is busy with a benchmark (\`${busy%% *}\`). I'll answer as soon as it is free."
@@ -103,6 +104,10 @@ handle() {  # REPO ISSUE_JSON
   fi
 }
 
+YIELD=0
 while read -r repo; do
   while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory,question&limit=50" | jq -c '.[]')
 done < <(repos)
+# Yield flag for the rig queue: present while a question waits behind a benchmark, removed once none does.
+if [ "$YIELD" = 1 ]; then rig "mkdir -p ~/rolebench/queue && touch ~/rolebench/queue/yield" || true
+else rig "rm -f ~/rolebench/queue/yield" || true; fi
