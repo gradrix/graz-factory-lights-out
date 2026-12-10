@@ -1,0 +1,7 @@
+[Unit]
+Description=GFLO benchmark steward: plan the rig queue's next jobs when needed (ops/controller/steward.sh)
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/repos/gflo/ops/controller/steward.sh
+TimeoutStartSec=2h30min

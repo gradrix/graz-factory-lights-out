@@ -1,0 +1,8 @@
+[Unit]
+Description=Probe the GFLO rig queue every 2 hours (a session runs only when the steward decides one is needed)
+[Timer]
+OnBootSec=10min
+OnCalendar=*-*-* 00/2:20:00
+Persistent=true
+[Install]
+WantedBy=timers.target
