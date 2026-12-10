@@ -17,7 +17,7 @@ if [ ! -f $HARD/items.json ]; then
   snaps=$(python3 -c 'import json,sys; print(" ".join(f"{k}={v}" for k, v in json.load(open(sys.argv[1]))["snapshots"].items()))' ~/rolebench/research-items/items.json)
   (cd $CODE && python3 ops/benchmark/research.py build $HARD $snaps --hard --per-kind 8) || fails=$((fails+1))
 fi
-OTHERS="$HOME/rolebench/u06 $HOME/rolebench/u25/s1-tierb"
+OTHERS=$(cheap_outs)
 models=$( (advance qa 4 $QA_OUTS; advance orchestrator 4 $OTHERS; advance coder 4 $HOME/rolebench/u06) | tr ' ' '\n' | grep . | sort -u)
 echo "researcher (hard) on: $models"
 for m in $models; do run_role ~/rolebench/u25/s2c-research-hard researcher $m $HOME/rolebench/base.json --research-items $HARD || fails=$((fails+1)); done

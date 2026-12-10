@@ -54,6 +54,12 @@ role_args() {
   esac
 }
 
+# cheap_outs: every OUT with current researcher and orchestrator rows, oldest first (standings.py lets a later cell replace
+# an earlier one made under other settings). A rerun in a new OUT is added here, so no cut still reads the broken cell.
+cheap_outs() {
+  echo "$HOME/rolebench/u06 $HOME/rolebench/u25/s1-devstral $HOME/rolebench/u25/s1-tierb"
+}
+
 # base_config NAME KEY=JSON...: writes $Q/configs/NAME.json from ~/rolebench/base.json with the given keys set.
 base_config() {
   local name=$1; shift

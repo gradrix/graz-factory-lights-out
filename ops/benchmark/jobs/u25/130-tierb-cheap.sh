@@ -1,4 +1,4 @@
-# eta_min: 560
+# eta_min: 420
 # Stage 1c: tier B (experts in RAM) and the October baseline on the researcher and orchestrator roles. The screen's
 # devstral and gpt-oss orchestrator errors are model faults, now scored as wrong, so they are not rerun.
 # Only the models that passed the speed gate (job 127).
@@ -11,5 +11,5 @@ tierb=$(cat $Q/tierb-ok.txt 2>/dev/null)
 for m in $tierb; do
   for r in researcher orchestrator; do run_role $OUT $r $m $CFG $(role_args $r) || fails=$((fails+1)); done
 done
-for r in researcher orchestrator; do (cd $CODE && python3 ops/benchmark/standings.py $r ~/rolebench/u06 $OUT); done
+for r in researcher orchestrator; do (cd $CODE && python3 ops/benchmark/standings.py $r $(cheap_outs)); done
 [ $fails -eq 0 ] || { echo "$fails cells failed"; exit 1; }

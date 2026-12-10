@@ -259,5 +259,65 @@ class TierB(unittest.TestCase):
         self.assertEqual((codes, ran), ([1, 1], []))
 
 
+
+
+def plan_rows(right, n=30):
+    """Orchestrator rows: the first RIGHT plans name exactly the files of the real change, the rest name none of them."""
+    return [{'id': f'p{k}', 'scored': True, 'file_recall': float(k < right), 'file_precision': float(k < right)} for k in range(n)]
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash needed')
+class OrchestratorCut(unittest.TestCase):
+    """Jobs that cut on the orchestrator role read every OUT holding current rows for it. devstral's screen cell ran with a
+    broken chat template and its rerun (job 125) lives in its own OUT; jobs 135 and 150 did not read it, so a model that
+    advances was cut on our fault (unit 25, 2026-12-10)."""
+
+    def run_job(self, name, rerun):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            code, queue, bin_dir, state, bench = home / 'code', home / 'queue', home / 'bin', home / 'state', home / 'rolebench'
+            for path in (code / 'ops' / 'benchmark', code / 'ops' / 'models', queue, bin_dir, state,
+                         bench / 'qa-real' / 'items', bench / 'research-items-hard'):
+                path.mkdir(parents=True)
+            for script in ('queue_lib.sh', 'standings.py'):
+                shutil.copy(ROOT / 'ops' / 'benchmark' / script, code / 'ops' / 'benchmark' / script)
+            shutil.copy(ROOT / 'ops' / 'models' / 'registry.json', code / 'ops' / 'models' / 'registry.json')
+            (code / 'ops' / 'benchmark' / 'rolebench.py').write_text(
+                'import os, sys\na = sys.argv\nif a[1] == "run": open(os.environ["STATE"] + "/ran", "a").write('
+                'a[a.index("--role") + 1] + ":" + a[a.index("--models") + 1] + "\\n")\n')
+            (queue / 'harvest.done').touch()
+            (bench / 'qa-real' / 'items' / 'harvest.json').write_text('{}')
+            (bench / 'research-items-hard' / 'items.json').write_text('{}')
+            (bench / 'base.json').write_text('{}')
+            for out, model, right in (('u06', 'qwen4-35b', 25), ('u06', 'devstral2-24b', 8), ('u25/s1-devstral', 'devstral2-24b', rerun)):
+                cell = bench / out / 'orchestrator' / model / 'orchestrator' / model / 'none'
+                cell.mkdir(parents=True)
+                (cell / 'results.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in plan_rows(right)))
+                (cell / 'config.json').write_text(json.dumps({'out': out}))  # other settings: the later OUT replaces, no repeat
+            (bin_dir / 'docker').write_text(DOCKER_STUB)
+            (bin_dir / 'docker').chmod(0o755)
+            (bin_dir / 'python3').symlink_to(shutil.which('python3') or shutil.which('python'))
+            (home / 'router.log').write_text('')
+            env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:{os.environ["PATH"]}', GFLO_QUEUE=str(queue),
+                       STATE=str(state), GPU_ANSWERS='0', ROUTER_LOG=str(home / 'router.log'))
+            job = home / name
+            job.write_text((JOBS / name).read_text().replace('__CODE__', str(code)))
+            done = subprocess.run(['bash', str(job)], env=env, capture_output=True, text=True, timeout=120)
+            ran = (state / 'ran').read_text().split() if (state / 'ran').exists() else []
+            return set(ran), done.stdout + done.stderr
+
+    def test_a_rerun_that_holds_up_advances(self):
+        for name, role in (('135-stage2c-harder-items.sh', 'researcher'), ('150-sampling-repeats.sh', 'orchestrator')):
+            ran, log = self.run_job(name, rerun=24)
+            self.assertIn(f'{role}:qwen4-35b', ran, log)
+            self.assertIn(f'{role}:devstral2-24b', ran, log)
+
+    def test_a_rerun_that_is_shown_worse_is_still_cut(self):
+        for name, role in (('135-stage2c-harder-items.sh', 'researcher'), ('150-sampling-repeats.sh', 'orchestrator')):
+            ran, log = self.run_job(name, rerun=8)
+            self.assertIn(f'{role}:qwen4-35b', ran, log)
+            self.assertNotIn(f'{role}:devstral2-24b', ran, log)
+
+
 if __name__ == '__main__':
     unittest.main()
