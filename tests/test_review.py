@@ -202,3 +202,30 @@ class ReviewTests(unittest.TestCase):
         run=f.create(self.task)
         self.assertEqual(f.resume(run)['status'],'accepted')
         self.assertEqual(len(seen),2)
+
+
+class ReviewModelTests(unittest.TestCase):
+    """A separate reviewer model (config review_model): the role mix the role benchmark is meant to decide."""
+
+    class Client:
+        def __init__(self, config):
+            self.config, self.bodies, self.observed = config, [], []
+
+        def observe(self, phase, **fields):
+            self.observed.append(fields['model'])
+
+        def request(self, path, body, timeout=None):
+            self.bodies.append(body)
+            return {'choices': [{'message': {'content': '{"ok": true}'}}]}
+
+    def test_review_calls_use_review_model_when_set(self):
+        from gflo.review import complete
+        client = self.Client({'model': 'coder-x', 'review_model': 'reviewer-y'})
+        complete(client, 'sys', 'payload', 'review_wait')
+        self.assertEqual((client.bodies[0]['model'], client.observed[0]), ('reviewer-y', 'reviewer-y'))
+
+    def test_without_review_model_the_worker_model_reviews(self):
+        from gflo.review import complete
+        client = self.Client({'model': 'coder-x'})
+        complete(client, 'sys', 'payload', 'review_wait')
+        self.assertEqual(client.bodies[0]['model'], 'coder-x')

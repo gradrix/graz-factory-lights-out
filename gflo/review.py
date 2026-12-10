@@ -174,14 +174,16 @@ If a consequential business/product choice is genuinely unresolved, needed=true:
 
 
 def complete(client, system, payload, phase, timeout=120, schema=None):
-    """One JSON answer. With config `constrained` and a SCHEMA, the server's grammar holds the answer to that schema
+    """One JSON answer, from config `review_model` when set (a separate reviewer model: the router swaps to it), else
+    the worker's `model`. With config `constrained` and a SCHEMA, the server's grammar holds the answer to that schema
     (response_format json_schema) instead of any JSON object."""
-    client.observe(phase, model=client.config['model'], timeout_s=timeout)
+    model = client.config.get('review_model') or client.config['model']
+    client.observe(phase, model=model, timeout_s=timeout)
     response_format = {'type':'json_object'}
     if schema is not None and client.config.get('constrained'):
         response_format = {'type':'json_schema', 'json_schema':{'name':'answer', 'strict':True, 'schema':schema}}
     response = client.request('/v1/chat/completions', {
-        'model': client.config['model'],
+        'model': model,
         'messages': [{'role':'system','content':system}, {'role':'user','content':payload}],
         'temperature':0, 'max_tokens':4096, 'reasoning_effort':client.config.get('review_reasoning', 'medium'),
         'thinking_budget_tokens':1024, 'chat_template_kwargs':{'enable_thinking':True},
