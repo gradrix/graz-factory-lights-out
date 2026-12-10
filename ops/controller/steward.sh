@@ -17,6 +17,7 @@ CONF=${GFLO_STEWARD_CONF:-$HOME/.config/gflo}
 NTFY_URLS=${GFLO_NTFY_URLS:-https://ntfy.lmgx.site}
 NTFY_TOPIC=${GFLO_NTFY_TOPIC:-homelab-alerts}
 PLAN_AHEAD_MIN=${GFLO_PLAN_AHEAD_MIN:-360}   # plan the next stage when less GPU work than this is queued
+LOW_QUEUE_COOLDOWN_S=${GFLO_LOW_QUEUE_COOLDOWN_S:-43200}  # a short queue starts a session at most this often (an idle GPU can be on purpose)
 DAILY_S=86400                                 # a review session at least once a day, so drift is seen
 SESSION_TIMEOUT=${GFLO_STEWARD_TIMEOUT:-7200}
 mkdir -p "$STATE/sessions"
@@ -46,7 +47,7 @@ decide() {  # decide PROBE: prints the reason to run a session, or nothing
   now=$(date +%s)
   if [ "$failed" -gt "$last_failed" ]; then echo "a job failed"; return; fi
   if [ "$alive" = 0 ] && [ "$stop" = 0 ]; then echo "the queue is not running"; return; fi
-  if [ "$stop" = 0 ] && [ "$pending_min" -lt "$PLAN_AHEAD_MIN" ]; then echo "less than $((PLAN_AHEAD_MIN / 60)) h of GPU work queued"; return; fi
+  if [ "$stop" = 0 ] && [ "$pending_min" -lt "$PLAN_AHEAD_MIN" ] && [ $((now - last_session)) -ge $LOW_QUEUE_COOLDOWN_S ]; then echo "less than $((PLAN_AHEAD_MIN / 60)) h of GPU work queued"; return; fi
   if [ $((now - last_session)) -ge $DAILY_S ]; then echo "daily review"; return; fi
 }
 

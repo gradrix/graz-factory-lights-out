@@ -48,9 +48,15 @@ class Steward(unittest.TestCase):
     def notes(self):
         return (self.home / 'notes').read_text() if (self.home / 'notes').exists() else ''
 
-    def recent_session(self):
+    def recent_session(self, ago=0):
         self.state.mkdir(exist_ok=True)
-        (self.state / 'last_session').write_text(str(int(time.time())))
+        (self.state / 'last_session').write_text(str(int(time.time()) - ago))
+
+    def test_a_short_queue_starts_at_most_one_session_in_12_hours(self):
+        # The owner accepts an idle GPU when no valuable work is left (2026-12-10): no session every 2 h for it.
+        self.recent_session(3600)
+        self.run_steward('alive=1 stop=0 jobs=0 pending_min=0 done=8 failed=0')
+        self.assertEqual((self.sessions(), self.notes()), (0, ''))
 
     BUSY = 'alive=1 stop=0 jobs=5 pending_min=900 done=3 failed=0'
 
@@ -60,7 +66,7 @@ class Steward(unittest.TestCase):
         self.assertEqual((self.sessions(), self.notes()), (0, ''))
 
     def test_a_session_when_little_work_is_queued(self):
-        self.recent_session()
+        self.recent_session(13 * 3600)
         self.run_steward('alive=1 stop=0 jobs=1 pending_min=120 done=8 failed=0')
         self.assertEqual(self.sessions(), 1)
         self.assertIn('Priority: low', self.notes())
