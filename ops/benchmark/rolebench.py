@@ -149,8 +149,8 @@ def cell_dir(out, role, model, arm, config):
 
 
 def run_coder(bench, out, base, registry, manifest, models, arms, items, subsets):
-    claim(out, registry, models, base)
     groups = coder_groups(manifest, items, subsets)
+    claim(out, registry, models, base, {'coder_count': sum(len(commits) for _, commits in groups)})
     for model in models:
         if not ready(out, 'coder', model, cell_config(base, registry, model, 'coder', arms[0])):
             continue
@@ -192,7 +192,7 @@ def qa_row(client, config, item_id, item, skill=None):
 def run_qa(items_dir, out, base, registry, models, arms):
     items = qa_items.load(items_dir)
     digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
-    claim(out, registry, models, base, {'qa_items': digest})
+    claim(out, registry, models, base, {'qa_items': digest, 'qa_count': len(items)})
     for model in models:
         if not ready(out, 'qa', model, cell_config(base, registry, model, 'qa', arms[0])):
             continue
@@ -211,7 +211,7 @@ def run_qa(items_dir, out, base, registry, models, arms):
 def run_research(items_dir, out, base, registry, models, arms):
     snapshots, items = research.load(items_dir)
     digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
-    claim(out, registry, models, base, {'research_items': digest})
+    claim(out, registry, models, base, {'research_items': digest, 'research_count': len(items)})
     tools = research.Tools(snapshots)
     for model in models:
         if not ready(out, 'researcher', model, cell_config(base, registry, model, 'researcher', arms[0])):
@@ -231,7 +231,7 @@ def run_research(items_dir, out, base, registry, models, arms):
 def run_orchestrator(items_dir, out, base, registry, models, arms):
     snapshots, items = plan.load(items_dir)
     digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
-    claim(out, registry, models, base, {'plan_items': digest})
+    claim(out, registry, models, base, {'plan_items': digest, 'plan_count': len(items)})
     for model in models:
         if not ready(out, 'orchestrator', model, cell_config(base, registry, model, 'orchestrator', arms[0])):
             continue

@@ -120,3 +120,83 @@ class JobDependencies(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+DOCKER_STUB = '''#!/bin/sh
+# exec ... nvidia-smi: answers from $GPU_ANSWERS (one 0/1 per call, last one repeats); restart: logged; logs: $ROUTER_LOG
+case $1 in
+  exec) n=$(cat "$STATE/calls" 2>/dev/null || echo 0); echo $((n+1)) > "$STATE/calls"
+        set -- $GPU_ANSWERS; shift $(( n < $# ? n : $# - 1 )); exit $1;;
+  restart) echo restart >> "$STATE/restarts";;
+  logs) cat "$ROUTER_LOG";;
+esac
+exit 0
+'''
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash needed')
+class GpuGuard(unittest.TestCase):
+    """run_role's guard: restart the router once when the GPU is gone, stop the queue if it stays gone, and mark a cell
+    INVALID_CPU (rc 91) when the router log shows a CPU fallback during the run. Each path is shown firing."""
+
+    def run_role(self, gpu_answers, router_log='', stale_invalid=False):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            code = home / 'code'
+            (code / 'ops' / 'benchmark').mkdir(parents=True)
+            shutil.copy(ROOT / 'ops' / 'benchmark' / 'queue_lib.sh', code / 'ops' / 'benchmark' / 'queue_lib.sh')
+            (code / 'ops' / 'benchmark' / 'rolebench.py').write_text(
+                'import pathlib, sys\nif sys.argv[1] == "run": (pathlib.Path(sys.argv[2]) / "ran").write_text("1")\n')
+            bin_dir, state = home / 'bin', home / 'state'
+            bin_dir.mkdir()
+            state.mkdir()
+            (bin_dir / 'docker').write_text(DOCKER_STUB)
+            (bin_dir / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+            for stub in ('docker', 'sleep'):
+                (bin_dir / stub).chmod(0o755)
+            (bin_dir / 'python3').symlink_to(shutil.which('python3') or shutil.which('python'))
+            (home / 'router.log').write_text(router_log)
+            cell = home / 'out' / 'qa' / 'm'
+            if stale_invalid:
+                cell.mkdir(parents=True)
+                (cell / 'INVALID_CPU').touch()
+                (cell / 'old-rows').touch()
+            env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:{os.environ["PATH"]}', GFLO_QUEUE=str(home / 'queue'),
+                       STATE=str(state), GPU_ANSWERS=gpu_answers, ROUTER_LOG=str(home / 'router.log'))
+            script = f'CODE={code}; source {code}/ops/benchmark/queue_lib.sh; run_role {home}/out qa m /dev/null'
+            done = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=60)
+            restarts = len((state / 'restarts').read_text().split()) if (state / 'restarts').exists() else 0
+            return {'rc': done.returncode, 'out': done.stdout + done.stderr, 'restarts': restarts,
+                    'ran': (cell / 'ran').exists(), 'invalid': (cell / 'INVALID_CPU').exists(),
+                    'stale': (cell / 'old-rows').exists()}
+
+    def test_a_healthy_gpu_runs_the_cell(self):
+        result = self.run_role('0')
+        self.assertEqual((result['rc'], result['restarts'], result['ran'], result['invalid']), (0, 0, True, False), result['out'])
+
+    def test_a_lost_gpu_is_restored_by_one_router_restart(self):
+        result = self.run_role('1 0')
+        self.assertEqual((result['rc'], result['restarts'], result['ran']), (0, 1, True), result['out'])
+        self.assertIn('GPU lost in router', result['out'])
+
+    def test_a_gpu_that_stays_lost_stops_without_running(self):
+        result = self.run_role('1 1')
+        self.assertEqual((result['rc'], result['restarts'], result['ran']), (90, 1, False), result['out'])
+
+    def test_a_cpu_fallback_during_the_run_marks_the_cell_invalid(self):
+        result = self.run_role('0', router_log='load_backend: no usable GPU found, --gpu-layers option will be ignored\n')
+        self.assertEqual((result['rc'], result['invalid']), (91, True), result['out'])
+
+    def test_an_invalid_cell_is_cleared_before_its_rerun(self):
+        result = self.run_role('0', stale_invalid=True)
+        self.assertEqual((result['rc'], result['stale'], result['invalid'], result['ran']), (0, False, False, True), result['out'])
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash needed')
+class HarderItemJobs(unittest.TestCase):
+    def test_135_waits_for_the_harvest_and_107_writes_its_markers(self):
+        harvest = (JOBS / '107-harvest-qa-items.sh').read_text()
+        later = (JOBS / '135-stage2c-harder-items.sh').read_text()
+        self.assertIn('harvest.done', harvest)
+        self.assertIn('harvest.failed', harvest)
+        self.assertIn('until [ -f $Q/harvest.done ] || [ -f $Q/harvest.failed ]', later)

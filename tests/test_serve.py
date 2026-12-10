@@ -51,6 +51,25 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(ini['*']['load-mode'], 'dio')
         self.assertEqual(ini['__top__']['version'], '1')
 
+    def test_a_chat_template_override_is_mounted_and_named_in_the_preset(self):
+        registry = dict(REGISTRY, models=dict(REGISTRY['models'], small={'files': ['small/Small.gguf'], 'chat_template': 'devstral2-24b-relaxed.jinja'}))
+        ini = self.parse(serve.render_preset(registry, self.root)[0])
+        self.assertEqual(ini['small']['chat-template-file'], serve.TEMPLATE_MOUNT + '/devstral2-24b-relaxed.jinja')
+        args = serve.docker_args(registry, self.root, Path('/state'))
+        self.assertIn(f'{serve.TEMPLATES}:{serve.TEMPLATE_MOUNT}:ro', args)
+
+    def test_a_chat_template_outside_the_template_folder_or_missing_is_refused(self):
+        for bad in ('../registry.json', 'no-such.jinja', '/etc/passwd'):
+            registry = dict(REGISTRY, models={'small': {'files': ['small/Small.gguf'], 'chat_template': bad}})
+            with self.assertRaises(ValueError, msg=bad):
+                serve.render_preset(registry, self.root)
+
+    def test_every_registered_template_exists(self):
+        registry = json.loads((Path(serve.__file__).parent / 'models' / 'registry.json').read_text())
+        for name, model in registry['models'].items():
+            if 'chat_template' in model:
+                self.assertTrue((serve.TEMPLATES / model['chat_template']).is_file(), name)
+
     def test_a_file_still_downloading_is_missing_when_its_size_is_recorded(self):
         registry = json.loads(json.dumps(REGISTRY))
         registry['models']['small']['sizes'] = [10]

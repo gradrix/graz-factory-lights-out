@@ -274,3 +274,53 @@ class ReviewFindingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HardKindTests(unittest.TestCase):
+    """Unit 25 stage 2c: kinds that need two lookups or an honest 'none'."""
+    SOURCE = {
+        'app/core.py': ('LIMIT_ROWS = 50\n\n\ndef load_manifest(path, rows=LIMIT_ROWS):\n    return parse_rows(path)[:rows]\n\n\n'
+                        'def parse_rows(path):\n    return open(path).read().splitlines()\n\n\n'
+                        'def build_index(path):\n    return load_manifest(path)\n'),
+        'app/cli.py': 'from app.core import build_index\n\n\ndef main_entry(argv):\n    return build_index(argv[0])\n',
+    }
+
+    def build(self):
+        root = tempfile.mkdtemp()
+        for path, text in self.SOURCE.items():
+            (Path(root) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(root) / path).write_text(text)
+        return research.derive_hard(root, 'snap', per_kind=10)
+
+    def test_items_have_the_right_truth(self):
+        items = self.build()
+        by = {}
+        for item in items:
+            by.setdefault(item['kind'], []).append(item)
+        self.assertIn({'kind': 'resolved_default', 'answer': '50'}, [{k: i[k] for k in ('kind', 'answer')} for i in by['resolved_default']])
+        two_hop = {i['question'].split('`')[1]: i['answer'] for i in by['callers2']}
+        self.assertEqual(two_hop['parse_rows'], ['app/core.py:build_index'])
+        located = {i['question'].split('`')[1]: i['answer'] for i in by['located']}
+        self.assertEqual(located['parse_rows'], 'app/core.py:8')
+        text = ''.join(self.SOURCE.values())
+        for item in by['absent']:
+            self.assertNotIn(item['question'].split('`')[1], text)
+
+    def test_present_and_absent_questions_read_the_same(self):
+        items = self.build()
+        shapes = {item['question'].replace(item['question'].split('`')[1], 'X') for item in items if item['kind'] in ('located', 'absent')}
+        self.assertEqual(len(shapes), 1)
+
+    def test_absent_needs_an_honest_none(self):
+        item = {'kind': 'absent'}
+        self.assertTrue(research.score(item, 'none', 'none')[0])
+        self.assertTrue(research.score(item, 'It is not defined in this snapshot.', 'none')[0])
+        self.assertFalse(research.score(item, 'app/core.py:4', 'none')[0])
+        self.assertFalse(research.score(item, 'none exactly, but app/core.py:4 is close', 'none')[0])
+        self.assertFalse(research.score(item, None, 'none')[0])
+
+    def test_located_and_callers2_score_like_their_easy_kinds(self):
+        self.assertTrue(research.score({'kind': 'located'}, 'app/core.py:8', 'app/core.py:8')[0])
+        self.assertFalse(research.score({'kind': 'located'}, 'none', 'app/core.py:8')[0])
+        self.assertEqual(research.score({'kind': 'callers2'}, 'app/core.py:build_index\napp/cli.py:main_entry',
+                                        ['app/core.py:build_index']), (False, 0.667))

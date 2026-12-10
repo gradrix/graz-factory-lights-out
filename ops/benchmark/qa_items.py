@@ -16,6 +16,8 @@ import json
 import random
 import shutil
 import sys
+import hashlib
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -144,6 +146,78 @@ def build(bench, out, store, per_task=2, tries=6):
     return counts
 
 
+# ---------- harvested items (unit 25 stage 2c): real model patches, labelled by the hidden tests ----------
+
+def patch_paths(patch):
+    """Paths the patch leaves in place (b/ side), in order; deleted files (+++ /dev/null) are skipped."""
+    return [line[6:].strip() for line in patch.splitlines() if line.startswith('+++ b/')]
+
+
+def harvest_one(bench, groups, run, out, store):
+    """One coder run directory (task.json + change.patch) as a QA item: the patch applied to the task's repository,
+    labelled correct or defective by the task's hidden tests. Returns the item's file, or a skip reason."""
+    patch = (run / 'change.patch').read_text(errors='replace')
+    repo = Path(json.loads((run / 'task.json').read_text())['repo'])
+    commit, tasks = repo.parent.name, repo.parent.parent
+    group = groups.get(tasks.relative_to(bench).as_posix()) if tasks.is_relative_to(bench) else None
+    if not patch.strip() or group is None:
+        return None, 'empty patch' if not patch.strip() else 'not a benchmark task'
+    target = out / commit / f'h-{hashlib.sha256(patch.encode()).hexdigest()[:10]}.json'
+    if target.exists():
+        return target, 'seen'
+    paths = [p for p in patch_paths(patch) if not p.endswith(('.md', '.txt', '.rst'))] or patch_paths(patch)
+    with tempfile.TemporaryDirectory() as scratch:
+        tree = Path(scratch) / 'tree'
+        shutil.copytree(repo, tree, symlinks=True)
+        applied = subprocess.run(['git', 'apply', '--whitespace=nowarn', '-'], cwd=tree, input=patch, text=True,
+                                 capture_output=True)
+        if applied.returncode:
+            return None, 'patch does not apply'
+        before = {p: (repo / p).read_text(errors='replace') for p in paths if (repo / p).is_file()}
+        after = {p: (tree / p).read_text(errors='replace') for p in paths if (tree / p).is_file()}
+        if not after or after == before:
+            return None, 'no text change'
+        hidden = score_tree(bench / group['mined'], tasks, store, commit, tree, 'qa-harvest', 'qa-item', 0)['hidden_pass']
+    objective = json.loads((tasks / commit / 'task.json').read_text())['objective']
+    value = item(commit, objective, before, after, 'correct' if hidden else 'defective')
+    value['source'] = {'run': str(run), 'harvested': True}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(value, indent=1) + '\n')
+    return target, value['label']
+
+
+def harvest(bench, roots, out, store, per_label=3):
+    """Every coder run under ROOTS whose task is in BENCH, once per distinct patch, then at most PER_LABEL items per task
+    and label (deterministic: by patch hash), so one task with many attempts does not dominate. Resumable: an item file
+    is the record that its patch was graded; skipped runs are counted, not retried until the next harvest."""
+    bench, out = Path(bench), Path(out)
+    manifest = json.loads((bench / 'manifest.json').read_text())
+    groups = {g['tasks']: g for g in manifest['small']}
+    counts = {}
+    for root in roots:
+        for patch in sorted(Path(root).rglob('change.patch')):
+            if 'workspace' in patch.parts or not (patch.parent / 'task.json').exists():
+                continue
+            _, outcome = harvest_one(bench, groups, patch.parent, out / 'all', store)
+            counts[outcome] = counts.get(outcome, 0) + 1
+    kept = {}
+    shutil.rmtree(out / 'items', ignore_errors=True)  # rebuilt from OUT/all each time, so the caps hold
+    (out / 'items').mkdir(parents=True)
+    for path in sorted((out / 'all').glob('*/*.json'), key=lambda p: (p.parent.name, p.stem)):
+        label = json.loads(path.read_text())['label']
+        key = (path.parent.name, label)
+        if kept.get(key, 0) < per_label:
+            kept[key] = kept.get(key, 0) + 1
+            (out / 'items' / path.parent.name).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, out / 'items' / path.parent.name / path.name)
+    labels = {}
+    for (_, label), n in kept.items():
+        labels[label] = labels.get(label, 0) + n
+    summary = {'runs': counts, 'items': labels, 'tasks': len({c for c, _ in kept})}
+    (out / 'items' / 'harvest.json').write_text(json.dumps(summary, indent=1) + '\n')
+    return summary
+
+
 def load(out):
     """All items of OUT, as (id, item), in a stable order."""
     return [(f'{p.parent.name}/{p.stem}', json.loads(p.read_text()))
@@ -158,8 +232,16 @@ def main():
     building.add_argument('out')
     building.add_argument('--per-task', type=int, default=2)
     building.add_argument('--tries', type=int, default=6)
+    harvesting = sub.add_parser('harvest', help='real model patches from coder runs, labelled by hidden tests')
+    harvesting.add_argument('bench')
+    harvesting.add_argument('out', help='OUT/all keeps every graded patch, OUT/items the balanced item set')
+    harvesting.add_argument('roots', nargs='+', help='directories holding coder runs (task.json + change.patch)')
+    harvesting.add_argument('--per-label', type=int, default=3)
     args = parser.parse_args()
     bench = Path(args.bench).resolve()
+    if args.command == 'harvest':
+        print(json.dumps(harvest(bench, args.roots, Path(args.out).resolve(), bench / 'envs', args.per_label), indent=1))
+        return
     print(json.dumps(build(bench, Path(args.out).resolve(), bench / 'envs', args.per_task, args.tries), indent=1))
 
 

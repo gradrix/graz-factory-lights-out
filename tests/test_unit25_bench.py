@@ -278,3 +278,30 @@ class SettingsAwareRepeats(unittest.TestCase):
             self.cell(new, 'a', self.rows(9), {}, {'c': 65536})
             result = standings.standings('researcher', [old, new], draws=20)
         self.assertEqual((result['models'][0]['score'], result['models'][0]['repeats']), (0.9, 1))
+
+
+class CompletenessAgainstSuiteSize(unittest.TestCase):
+    """An item every model lost must not vanish from the denominator: completeness uses the recorded suite size."""
+
+    def cell(self, out, model, ids, count=None):
+        cell = Path(out) / 'researcher' / model / 'researcher' / model / 'none'
+        cell.mkdir(parents=True, exist_ok=True)
+        (cell / 'results.jsonl').write_text(''.join(json.dumps({'id': i, 'scored': True, 'correct': True}) + '\n' for i in ids))
+        identity = {'base': {}, 'models': {model: {}}}
+        if count is not None:
+            identity['inputs'] = {'research_count': count}
+        (Path(out) / 'researcher' / model / 'identity.json').write_text(json.dumps(identity))
+
+    def test_models_answering_too_few_of_the_recorded_items_are_incomplete(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.cell(out, 'a', [f'i{k}' for k in range(8)], count=10)
+            self.cell(out, 'b', [f'i{k}' for k in range(8)], count=10)
+            result = standings.standings('researcher', [out], draws=20)
+        self.assertEqual(result['models'], [])
+        self.assertEqual(result['rerun'], {'a': {'items': 8, 'of': 10}, 'b': {'items': 8, 'of': 10}})
+
+    def test_without_a_recorded_size_the_answered_items_count(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.cell(out, 'a', [f'i{k}' for k in range(8)])
+            result = standings.standings('researcher', [out], draws=20)
+        self.assertEqual([m['model'] for m in result['models']], ['a'])

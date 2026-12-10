@@ -82,11 +82,21 @@ def setup_of(results, model):
                       'registry': found.get('models', {}).get(model), 'base': found.get('base')})
 
 
+COUNT_KEYS = {'qa': 'qa_count', 'researcher': 'research_count', 'orchestrator': 'plan_count', 'coder': 'coder_count'}
+
+
+def recorded_count(results, role):
+    """The number of items the run that wrote RESULTS was given, from the nearest identity.json (0 if not recorded)."""
+    identity = next((p / 'identity.json' for p in results.parents if (p / 'identity.json').exists()), None)
+    return json.loads(identity.read_text()).get('inputs', {}).get(COUNT_KEYS[role], 0) if identity else 0
+
+
 def collect(role, outs):
-    """{model: {item: [scores over repeats]}} and {item: label} (QA only), from every OUT's cells of ROLE. A skill arm
+    """{model: {item: [scores over repeats]}}, {item: label} (QA only) and the largest recorded suite size, from every OUT's cells of ROLE. A skill arm
     other than `none` is its own entry (MODEL+ARM), never a repeat of the model. Cells marked INVALID_CPU (the GPU guard
     saw a CPU fallback) are skipped."""
     scores, labels, setups = {}, {}, {}
+    expected = 0  # suite size the run folders recorded (rolebench claim, `<role>_count`); 0 when none did
     for out in outs:
         for results in sorted(Path(out).glob(f'{role}/*/{role}/*/*/results.jsonl')) + sorted(Path(out).glob(f'{role}/*/*/results.jsonl')):
             if any((parent / 'INVALID_CPU').exists() for parent in results.parents if Path(out) in parent.parents or parent == Path(out)):
@@ -96,6 +106,7 @@ def collect(role, outs):
             # Repeats only under the same settings: a cell whose config differs (other than the repeat seed) from the
             # model's earlier cells replaces them (later OUTs win), so e.g. a context fix is not averaged with old rows.
             setup = setup_of(results, results.parent.parent.name)
+            expected = max(expected, recorded_count(results, role))
             if model in setups and setups[model] != setup:
                 scores.pop(model, None)
             setups[model] = setup
@@ -111,7 +122,7 @@ def collect(role, outs):
                 scores.setdefault(model, {}).setdefault(key, []).append(item_score(role, row))
                 if role == 'qa':
                     labels[key] = row.get('label')
-    return scores, labels
+    return scores, labels, expected
 
 
 QA_WEIGHTS = {'correct': 1, 'defective': 2}
@@ -132,11 +143,14 @@ def role_score(role, per_item, labels, items):
 
 
 def standings(role, outs, keep=3, draws=2000, seed=0):
-    scores, labels = collect(role, outs)
+    scores, labels, expected = collect(role, outs)
     if not scores:
         return {'role': role, 'items': 0, 'models': [], 'advance': [], 'rerun': {}}
     union = set().union(*(set(v) for v in scores.values()))
-    complete = {m for m in scores if len(scores[m]) >= 0.9 * len(union)}  # the rest are listed, flagged for a rerun
+    # Complete against the suite size the runs recorded, not only the items someone answered: an item every model lost
+    # (unscored) must not drop out of the denominator. The rest are listed, flagged for a rerun.
+    size = max(len(union), expected)
+    complete = {m for m in scores if len(scores[m]) >= 0.9 * size}
     common = sorted(set.intersection(*(set(scores[m]) for m in complete))) if complete else []  # paired comparison needs the same items
     rng = random.Random(seed)
     samples = [[rng.choice(common) for _ in common] for _ in range(draws)] if common else []
@@ -162,7 +176,7 @@ def standings(role, outs, keep=3, draws=2000, seed=0):
     eligible = [r for r in rows if r['model'] == leader or (r['vs_leader'][1] is not None and r['vs_leader'][1] >= 0)]
     # Every model tied with the last one kept advances too: a cut must not be decided by name (unit 25 audit).
     advance = [r['model'] for r in eligible if r in eligible[:keep] or (len(eligible) > keep and r['score'] == eligible[keep - 1]['score'])]
-    incomplete = {m: {'items': len(scores[m]), 'of': len(union)} for m in sorted(set(scores) - complete)}
+    incomplete = {m: {'items': len(scores[m]), 'of': size} for m in sorted(set(scores) - complete)}
     return {'role': role, 'items': len(common), 'models': rows, 'advance': advance, 'rerun': incomplete}
 
 
@@ -170,7 +184,7 @@ def paired(role, model, base_outs, new_outs, draws=2000, seed=0):
     """MODEL under a changed setup (NEW_OUTS) against itself before (BASE_OUTS), on the items both scored: mean
     difference new minus base and its 90% paired bootstrap interval. Used by gates: adopt a change only if the interval's
     upper bound is >= 0 (not shown worse), instead of a fixed threshold that sits inside the noise."""
-    (base, labels), (new, _) = collect(role, base_outs), collect(role, new_outs)
+    (base, labels, _), (new, _, _) = collect(role, base_outs), collect(role, new_outs)
     if model not in base or model not in new:
         return {'model': model, 'items': 0, 'diff': None, 'interval': [None, None]}
     common = sorted(set(base[model]) & set(new[model]))

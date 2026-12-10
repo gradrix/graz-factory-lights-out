@@ -29,7 +29,7 @@ from pathlib import Path
 MAX_CALLS = 24
 GREP_SECONDS = 10
 RESULT_CHARS = 12000
-KINDS = ('definition', 'default', 'constant', 'callers')
+KINDS = ('definition', 'default', 'constant', 'callers', 'located', 'absent', 'callers2', 'resolved_default')
 STOP = set(dir(str) + dir(list) + dir(dict) + dir(set) + dir(Path) + dir(builtins)) | {
     'run', 'main', 'load', 'dump', 'dumps', 'loads', 'read', 'write', 'open', 'close', 'get', 'post', 'request', 'send'}
 WEB = ([('pypi', p) for p in ('requests', 'httpx', 'fastapi', 'pydantic', 'numpy', 'django')] +
@@ -171,6 +171,90 @@ def derive(root, label, per_kind=6, seed='unit04'):
     return items
 
 
+# ---------- harder kinds (unit 25 stage 2c: the lookup kinds above saturate; every strong model gets them all) ----------
+
+NONE = re.compile(r"\b(none|not found|no such|does not exist|doesn't exist|not defined|is not defined|no function)\b", re.I)
+WHERE_DEF = ("In which file and at which line is the function `{name}` defined {where}? Answer as path:line (the line of "
+             "its `def`), or `none` if no function of that name is defined there.")
+
+
+def absent_names(functions, text, seed, n):
+    """Plausible function names that occur nowhere in the snapshot: the first word of one real name joined to the rest
+    of another (load_x + y_manifest -> load_manifest), so a model that guesses instead of searching will find a near
+    match and answer it."""
+    words = sorted({f['name'] for f in functions if '_' in f['name'] and not f['name'].startswith(('_', 'test'))
+                    and f['path'].split('/')[0] not in ('tests', 'test')})
+    heads = sorted({w.split('_', 1)[0] for w in words})
+    tails = sorted({w.split('_', 1)[1] for w in words if w.count('_') <= 2})  # short, ordinary names: no tell
+    real = {f['name'] for f in functions}
+    found = []
+    for head, tail in sorted(((h, t) for h in heads for t in tails),
+                             key=lambda p: hashlib.sha256((seed + '/'.join(p)).encode()).hexdigest()):
+        name = f'{head}_{tail}'
+        if name not in real and name not in STOP and 8 <= len(name) <= 24 and not re.search(r'\b' + re.escape(name) + r'\b', text):
+            found.append(name)
+            if len(found) == n:
+                break
+    return found
+
+
+def derive_hard(root, label, per_kind=6, seed='unit25'):
+    """Kinds that need more than one lookup or an honest 'none': located/absent (same wording, so the question does not
+    say which), callers2 (callers of the callers), resolved_default (a default that names a module constant)."""
+    functions, constants, calls = index(root)
+    text = '\n'.join(p.read_text(errors='replace') for p in python_files(Path(root)))
+    count = {}
+    for f in functions:
+        count[f['name']] = count.get(f['name'], 0) + 1
+    unique = [f for f in functions if count[f['name']] == 1 and not f['name'].startswith('_') and f['name'] not in STOP
+              and not f['path'].split('/')[0] in ('tests', 'test')]
+    where = f'in the snapshot `{label}`'
+    items = []
+    for f in pick([{'name': f['name'], 'path': f['path'], 'line': f['line']} for f in unique], per_kind, seed + 'located'):
+        items.append({'kind': 'located', 'answer': f"{f['path']}:{f['line']}", 'question': WHERE_DEF.format(name=f['name'], where=where)})
+    for name in absent_names(functions, text, seed, per_kind):
+        items.append({'kind': 'absent', 'answer': 'none', 'question': WHERE_DEF.format(name=name, where=where)})
+
+    def callers_of(name, exclude):
+        return {(path, qual) for (path, qual), called in calls.items() if name in called and qual != exclude}
+
+    two_hop = []
+    for f in unique:
+        if not f['module_level'] or not ('_' in f['name'] or len(f['name']) >= 10):
+            continue
+        first = callers_of(f['name'], f['qual'])
+        # every first-level caller must be callable by a name only it has, or the second hop is ambiguous
+        if not 1 <= len(first) <= 3 or any(count.get(q.rsplit('.', 1)[-1], 0) != 1 for _, q in first):
+            continue
+        second = set().union(*(callers_of(q.rsplit('.', 1)[-1], q) for _, q in first))
+        if 1 <= len(second) <= 8:
+            two_hop.append({'name': f['name'], 'path': f['path'], 'callers': sorted(f'{p}:{q}' for p, q in second)})
+    for f in pick(two_hop, per_kind, seed + 'callers2'):
+        items.append({'kind': 'callers2', 'answer': f['callers'],
+                      'question': (f"Which functions directly call a function that itself directly calls `{f['name']}` (defined in "
+                                   f"`{f['path']}`) {where}? List every such function (the callers of the callers) as "
+                                   "path:QualifiedName (methods as Class.method, nested functions as outer.inner), one per line.")})
+    names = {}
+    for c in constants:
+        names[c['name']] = names.get(c['name'], 0) + 1
+    value = {c['name']: c['value'] for c in constants if names[c['name']] == 1}
+    resolved = []
+    for f in unique:
+        args = f['node'].args
+        positional = args.posonlyargs + args.args
+        pairs = list(zip(positional[len(positional) - len(args.defaults):], args.defaults)) + \
+            [(a, d) for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None]
+        resolved += [{'name': f['qual'], 'path': f['path'], 'param': a.arg, 'value': value[d.id]}
+                     for a, d in pairs if isinstance(d, ast.Name) and d.id in value]
+    for d in pick(resolved, per_kind, seed + 'resolved'):
+        items.append({'kind': 'resolved_default', 'answer': d['value'],
+                      'question': (f"What value does the parameter `{d['param']}` of `{d['name']}` in `{d['path']}` take when a caller "
+                                   f"omits it {where}? Answer with the Python literal of the value itself.")})
+    for item in items:
+        item.update(snapshot=label, id=hashlib.sha256((label + item['question']).encode()).hexdigest()[:12])
+    return items
+
+
 # ---------- web questions ----------
 
 def web_items():
@@ -257,15 +341,17 @@ def title(text):
 def score(item, answer, truth):
     """(correct, f1 or None) of ANSWER against TRUTH (the stored answer, or the oracle's for web items)."""
     if answer is None:
-        return False, (0.0 if item['kind'] == 'callers' else None)
+        return False, (0.0 if item['kind'] in ('callers', 'callers2') else None)
     kind = item['kind']
-    if kind == 'definition':
+    if kind == 'absent':
+        return bool(NONE.search(str(answer))) and not re.search(r'\.py\s*:\s*\d+', str(answer)), None
+    if kind in ('definition', 'located'):
         found = re.search(r'([\w./-]+\.py)\s*:\s*(\d+)', str(answer))
         path, line = truth.rsplit(':', 1)
         return bool(found) and same_path(found.group(1), path) and int(found.group(2)) == int(line), None
-    if kind in ('default', 'constant'):
+    if kind in ('default', 'constant', 'resolved_default'):
         return as_literal(answer) == as_literal(truth), None
-    if kind == 'callers':
+    if kind in ('callers', 'callers2'):
         given = entries(answer)
         hits = sum(any(caller_match(g, t) for g in given) for t in truth)
         right = sum(any(caller_match(g, t) for t in truth) for g in given)
@@ -497,9 +583,13 @@ def main():
     build.add_argument('out')
     build.add_argument('snapshots', nargs='+', help='LABEL=DIR')
     build.add_argument('--per-kind', type=int, default=6)
+    build.add_argument('--hard', action='store_true', help='only the harder kinds (derive_hard), no web items')
     args = parser.parse_args()
     snapshots = dict(s.split('=', 1) for s in args.snapshots)
-    items = [i for label, root in snapshots.items() for i in derive(root, label, args.per_kind)] + web_items()
+    if args.hard:
+        items = [i for label, root in snapshots.items() for i in derive_hard(root, label, args.per_kind)]
+    else:
+        items = [i for label, root in snapshots.items() for i in derive(root, label, args.per_kind)] + web_items()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'items.json').write_text(json.dumps({'snapshots': {k: str(Path(v).resolve()) for k, v in snapshots.items()},

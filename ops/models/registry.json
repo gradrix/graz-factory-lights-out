@@ -219,7 +219,9 @@
     "temperature": 0.15,
     "top_p": 1,
     "source": "model card, agent recall (not in gguf)"
-   }
+   },
+   "chat_template": "devstral2-24b-relaxed.jinja",
+   "chat_template_note": "The GGUF template (Unsloth) minus its user/assistant alternation check (lines 184-193), which rejected a user turn after tool results: 11 of 30 screen orchestrator requests failed with a chat-template error (unit 25). Rendering is otherwise the same. sha256 37284cc8f841362cb72aee2333f428c3f89b04942cd595bfb8856c94636fa459"
   },
   "gpt-oss-20b": {
    "source": "ggml-org/gpt-oss-20b-GGUF MXFP4",

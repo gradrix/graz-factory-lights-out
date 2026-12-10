@@ -29,6 +29,8 @@ NAME = 'gflo-router'
 OWNER = 'gflo.owner=router'
 PORT = 18000
 MOUNT = '/models'
+TEMPLATES = Path(__file__).resolve().parent / 'models' / 'templates'  # chat-template overrides, mounted read-only
+TEMPLATE_MOUNT = '/templates'
 # Set by the router itself or by this script; a preset must not override them.
 RESERVED = {'host', 'port', 'api-key', 'api-key-file', 'model', 'm', 'alias', 'a', 'hf-repo', 'hf', 'models-preset',
             'models-dir', 'models-max'}
@@ -69,6 +71,11 @@ def render_preset(registry, root):
         if absent:
             missing[name] = absent
             continue
+        template = model.get('chat_template')
+        if template is not None:
+            if Path(template).name != template or not (TEMPLATES / template).is_file():
+                raise ValueError(f'{name}: chat_template must name a file in {TEMPLATES}')
+            args.append(f'chat-template-file = {ini_value(TEMPLATE_MOUNT + "/" + template)}')
         lines += ['', f'[{name}]', f'model = {ini_value(MOUNT + "/" + files[0])}', *args]
     return '\n'.join(lines) + '\n', missing
 
@@ -92,7 +99,7 @@ def verify_files(model, root):
 def docker_args(registry, root, state):
     return ['run', '-d', '--pull', 'never', '--name', NAME, '--label', OWNER, '--restart', 'unless-stopped',
             '--gpus', 'all', '-p', f'127.0.0.1:{PORT}:8080',
-            '-v', f'{root}:{MOUNT}:ro', '-v', f'{state}/models.ini:/run/models.ini:ro',
+            '-v', f'{root}:{MOUNT}:ro', '-v', f'{TEMPLATES}:{TEMPLATE_MOUNT}:ro', '-v', f'{state}/models.ini:/run/models.ini:ro',
             '-v', f'{state}/api-key:/run/api-key:ro', '-v', f'{state}/nvcache:/root/.nv', '-e', 'CUDA_CACHE_MAXSIZE=4294967296',
             registry['image'], '--models-preset', '/run/models.ini', '--models-max', '1',
             '--host', '0.0.0.0', '--port', '8080', '--api-key-file', '/run/api-key']
