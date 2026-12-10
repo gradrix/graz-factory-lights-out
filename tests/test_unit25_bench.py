@@ -129,8 +129,9 @@ class Standings(unittest.TestCase):
             result = standings.standings('qa', [out], draws=100)
         self.assertEqual(result['models'][0]['score'], 0.75)  # (4/4 + 2/4) / 2
 
-    def test_orchestrator_scores_file_f1_and_no_plan_zero(self):
-        self.assertAlmostEqual(standings.item_score('orchestrator', {'file_recall': 1.0, 'file_precision': 0.5}), 2 / 3)
+    def test_orchestrator_scores_file_f2_and_no_plan_zero(self):
+        self.assertAlmostEqual(standings.item_score('orchestrator', {'file_recall': 1.0, 'file_precision': 0.5}), 5 / 6)  # F2
+        self.assertAlmostEqual(standings.item_score('orchestrator', {'file_recall': 0.5, 'file_precision': 1.0}), 5 / 9)
         self.assertEqual(standings.item_score('orchestrator', {'file_recall': 1.0, 'file_precision': 1.0, 'no_plan': True}), 0.0)
 
 

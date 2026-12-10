@@ -9,7 +9,8 @@ score per model, the mean over repeats:
 - qa: verdict right (pass on a correct patch, repair on a defective one); a malformed verdict is wrong, because the
   factory cannot use it; the role score is the mean of the correct-patch and defective-patch rates (balanced);
 - researcher: answer correct;
-- orchestrator: file F1 of the plan against the real change (precision and recall; no plan = 0).
+- orchestrator: file F2 of the plan against the real change (recall weighs twice precision: a missed file breaks the
+  change, an extra one costs a read; no plan = 0). A localization proxy until plans are scored end to end.
 
 Unscored rows (transport errors, timeouts) are left out. The interval is a 90% bootstrap over items (paired: the same
 resampled items for every model). `advance` lists the models that go to the next stage: the leader, and every model whose
@@ -35,10 +36,12 @@ def item_score(role, row):
         return float(not row.get('malformed') and row.get('decision') == right)
     if role == 'researcher':
         return float(bool(row.get('correct')))
+    # File F2: recall weighs twice precision. A file the plan misses breaks the change; an extra file costs a read.
+    # (F1 ranked qwen36-35b over qwen4-35b on precision alone, with equal recall: unit 25 note, 2026-12-10.)
     recall, precision = row.get('file_recall'), row.get('file_precision')
     if row.get('no_plan') or not recall or not precision:
         return 0.0
-    return 2 * recall * precision / (recall + precision)
+    return 5 * recall * precision / (4 * precision + recall)
 
 
 def item_key(role, row):
