@@ -1,21 +1,30 @@
 {
- "about": "Role benchmark item subsets (docs/decisions/architecture/017-role-benchmark-design.md). Coder items are mined commits of the seed's small suite (ops/benchmark/seed/manifest.json). screen: 8 of 16, the three October hard tasks (decision 013) plus three other home-lab and two gflo tasks. pilot: 2 quick tasks (one per source project) for the skill-form pilot (ticket 02).",
- "screen": {
-  "coder": [
-   "06ba3e9",
-   "3612b5f",
-   "57271fe",
-   "8331398",
-   "f20a4e2",
-   "cde2e00",
-   "89d66ea",
-   "edc7d71"
-  ]
- },
- "pilot": {
-  "coder": [
-   "8331398",
-   "89d66ea"
-  ]
- }
+  "about": "Role benchmark item subsets (docs/decisions/architecture/017-role-benchmark-design.md). Coder items are mined commits of the seed's small suite (ops/benchmark/seed/manifest.json). screen: 8 of 16, the three October hard tasks (decision 013) plus three other home-lab and two gflo tasks. pilot: 2 quick tasks (one per source project) for the skill-form pilot (ticket 02). gflo-public: the 5 tasks of the public gflo repository, the only ones an external hosted baseline may see (ops/benchmark/external.py).",
+  "screen": {
+    "coder": [
+      "06ba3e9",
+      "3612b5f",
+      "57271fe",
+      "8331398",
+      "f20a4e2",
+      "cde2e00",
+      "89d66ea",
+      "edc7d71"
+    ]
+  },
+  "pilot": {
+    "coder": [
+      "8331398",
+      "89d66ea"
+    ]
+  },
+  "gflo-public": {
+    "coder": [
+      "89d66ea",
+      "0c9c7c8",
+      "6dd3556",
+      "edc7d71",
+      "6ea52be"
+    ]
+  }
 }

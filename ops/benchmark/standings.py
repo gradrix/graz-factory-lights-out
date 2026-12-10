@@ -1,6 +1,6 @@
 """Role standings with uncertainty, and the mechanical cut to the next stage (unit 25, decision 017).
 
-    standings.py ROLE OUT [OUT ...] [--keep N] [--json]
+    standings.py ROLE OUT [OUT ...] [--keep N] [--json] [--items K1,K2,...]
 
 Each OUT is a rolebench output directory (one run; several OUTs of the same role are repeats). Every item gets one
 score per model, the mean over repeats:
@@ -91,10 +91,11 @@ def recorded_count(results, role):
     return json.loads(identity.read_text()).get('inputs', {}).get(COUNT_KEYS[role], 0) if identity else 0
 
 
-def collect(role, outs):
+def collect(role, outs, only=None):
     """{model: {item: [scores over repeats]}}, {item: label} (QA only) and the largest recorded suite size, from every OUT's cells of ROLE. A skill arm
     other than `none` is its own entry (MODEL+ARM), never a repeat of the model. Cells marked INVALID_CPU (the GPU guard
-    saw a CPU fallback) are skipped."""
+    saw a CPU fallback) are skipped. ONLY (a set of item keys) restricts the comparison to those items, e.g. the public gflo
+    tasks an external baseline was allowed to see; the suite size is then len(ONLY)."""
     scores, labels, setups = {}, {}, {}
     expected = 0  # suite size the run folders recorded (rolebench claim, `<role>_count`); 0 when none did
     for out in outs:
@@ -119,10 +120,12 @@ def collect(role, outs):
                         continue
                     row = dict(row, model_fault=True)
                 key = item_key(role, row)
+                if only is not None and key not in only:
+                    continue
                 scores.setdefault(model, {}).setdefault(key, []).append(item_score(role, row))
                 if role == 'qa':
                     labels[key] = row.get('label')
-    return scores, labels, expected
+    return scores, labels, (len(only) if only is not None else expected)
 
 
 QA_WEIGHTS = {'correct': 1, 'defective': 2}
@@ -142,8 +145,8 @@ def role_score(role, per_item, labels, items):
     return sum(w * r for w, r in weighted) / sum(w for w, _ in weighted) if weighted else None
 
 
-def standings(role, outs, keep=3, draws=2000, seed=0):
-    scores, labels, expected = collect(role, outs)
+def standings(role, outs, keep=3, draws=2000, seed=0, only=None):
+    scores, labels, expected = collect(role, outs, only)
     if not scores:
         return {'role': role, 'items': 0, 'models': [], 'advance': [], 'rerun': {}}
     union = set().union(*(set(v) for v in scores.values()))
@@ -213,13 +216,15 @@ def main():
     parser.add_argument('outs', nargs='+')
     parser.add_argument('--keep', type=int, default=3)
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--items', help='comma-separated item keys (coder: commits) to compare on, e.g. the public gflo tasks')
     parser.add_argument('--against', nargs=2, metavar=('MODEL', 'BASE_OUT'),
                         help='paired difference of MODEL in OUTS against itself in BASE_OUT (JSON)')
     args = parser.parse_args()
     if args.against:
         print(json.dumps(paired(args.role, args.against[0], [args.against[1]], args.outs)))
         return
-    result = standings(args.role, args.outs, keep=args.keep)
+    only = set(args.items.split(',')) if args.items else None
+    result = standings(args.role, args.outs, keep=args.keep, only=only)
     print(json.dumps(result, indent=1) if args.json else table(result))
 
 

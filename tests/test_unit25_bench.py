@@ -305,3 +305,31 @@ class CompletenessAgainstSuiteSize(unittest.TestCase):
             self.cell(out, 'a', [f'i{k}' for k in range(8)])
             result = standings.standings('researcher', [out], draws=20)
         self.assertEqual([m['model'] for m in result['models']], ['a'])
+
+
+class ItemFilter(unittest.TestCase):
+    """`--items`: an external baseline that only saw the public tasks is compared with local models on those tasks only."""
+
+    def cell(self, out, model, passed, count):
+        cell = Path(out) / 'coder' / model / 'none'
+        cell.mkdir(parents=True, exist_ok=True)
+        rows = [{'commit': c, 'scored': True, 'hidden_pass': ok, 'delivered': ok, 'false_accept': False} for c, ok in passed.items()]
+        (cell / 'results.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        (Path(out) / 'identity.json').write_text(json.dumps({'base': {}, 'models': {model: {}}, 'inputs': {'coder_count': count}}))
+
+    def test_only_the_named_items_are_compared_and_they_set_the_suite_size(self):
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as external:
+            self.cell(local, 'local', {'p1': True, 'p2': False, 'x1': True, 'x2': True, 'x3': True}, count=5)
+            self.cell(external, 'luna', {'p1': True, 'p2': True}, count=2)
+            unfiltered = standings.standings('coder', [local, external], draws=20)
+            result = standings.standings('coder', [local, external], draws=20, only={'p1', 'p2'})
+        self.assertIn('luna', unfiltered['rerun'])  # 2 of 5 items: not comparable without the filter
+        self.assertEqual(result['items'], 2)
+        self.assertEqual({m['model']: m['score'] for m in result['models']}, {'luna': 1.0, 'local': 0.5})
+        self.assertEqual(result['rerun'], {})
+
+    def test_a_model_missing_a_named_item_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.cell(out, 'a', {f'p{k}': True for k in range(9)}, count=9)
+            result = standings.standings('coder', [out], draws=20, only={f'p{k}' for k in range(11)})
+        self.assertEqual(result['rerun'], {'a': {'items': 9, 'of': 11}})
