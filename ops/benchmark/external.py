@@ -46,6 +46,10 @@ def accept(store, task_dir, tree):
     environment = (task_dir / 'environment.txt').read_text().strip()
     sandbox = Sandbox()
     sandbox.bind(EnvironmentStore(store).resolve(environment))
+    # As the runner does when it creates a run (gflo/runner.py): freeze the base snapshot's dependency manifests, so the
+    # checks refuse a patch that changes or adds one, and accept the manifests the environment was built from.
+    from gflo.prepare import validate_project
+    task['environment_inputs'] = validate_project(EnvironmentStore(store), sandbox.environment.profile, task_dir / 'repo')
     try:
         return sandbox.verify(tree, task, task_dir / task['acceptance'])['passed']
     finally:
