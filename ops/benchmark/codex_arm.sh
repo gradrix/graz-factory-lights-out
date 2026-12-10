@@ -5,13 +5,20 @@
 #   ops/benchmark/codex_arm.sh [--model M] [--effort E] [--repeats N] [--out RIG_OUT] [--timeout-min T] [--commits C1,C2]
 #
 # Privacy: only the manifest group whose source is gflo (a public repository) is fetched; other repositories' tasks never
-# reach a hosted model. Hidden tests are not fetched: acer gets task.json and the base snapshot only.
+# reach a hosted model. Hidden tests are not fetched: acer gets task.json and the base snapshot only. The snapshot's
+# .scratch (working notes that were tracked in gflo before 2026-12-09 and are private now) is dropped and the git history
+# is rebuilt from the cleaned tree, so neither the files nor git objects hold them.
+# Network: the container sits on an internal network (no route out, no host address); its only exit is a Squid proxy that
+# passes TLS to OpenAI hosts only (ops/benchmark/codex-egress.squid.conf), so the model cannot fetch the public fix or
+# reach the LAN.
 # Python never runs on acer: Codex and every command it runs live in a python:3.12 container with the task's frozen
-# dependencies (copied from the rig's environment store) on PYTHONPATH. The container has network access (Codex needs the
-# API); the prompt forbids installs and fetches, and the score is taken offline on the rig in the frozen environment.
+# dependencies (copied from the rig's environment store) on PYTHONPATH; the score is taken offline on the rig.
 # Auth: the ChatGPT login in ~/.codex/auth.json is copied into a private CODEX_HOME per run and copied back only if Codex
-# refreshed it and the host copy did not change meanwhile (refresh tokens rotate).
-# Resumable: a run with a meta.json of status done or timeout is kept; errors (quota, network) are run again.
+# refreshed it, the new file holds a refresh token, and the host copy did not change meanwhile (refresh tokens rotate);
+# an interrupted run still copies back.
+# Statuses: done (Codex completed at least one turn; a later non-zero exit is the model's run, scored), timeout (scored 0
+# unless its patch passes), error (no turn completed: quota, network, auth; unscored and run again).
+# Results are keyed MODEL@EFFORT, so efforts never mix as repeats.
 set -euo pipefail
 
 RIG=${GFLO_RIG:-monster-gaming-pc.lan}
@@ -23,24 +30,40 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
-OUT=${OUT:-rolebench/u25/external-$MODEL}
+KEY=$MODEL@$EFFORT
+OUT=${OUT:-rolebench/u25/external-$KEY}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 STATE=${GFLO_EXTERNAL_STATE:-$HOME/.local/state/gflo-external}/$MODEL-$EFFORT
 CODEX_BIN=$(dirname "$(readlink -f "$(command -v codex)")")
 HARNESS="codex-cli-$(codex --version | awk '{print $2}')/$EFFORT"
 IMAGE=${GFLO_EXTERNAL_IMAGE:-python:3.12}
+SQUID=ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
 mkdir -p "$STATE/tasks" "$STATE/patches"
 
-# Tasks: the public group only, without hidden tests.
+# Egress: internal network for Codex, proxy on it and on an outbound network.
+docker network inspect gflo-codex >/dev/null 2>&1 ||
+  docker network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated gflo-codex >/dev/null
+docker network inspect gflo-codex-out >/dev/null 2>&1 || docker network create gflo-codex-out >/dev/null
+docker rm -f gflo-codex-egress >/dev/null 2>&1 || true
+docker run -d --name gflo-codex-egress --network gflo-codex-out --ulimit nofile=65536 \
+  -v "$REPO/ops/benchmark/codex-egress.squid.conf:/etc/squid/squid.conf:ro" "$SQUID" >/dev/null
+docker network connect gflo-codex gflo-codex-egress
+trap 'docker rm -f gflo-codex-egress >/dev/null 2>&1 || true' EXIT
+
+# Tasks: the public group only, without hidden tests and without the old notes.
 group=$(ssh "$RIG" 'jq -c ".small[] | select(.source==\"gflo\")" ~/gflo-bench/manifest.json')
 tasks=$(jq -r .tasks <<<"$group"); commits=$(jq -r '.commits[]' <<<"$group")
 [ -z "$ONLY" ] || commits=$(tr , "\n" <<<"$ONLY" | grep -Fxf <(printf "%s\n" $commits) || true)
 [ -n "$commits" ] || { echo "no public gflo group in the rig manifest" >&2; exit 1; }
 for c in $commits; do
   rm -rf "$STATE/tasks/$c"; mkdir -p "$STATE/tasks/$c"  # the rig has no rsync: tar over ssh
-  ssh "$RIG" "tar -C gflo-bench/$tasks/$c -cf - repo task.json environment.txt" | tar -C "$STATE/tasks/$c" -xf -
+  ssh "$RIG" "tar -C gflo-bench/$tasks/$c --exclude=repo/.scratch --exclude=repo/.git -cf - repo task.json environment.txt" |
+    tar -C "$STATE/tasks/$c" -xf -
+  [ ! -e "$STATE/tasks/$c/repo/.scratch" ] || { echo "notes still present in $c" >&2; exit 1; }
+  git -C "$STATE/tasks/$c/repo" init -q && git -C "$STATE/tasks/$c/repo" add -A &&
+    git -C "$STATE/tasks/$c/repo" -c user.name=gflo -c user.email=gflo@localhost commit -qm "base of $c"
   env=$(cat "$STATE/tasks/$c/environment.txt")
-  [ -d "$STATE/envs/$env" ] || { mkdir -p "$STATE/envs/$env" && ssh "$RIG" "tar -C gflo-bench/envs/$env/deps -cf - ." | tar -C "$STATE/envs/$env" -xf -; }
+  [ -d "$STATE/envs/$env" ] || { mkdir -p "$STATE/envs/$env" && ssh "$RIG" "tar -C gflo-bench/envs/$env/deps -cf - ." | tar -C "$STATE/envs/$env" -xf - && chmod -R u+w "$STATE/envs/$env"; }
 done
 
 prompt() {  # the task objective with the factory's working rules (no installs, no network, tests as the task says)
@@ -58,6 +81,15 @@ EOF
 
 auth_sum() { sha256sum "$1" | cut -d' ' -f1; }
 
+# auth_back WORK HOST_SUM: Codex refreshed the login inside the run: keep the new tokens if the file is whole (it holds a
+# refresh token) and the host copy did not change meanwhile.
+auth_back() {
+  local new=$1/codex-home/auth.json
+  [ -f "$new" ] && [ "$(auth_sum "$new")" != "$2" ] && [ "$(auth_sum ~/.codex/auth.json)" = "$2" ] || return 0
+  jq -e '.tokens.refresh_token | type == "string" and length > 0' "$new" >/dev/null 2>&1 || { echo "refreshed login unreadable; host copy kept" >&2; return 0; }
+  install -m 600 "$new" ~/.codex/auth.json.gflo-new && mv ~/.codex/auth.json.gflo-new ~/.codex/auth.json
+}
+
 run_one() {  # commit repeat
   local c=$1 r=$2 dir=$STATE/patches/$c/r$2
   if [ -f "$dir/meta.json" ] && jq -e '.status=="done" or .status=="timeout"' "$dir/meta.json" >/dev/null; then return 0; fi
@@ -67,12 +99,14 @@ run_one() {  # commit repeat
   mkdir -m 700 "$work/codex-home"
   local host_before; host_before=$(auth_sum ~/.codex/auth.json)
   install -m 600 ~/.codex/auth.json "$work/codex-home/auth.json"
+  trap "docker rm -f gflo-codex-$c-r$r >/dev/null 2>&1; auth_back '$work' '$host_before'; exit 130" INT TERM
   printf 'model = "%s"\nmodel_reasoning_effort = "%s"\napproval_policy = "never"\n' "$MODEL" "$EFFORT" > "$work/codex-home/config.toml"
   prompt "$STATE/tasks/$c" > "$work/prompt.txt"
   local env; env=$(cat "$STATE/tasks/$c/environment.txt")
   local started rc=0; started=$(date +%s.%N)
   timeout --kill-after=60 "$((TIMEOUT_MIN * 60))" docker run --rm -i --name "gflo-codex-$c-r$r" \
-    --user "$(id -u):$(id -g)" --memory 4g --cpus 2 --pids-limit 512 \
+    --user "$(id -u):$(id -g)" --memory 4g --cpus 2 --pids-limit 512 --network gflo-codex \
+    -e HTTPS_PROXY=http://gflo-codex-egress:3128 -e HTTP_PROXY=http://gflo-codex-egress:3128 -e NO_PROXY= \
     -e HOME=/tmp/home -e CODEX_HOME=/codex-home -e PYTHONPATH=/opt/deps -e PYTHONDONTWRITEBYTECODE=1 \
     -e PATH=/opt/codex/bin:/usr/local/bin:/usr/bin:/bin \
     -v "$CODEX_BIN:/opt/codex/bin:ro" -v "$STATE/envs/$env:/opt/deps:ro" \
@@ -82,18 +116,16 @@ run_one() {  # commit repeat
       -C /workspace -o /codex-home/last.md - < "$work/prompt.txt" > "$dir/events.jsonl" 2> "$dir/stderr.log" || rc=$?
   docker rm -f "gflo-codex-$c-r$r" >/dev/null 2>&1 || true
   local elapsed; elapsed=$(awk -v a="$started" -v b="$(date +%s.%N)" "BEGIN{printf \"%.1f\", b-a}")
-  # Auth refreshed inside the run: keep the new tokens unless the host copy changed meanwhile.
-  if [ "$(auth_sum "$work/codex-home/auth.json")" != "$host_before" ] && [ "$(auth_sum ~/.codex/auth.json)" = "$host_before" ]; then
-    install -m 600 "$work/codex-home/auth.json" ~/.codex/auth.json.gflo-new && mv ~/.codex/auth.json.gflo-new ~/.codex/auth.json
-  fi
+  auth_back "$work" "$host_before"; trap - INT TERM
   cp "$work/codex-home/last.md" "$dir/last.md" 2>/dev/null || true
   git -C "$work/workspace" add -A >/dev/null 2>&1
   git -C "$work/workspace" diff --cached --binary HEAD > "$dir/patch.diff"
+  # error only when Codex never completed a turn (quota, network, auth); a later non-zero exit is the model's own run.
   local status=done
-  [ $rc -eq 124 ] || [ $rc -eq 137 ] && status=timeout
-  [ $rc -ne 0 ] && [ $status = done ] && status=error
+  if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then status=timeout
+  elif [ $rc -ne 0 ] && ! grep -q '"type":"turn.completed"' "$dir/events.jsonl"; then status=error; fi
   # Token use summed over the turns Codex reported.
-  jq -s --arg status "$status" --argjson rc "$rc" --argjson elapsed "$elapsed" --arg harness "$HARNESS" --arg model "$MODEL" '
+  jq -s --arg status "$status" --argjson rc "$rc" --argjson elapsed "$elapsed" --arg harness "$HARNESS" --arg model "$KEY" '
     [.[] | select(.type=="turn.completed") | .usage // {}] as $u
     | {status: $status, exit_code: $rc, elapsed_s: ($elapsed*10|round/10), harness: $harness, model: $model,
        turns: ($u|length),
@@ -114,4 +146,4 @@ rev=$(git -C "$REPO" rev-parse --short HEAD)
 git -C "$REPO" archive --format=tar HEAD | ssh "$RIG" "mkdir -p ~/gflo-mm/$rev && tar -x -C ~/gflo-mm/$rev"
 ssh "$RIG" "mkdir -p ~/$OUT/patches"
 tar -C "$STATE/patches" --exclude events.jsonl --exclude stderr.log -cf - . | ssh "$RIG" "tar -C ~/$OUT/patches -xf -"
-ssh "$RIG" "cd ~/gflo-mm/$rev && nice python3 ops/benchmark/external.py score ~/gflo-bench ~/$OUT $MODEL ~/$OUT/patches --harness '$HARNESS'"
+ssh "$RIG" "cd ~/gflo-mm/$rev && nice python3 ops/benchmark/external.py score ~/gflo-bench ~/$OUT $KEY ~/$OUT/patches --harness '$HARNESS'"

@@ -1,6 +1,6 @@
 """Role standings with uncertainty, and the mechanical cut to the next stage (unit 25, decision 017).
 
-    standings.py ROLE OUT [OUT ...] [--keep N] [--json] [--items K1,K2,...]
+    standings.py ROLE OUT [OUT ...] [--keep N] [--json] [--items K1,K2,...] [--metric delivered|hidden]
 
 Each OUT is a rolebench output directory (one run; several OUTs of the same role are repeats). Every item gets one
 score per model, the mean over repeats:
@@ -26,11 +26,13 @@ from pathlib import Path
 ROLES = ('coder', 'qa', 'researcher', 'orchestrator')
 
 
-def item_score(role, row):
+def item_score(role, row, metric='delivered'):
     if 'reward' in row:  # a public suite through Harbor (harbor_rows.py): the verifier's reward, 0..1
         return min(max(float(row['reward'] or 0.0), 0.0), 1.0)
     if row.get('model_fault'):  # see fault(): an answer the model could not produce is a wrong answer
         return 0.0
+    if role == 'coder' and metric == 'hidden':  # the hidden tests alone, ignoring the factory's accept (external baselines have no reviewer)
+        return float(bool(row.get('hidden_pass')))
     if role == 'coder':  # shipped and correct: the factory delivered it and the hidden tests pass (a false accept is 0)
         return float(bool(row.get('hidden_pass')) and bool(row.get('delivered')) and not row.get('false_accept'))
     if role == 'qa':
@@ -91,7 +93,7 @@ def recorded_count(results, role):
     return json.loads(identity.read_text()).get('inputs', {}).get(COUNT_KEYS[role], 0) if identity else 0
 
 
-def collect(role, outs, only=None):
+def collect(role, outs, only=None, metric='delivered'):
     """{model: {item: [scores over repeats]}}, {item: label} (QA only) and the largest recorded suite size, from every OUT's cells of ROLE. A skill arm
     other than `none` is its own entry (MODEL+ARM), never a repeat of the model. Cells marked INVALID_CPU (the GPU guard
     saw a CPU fallback) are skipped. ONLY (a set of item keys) restricts the comparison to those items, e.g. the public gflo
@@ -122,7 +124,7 @@ def collect(role, outs, only=None):
                 key = item_key(role, row)
                 if only is not None and key not in only:
                     continue
-                scores.setdefault(model, {}).setdefault(key, []).append(item_score(role, row))
+                scores.setdefault(model, {}).setdefault(key, []).append(item_score(role, row, metric))
                 if role == 'qa':
                     labels[key] = row.get('label')
     return scores, labels, (len(only) if only is not None else expected)
@@ -145,8 +147,8 @@ def role_score(role, per_item, labels, items):
     return sum(w * r for w, r in weighted) / sum(w for w, _ in weighted) if weighted else None
 
 
-def standings(role, outs, keep=3, draws=2000, seed=0, only=None):
-    scores, labels, expected = collect(role, outs, only)
+def standings(role, outs, keep=3, draws=2000, seed=0, only=None, metric='delivered'):
+    scores, labels, expected = collect(role, outs, only, metric)
     if not scores:
         return {'role': role, 'items': 0, 'models': [], 'advance': [], 'rerun': {}}
     union = set().union(*(set(v) for v in scores.values()))
@@ -217,6 +219,8 @@ def main():
     parser.add_argument('--keep', type=int, default=3)
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--items', help='comma-separated item keys (coder: commits) to compare on, e.g. the public gflo tasks')
+    parser.add_argument('--metric', choices=('delivered', 'hidden'), default='delivered',
+                        help='coder: delivered (factory accepted and hidden tests pass) or hidden (hidden tests alone)')
     parser.add_argument('--against', nargs=2, metavar=('MODEL', 'BASE_OUT'),
                         help='paired difference of MODEL in OUTS against itself in BASE_OUT (JSON)')
     args = parser.parse_args()
@@ -224,7 +228,7 @@ def main():
         print(json.dumps(paired(args.role, args.against[0], [args.against[1]], args.outs)))
         return
     only = set(args.items.split(',')) if args.items else None
-    result = standings(args.role, args.outs, keep=args.keep, only=only)
+    result = standings(args.role, args.outs, keep=args.keep, only=only, metric=args.metric)
     print(json.dumps(result, indent=1) if args.json else table(result))
 
 

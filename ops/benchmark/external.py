@@ -9,7 +9,11 @@ scores the tree against the hidden tests with ops/delivery/tasks.py score_tree. 
 results.jsonl in the rolebench row format, so `standings.py coder ... --items` compares them with the local models.
 
 meta.json: {"status": "done" | "timeout" | "error", "exit_code": int, "elapsed_s": float, ...}. "error" (the harness or
-the provider failed: quota, network) is unscored and asked again; "timeout" and an empty patch are the model's fault.
+the provider failed: quota, network) is unscored and asked again; "timeout" and an empty patch are the model's fault; a
+patch that does not apply to the task base is a harness bug (unscored, flagged).
+No reviewer runs on an external patch: `factory_status` is the visible checks only, while a local row must also pass the
+factory's review within its attempts. Compare both ways: `standings.py coder ... --metric hidden` scores the hidden
+tests alone.
 Only groups whose `source` is public (default gflo) are accepted: other repositories' tasks never leave the house.
 """
 import argparse
@@ -68,10 +72,12 @@ def score_one(bench, group, store, commit, run_dir, name):
         if patch.exists() and patch.stat().st_size:
             applied = subprocess.run(['git', 'apply', '--binary', '--whitespace=nowarn', str(patch.resolve())], cwd=tree,
                                      capture_output=True).returncode == 0
-        changed = applied and patch.exists() and patch.stat().st_size > 0
+        if not applied:  # the harness produced a patch its own base does not take: a harness bug, not the model's answer
+            return dict(row, scored=False, patch_applied=False, error='patch does not apply to the task base')
+        changed = patch.exists() and patch.stat().st_size > 0
         status = 'accepted' if meta['status'] == 'done' and changed and accept(store, task_dir, tree) else 'rejected'
         value = score_tree(mined, tasks, store, commit, tree, name, status, 1)
-    return dict(row, scored=True, run=name, patch_applied=applied, **value)
+    return dict(row, scored=True, patch_applied=applied, **value)  # value carries run=NAME
 
 
 def claim(out, model, harness, count):

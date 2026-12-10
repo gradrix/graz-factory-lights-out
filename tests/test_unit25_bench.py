@@ -333,3 +333,13 @@ class ItemFilter(unittest.TestCase):
             self.cell(out, 'a', {f'p{k}': True for k in range(9)}, count=9)
             result = standings.standings('coder', [out], draws=20, only={f'p{k}' for k in range(11)})
         self.assertEqual(result['rerun'], {'a': {'items': 9, 'of': 11}})
+
+
+class HiddenMetric(unittest.TestCase):
+    """`--metric hidden`: a patch that passes the hidden tests counts even if the factory did not deliver it."""
+
+    def test_hidden_metric_ignores_delivery_and_default_does_not(self):
+        row = {'commit': 'c', 'scored': True, 'hidden_pass': True, 'delivered': False, 'false_accept': False}
+        self.assertEqual(standings.item_score('coder', row), 0.0)
+        self.assertEqual(standings.item_score('coder', row, 'hidden'), 1.0)
+        self.assertEqual(standings.item_score('coder', dict(row, hidden_pass=False), 'hidden'), 0.0)
