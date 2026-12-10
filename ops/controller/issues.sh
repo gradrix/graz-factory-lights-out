@@ -33,8 +33,8 @@ log() { echo "$(date -Is) $*"; }
 
 repos() { api "$API/repos/search?q=$TOPIC&topic=true&limit=50" | jq -r '.data[].full_name'; }
 
-gpu_busy() {  # a benchmark or Harbor job on the rig (rig metrics, written every 30 s)
-  rig "grep -E '^gflo_job\\{kind=\"(rolebench|harbor|skillsearch)\"' /var/lib/prometheus/node-exporter/gflo.prom" 2>/dev/null | head -1
+gpu_busy() {  # a benchmark, Harbor or gflo worker job on the rig (rig metrics, written every 30 s); gflo covers the model gate
+  rig "grep -E '^gflo_job\\{kind=\"(rolebench|harbor|skillsearch|gflo)\"' /var/lib/prometheus/node-exporter/gflo.prom" 2>/dev/null | head -1
 }
 
 code_on_rig() {  # this checkout's committed code, once per commit, as the rig's other runs use it

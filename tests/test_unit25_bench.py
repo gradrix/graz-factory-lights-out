@@ -57,7 +57,8 @@ class Sampling(unittest.TestCase):
     def test_recommended_values_replace_greedy_and_ignore_notes(self):
         body = {'model': 'm', 'temperature': 0, 'max_tokens': 10}
         sent = with_sampling(body, {'temperature': 1.0, 'top_p': 0.95, 'top_k': 20, 'source': 'gguf', 'seed': 3})
-        self.assertEqual(sent, {'model': 'm', 'temperature': 1.0, 'top_p': 0.95, 'top_k': 20, 'max_tokens': 10, 'seed': 3})
+        self.assertEqual(sent, {'model': 'm', 'temperature': 1.0, 'top_p': 0.95, 'top_k': 20, 'min_p': 0, 'max_tokens': 10, 'seed': 3})
+        self.assertEqual(with_sampling({}, {'temperature': 1.0})['top_k'], 0)  # unstated filters are off, not llama.cpp's defaults
         self.assertEqual(body['temperature'], 0)  # the caller's body is not changed
 
     def test_cell_config_takes_registry_sampling_only_when_asked(self):
@@ -135,3 +136,44 @@ class Standings(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StandingsReviewFixes(unittest.TestCase):
+    """Defects found by the unit 25 review of 4ea7412."""
+
+    def rows(self, right, n=20):
+        return [{'id': f'i{k}', 'scored': True, 'correct': k < right} for k in range(n)]
+
+    def nested(self, out, model, rows, arm='none'):  # the screen's layout: OUT/ROLE/MODEL/ROLE/MODEL/ARM
+        cell = Path(out) / 'researcher' / model / 'researcher' / model / arm
+        cell.mkdir(parents=True, exist_ok=True)
+        (cell / 'results.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        return Path(out) / 'researcher' / model
+
+    def test_ties_are_cut_the_same_way_every_time(self):
+        with tempfile.TemporaryDirectory() as out:
+            for m in ('b', 'a', 'c'):
+                self.nested(out, m, self.rows(15))
+            results = {tuple(standings.standings('researcher', [out], keep=2, draws=50)['advance']) for _ in range(3)}
+        self.assertEqual(results, {('a', 'b')})
+
+    def test_cpu_fallback_cells_are_not_scored(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.nested(out, 'a', self.rows(15))
+            (self.nested(out, 'b', self.rows(20)) / 'INVALID_CPU').touch()
+            result = standings.standings('researcher', [out], draws=50)
+        self.assertEqual([r['model'] for r in result['models']], ['a'])
+
+    def test_skill_arms_are_entries_not_repeats(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.nested(out, 'a', self.rows(10))
+            self.nested(out, 'a', self.rows(20), arm='sflo')
+            result = standings.standings('researcher', [out], draws=50)
+        self.assertEqual({r['model']: r['repeats'] for r in result['models']}, {'a': 1, 'a+sflo': 1})
+
+    def test_no_complete_model_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.nested(out, 'a', [{'id': f'x{k}', 'scored': True, 'correct': True} for k in range(5)])
+            self.nested(out, 'b', [{'id': f'y{k}', 'scored': True, 'correct': True} for k in range(5)])
+            result = standings.standings('researcher', [out], draws=10)
+        self.assertEqual((result['advance'], sorted(result['rerun'])), ([], ['a', 'b']))

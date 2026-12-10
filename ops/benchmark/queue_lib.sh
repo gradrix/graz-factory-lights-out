@@ -15,7 +15,8 @@ wait_yield() {  # a factory question is waiting (issue loop on acer): let it hav
   done
 }
 
-# run_role OUT ROLE MODEL BASE_CONFIG [rolebench run args...]: one cell, guarded; prints "ROLE MODEL exit RC".
+# run_role OUT ROLE MODEL BASE_CONFIG [rolebench run args...]: one cell, guarded; prints "ROLE MODEL exit RC" and returns
+# non-zero when the run failed or fell back to CPU (90: GPU lost for good). Loops count failures: `|| fails=$((fails+1))`.
 run_role() {
   local out=$1 role=$2 model=$3 base=$4; shift 4
   local o=$out/$role/$model
@@ -30,10 +31,10 @@ run_role() {
    python3 ops/benchmark/rolebench.py report "$o" >> "$o/run.log" 2>&1)
   local rc=$?
   if docker logs --since "$since" gflo-router 2>&1 | grep -q "no usable GPU found"; then
-    touch "$o/INVALID_CPU"; echo "$role $model INVALID_CPU"
+    touch "$o/INVALID_CPU"; echo "$role $model INVALID_CPU"; rc=91
   fi
   echo "$(date +%T) $role $model exit $rc"
-  return 0
+  return $rc
 }
 
 # advance ROLE KEEP OUT [OUT...]: the models standings.py sends to the next stage, space separated.
@@ -66,4 +67,18 @@ for pair in sys.argv[3:]:
 json.dump(base, open(sys.argv[2], 'w'), indent=1)
 EOF
   echo "$Q/configs/$name.json"
+}
+
+# reasoning MODEL: the registry's reasoning level for MODEL (what rolebench uses), from the pinned code.
+reasoning() {
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["models"][sys.argv[2]].get("reasoning", "medium"))' \
+    "$CODE/ops/models/registry.json" "$1"
+}
+
+# cell_ok OUT ROLE MODEL MIN: at least MIN rows scored in the cell (guards gates against runs that only erred).
+cell_ok() {
+  local f; f=$(ls $1/$2/$3/$2/$3/none/results.jsonl 2>/dev/null | head -1)
+  [ -n "$f" ] || { echo "no results for $3"; return 1; }
+  local n; n=$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("scored", True)))' "$f")
+  echo "$3: $n rows scored"; [ "$n" -ge "$4" ]
 }

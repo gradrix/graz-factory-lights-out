@@ -1,13 +1,19 @@
 # Stage 1d: the October blocker. The model gate's features suite (6 mined multi-commit features, hidden tests; October
-# baseline 2/6 delivered with 3 false accepts, gate >= 4/6 with <= 1) on the two best coders of the screen.
+# baseline 2/6 delivered with 3 false accepts, gate >= 4/6 with <= 1) on the two best coders of the screen, each at its
+# registry reasoning level for work and review (as in the screen).
 CODE=__CODE__; source $CODE/ops/benchmark/queue_lib.sh
 top=$(advance coder 2 ~/rolebench/u06)
+[ -n "$top" ] || { echo "no coder advanced"; exit 1; }
 echo "coders: $top"
+fails=0
 for m in $top; do
   wait_yield
-  CFG=$(base_config gate-$m "model=\"$m\"")
+  level=$(reasoning $m)
+  CFG=$(base_config gate-$m "model=\"$m\"" "reasoning=\"$level\"" "review_reasoning=\"$level\"")
   OUT=~/gflo-bench/runs/u25-features-$m
   mkdir -p $OUT
   (cd $CODE && GFLO_CODE=$(basename $CODE) python3 ops/benchmark/gate.py run ~/gflo-bench $OUT --config $CFG --suites features >> $OUT/gate.log 2>&1)
-  echo "$m gate exit $?"; cat $OUT/report.md 2>/dev/null | head -30
+  rc=$?; echo "$m gate exit $rc"; [ $rc -eq 0 ] || fails=$((fails+1))
+  cat $OUT/report.md 2>/dev/null | head -30
 done
+[ $fails -eq 0 ] || exit 1

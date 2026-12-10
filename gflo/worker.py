@@ -335,9 +335,10 @@ SAMPLING_KEYS = ('temperature', 'top_p', 'top_k', 'min_p')
 
 def with_sampling(body, sampling):
     """The model's recommended sampling (config `sampling`, from the registry) replaces the request's own values for every
-    chat request, so a role run uses the publisher's settings instead of greedy decoding or the server default. A `seed`
-    in the config makes sampled runs repeatable per repeat index (rolebench repeats)."""
-    body = dict(body)
+    chat request, so a role run uses the publisher's settings instead of greedy decoding or the server default. A filter
+    the publisher does not state is switched off (top_k 0, min_p 0) rather than left at llama.cpp's defaults (40, 0.05).
+    A `seed` in the config makes sampled runs repeatable per repeat index (rolebench repeats)."""
+    body = dict(body, top_k=0, min_p=0)
     body.update({k: sampling[k] for k in SAMPLING_KEYS if k in sampling})
     if 'seed' in sampling:
         body['seed'] = sampling['seed']

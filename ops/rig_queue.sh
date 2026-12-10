@@ -13,6 +13,7 @@ mkdir -p "$Q/jobs" "$Q/done" "$Q/failed" "$Q/logs"
 if [ -f "$Q/queue.pid" ] && kill -0 "$(cat "$Q/queue.pid")" 2>/dev/null; then
   echo "queue already running (pid $(cat "$Q/queue.pid"))"; exit 1
 fi
+[ -f "$Q/STOP" ] && { echo "$Q/STOP exists (left from the last stop): remove it to start"; rm -f "$Q/queue.pid"; exit 1; }
 echo $$ > "$Q/queue.pid"
 log() { echo "$(date '+%F %T') $*" >> "$Q/queue.log"; }
 log "queue start pid $$"

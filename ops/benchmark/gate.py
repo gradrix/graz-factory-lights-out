@@ -34,7 +34,10 @@ def served_model(config):
     request = urllib.request.Request(config['endpoint'].rstrip('/') + '/v1/models', headers={'Authorization': 'Bearer ' + key})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=10) as response:
-        model = {'id': json.load(response)['data'][0]['id']}
+        listed = [m['id'] for m in json.load(response)['data']]
+    if len(listed) > 1 and config.get('model') in listed:  # a router lists every model it serves: the gated one is the configured one
+        return {'id': config['model'], 'runtime': 'router'}
+    model = {'id': listed[0]}
     if PROFILE.exists():
         profile = json.loads(PROFILE.read_text())
         model.update({name: profile.get(name) for name in ('weights', 'runtime', 'context', 'cache')})

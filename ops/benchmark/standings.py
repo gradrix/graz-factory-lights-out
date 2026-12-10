@@ -44,11 +44,16 @@ def item_key(role, row):
 
 
 def collect(role, outs):
-    """{model: {item: [scores over repeats]}} and {item: label} (QA only), from every OUT's cells of ROLE."""
+    """{model: {item: [scores over repeats]}} and {item: label} (QA only), from every OUT's cells of ROLE. A skill arm
+    other than `none` is its own entry (MODEL+ARM), never a repeat of the model. Cells marked INVALID_CPU (the GPU guard
+    saw a CPU fallback) are skipped."""
     scores, labels = {}, {}
     for out in outs:
         for results in sorted(Path(out).glob(f'{role}/*/{role}/*/*/results.jsonl')) + sorted(Path(out).glob(f'{role}/*/*/results.jsonl')):
-            model = results.parent.parent.name
+            if any((parent / 'INVALID_CPU').exists() for parent in results.parents if Path(out) in parent.parents or parent == Path(out)):
+                continue
+            arm = results.parent.name
+            model = results.parent.parent.name + ('' if arm == 'none' else '+' + arm)
             for line in results.read_text().splitlines():
                 if not line.strip():
                     continue
@@ -77,10 +82,10 @@ def role_score(role, per_item, labels, items):
 def standings(role, outs, keep=3, draws=2000, seed=0):
     scores, labels = collect(role, outs)
     if not scores:
-        return {'role': role, 'models': [], 'advance': []}
+        return {'role': role, 'items': 0, 'models': [], 'advance': [], 'rerun': {}}
     union = set().union(*(set(v) for v in scores.values()))
     complete = {m for m in scores if len(scores[m]) >= 0.9 * len(union)}  # the rest are listed, flagged for a rerun
-    common = sorted(set.intersection(*(set(scores[m]) for m in complete)))  # paired comparison needs the same items
+    common = sorted(set.intersection(*(set(scores[m]) for m in complete))) if complete else []  # paired comparison needs the same items
     rng = random.Random(seed)
     samples = [[rng.choice(common) for _ in common] for _ in range(draws)] if common else []
     point = {m: role_score(role, scores[m], labels, common) for m in scores}
@@ -92,7 +97,7 @@ def standings(role, outs, keep=3, draws=2000, seed=0):
             return [None, None]
         return [round(values[int(0.05 * (len(values) - 1))], 3), round(values[int(0.95 * (len(values) - 1))], 3)]
 
-    ranked = sorted((m for m in complete if point[m] is not None), key=lambda m: -point[m])
+    ranked = sorted((m for m in complete if point[m] is not None), key=lambda m: (-point[m], m))  # ties: by name, so a cut is the same on every run
     leader = ranked[0] if ranked else None
     rows = []
     for m in ranked:
