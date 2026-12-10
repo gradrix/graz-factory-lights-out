@@ -26,6 +26,8 @@ ROLES = ('coder', 'qa', 'researcher', 'orchestrator')
 
 
 def item_score(role, row):
+    if 'reward' in row:  # a public suite through Harbor (harbor_rows.py): the verifier's reward, 0..1
+        return min(max(float(row['reward'] or 0.0), 0.0), 1.0)
     if role == 'coder':
         return float(bool(row.get('hidden_pass')))
     if role == 'qa':
@@ -124,7 +126,7 @@ def table(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('role', choices=ROLES)
+    parser.add_argument('role', help=f'one of {", ".join(ROLES)}, or a public suite name written by harbor_rows.py')
     parser.add_argument('outs', nargs='+')
     parser.add_argument('--keep', type=int, default=3)
     parser.add_argument('--json', action='store_true')

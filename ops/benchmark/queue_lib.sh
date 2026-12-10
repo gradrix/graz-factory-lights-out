@@ -82,3 +82,23 @@ cell_ok() {
   local n; n=$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("scored", True)))' "$f")
   echo "$3: $n rows scored"; [ "$n" -ge "$4" ]
 }
+
+# harbor_cell SUITE DATASET LOCAL MODEL JOB N [CATEGORIES] [SKIP]: N fixed tasks of a public suite through Harbor
+# (terminus-2, the model at its registry reasoning level, one task at a time), then rows for standings.py in
+# ~/rolebench/u25/s2-public/SUITE/MODEL/none. Resumes: Harbor skips trials already in the job directory.
+harbor_cell() {
+  local suite=$1 dataset=$2 local=$3 model=$4 job=$5 n=$6 cats=${7:-} skip=${8:-0}
+  wait_yield
+  gpu_ok || { docker restart gflo-router >/dev/null; sleep 15; gpu_ok || return 90; }
+  local tasks inc=""
+  tasks=$(python3 "$CODE/ops/benchmark/harbor_pick.py" ~/harbor/ds/$local/$local $n --category "$cats" --skip $skip)
+  for t in $tasks; do inc="$inc -i $t"; done
+  echo "$(date +%T) $suite $model: $n tasks"
+  PATH=$HOME/.local/bin:$PATH GFLO_KEY=$(cat ~/.local/state/gflo-router/api-key) harbor run -d $dataset $inc -n 1 \
+    -a terminus-2 -m openai/$model --base-url http://127.0.0.1:18000/v1 --api-key-name GFLO_KEY \
+    --api-format openai_chat_completions --effort $(reasoning $model) -y -q -o ~/harbor/jobs --job-name $job
+  local rc=$?
+  python3 "$CODE/ops/benchmark/harbor_rows.py" ~/harbor/jobs/$job ~/rolebench/u25/s2-public $suite $model
+  echo "$(date +%T) $suite $model harbor exit $rc"
+  return $rc
+}

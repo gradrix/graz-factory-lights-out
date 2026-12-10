@@ -177,3 +177,34 @@ class StandingsReviewFixes(unittest.TestCase):
             self.nested(out, 'b', [{'id': f'y{k}', 'scored': True, 'correct': True} for k in range(5)])
             result = standings.standings('researcher', [out], draws=10)
         self.assertEqual((result['advance'], sorted(result['rerun'])), ([], ['a', 'b']))
+
+
+class PublicSuites(unittest.TestCase):
+    def test_harbor_rows_score_agent_timeouts_and_skip_harness_errors(self):
+        import harbor_rows
+        with tempfile.TemporaryDirectory() as job, tempfile.TemporaryDirectory() as out:
+            results = {'a': {'task_name': 'org/a', 'verifier_result': {'rewards': {'reward': 1.0}}, 'exception_info': None},
+                       'b': {'task_name': 'org/b', 'verifier_result': None,
+                             'exception_info': {'exception_type': 'AgentTimeoutError'}},
+                       'c': {'task_name': 'org/c', 'verifier_result': None,
+                             'exception_info': {'exception_type': 'EnvironmentBuildError'}}}
+            for name, result in results.items():
+                (Path(job) / name).mkdir()
+                (Path(job) / name / 'result.json').write_text(json.dumps(result))
+            harbor_rows.convert(job, out, 'suite', 'm1')
+            rows = {r['id']: r for r in map(json.loads, (Path(out) / 'suite/m1/none/results.jsonl').read_text().splitlines())}
+            result = standings.standings('suite', [out], draws=20)
+        self.assertEqual((rows['org/a']['reward'], rows['org/b']['reward'], rows['org/c']['scored']), (1.0, 0.0, False))
+        self.assertEqual(result['models'][0]['score'], 0.5)  # a and b scored, c asked again later
+
+    def test_pick_is_fixed_filtered_and_a_prefix_of_larger_picks(self):
+        import harbor_pick
+        with tempfile.TemporaryDirectory() as d:
+            for k in range(12):
+                (Path(d) / f't{k}').mkdir()
+                category = 'feature' if k % 2 else 'bugfix'
+                (Path(d) / f't{k}' / 'task.toml').write_text(f'[task]\nname = "org/t{k}"\n[metadata]\ncategory = "{category}"\n')
+            small, large = harbor_pick.pick(d, 3, categories={'feature'}), harbor_pick.pick(d, 5, categories={'feature'})
+            self.assertEqual(large[:3], small)
+            self.assertTrue(all(int(n.split('t')[-1]) % 2 for n in large))
+            self.assertEqual(harbor_pick.pick(d, 3, skip=2), harbor_pick.pick(d, 5)[2:5])
