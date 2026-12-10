@@ -1,0 +1,364 @@
+"""GPU lease (ops/gpu/lease.py): one holder, strict classes first, nested grants, reaping, checkpoints at safe points."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops' / 'gpu'))
+
+import lease  # noqa: E402
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = Clock()
+        self.dead = set()
+        self.hooks = []
+        self.started = {}  # pid -> start time of the process now using that pid
+        self.fail_hook = False
+        self.gpu = lease.Gpu(Path(self.tmp.name), clock=self.clock, hook=self.hook, starts=lambda pid: self.started.get(pid, 1),
+                             alive=lambda pid, start=None: pid not in self.dead and start == self.started.get(pid, 1))
+
+    def hook(self, kind):
+        self.hooks.append(kind)
+        if self.fail_hook:
+            raise RuntimeError('router did not unload')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ask(self, name, cls='batch', **kw):
+        kw.setdefault('pid', 100 + len(name))
+        return self.gpu.request(name, cls, **kw)
+
+    def tick(self, s=1):
+        self.clock.t += s
+
+
+class Order(Base):
+    def test_a_free_gpu_is_granted_at_once(self):
+        a = self.ask('bench')
+        self.assertTrue(self.gpu.try_grant(a))
+        self.assertEqual(self.gpu.status()['holder']['name'], 'bench')
+
+    def test_a_second_request_waits_while_the_first_holds(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        b = self.ask('factory-q', 'factory')
+        self.assertFalse(self.gpu.try_grant(b))
+
+    def test_after_release_the_strictest_class_goes_first_not_the_oldest(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        b = self.ask('bench-2')
+        self.tick()
+        c = self.ask('image', 'interactive')
+        self.tick()
+        d = self.ask('factory-q', 'factory')
+        self.gpu.release(a)
+        self.assertFalse(self.gpu.try_grant(b))
+        self.assertFalse(self.gpu.try_grant(d))
+        self.assertTrue(self.gpu.try_grant(c))
+        self.gpu.release(c)
+        self.assertFalse(self.gpu.try_grant(b))
+        self.assertTrue(self.gpu.try_grant(d))
+
+    def test_within_a_class_first_come_first_served(self):
+        a = self.ask('hold', 'interactive')
+        self.gpu.try_grant(a)
+        b = self.ask('b1')
+        self.tick()
+        c = self.ask('b2')
+        self.gpu.release(a)
+        self.assertFalse(self.gpu.try_grant(c))
+        self.assertTrue(self.gpu.try_grant(b))
+
+    def test_an_unknown_class_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.ask('x', 'urgent')
+
+    def test_release_of_an_unknown_id_changes_nothing(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        self.gpu.release('nope')
+        self.assertEqual(self.gpu.status()['holder']['id'], a)
+
+
+class Yielding(Base):
+    def test_with_only_batch_waiting_the_holder_does_not_yield(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        self.ask('bench-2')
+        self.assertFalse(self.gpu.should_yield(a))
+
+    def test_a_stricter_waiter_makes_batch_yield(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        self.ask('factory-q', 'factory')
+        self.assertTrue(self.gpu.should_yield(a))
+
+    def test_the_holder_of_a_stricter_class_does_not_yield_to_a_lower_one(self):
+        a = self.ask('factory-q', 'factory')
+        self.gpu.try_grant(a)
+        self.ask('bench')
+        self.assertFalse(self.gpu.should_yield(a))
+
+    def test_a_yielding_holder_keeps_its_place_ahead_of_later_batch(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        self.tick()
+        later = self.ask('bench-later')
+        f = self.ask('factory-q', 'factory')
+        self.gpu.yield_turn(a)
+        self.assertTrue(self.gpu.try_grant(f))
+        self.gpu.release(f)
+        self.assertFalse(self.gpu.try_grant(later))
+        self.assertTrue(self.gpu.try_grant(a))
+
+    def test_a_holder_with_nested_work_still_running_does_not_give_way(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        n = self.ask('step', parent=a)
+        self.gpu.try_grant(n)
+        self.ask('factory-q', 'factory')
+        self.assertFalse(self.gpu.yield_turn(a))
+        self.gpu.release(n)
+        self.assertTrue(self.gpu.yield_turn(a))
+
+    def test_yield_turn_without_a_stricter_waiter_keeps_the_lease(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        self.assertFalse(self.gpu.yield_turn(a))
+        self.assertEqual(self.gpu.status()['holder']['id'], a)
+
+
+class Nested(Base):
+    def test_a_request_from_the_holders_tree_is_granted_at_once(self):
+        a = self.ask('factory-run', 'factory')
+        self.gpu.try_grant(a)
+        self.ask('waiting-image', 'interactive')
+        n = self.ask('image-step', 'factory', parent=a, kind='media')
+        self.assertTrue(self.gpu.try_grant(n))
+        self.assertEqual(self.hooks, ['llm', 'media'])
+
+    def test_a_nested_lease_ends_with_its_parent(self):
+        a = self.ask('factory-run', 'factory')
+        self.gpu.try_grant(a)
+        n = self.ask('image-step', 'factory', parent=a, kind='media')
+        self.gpu.try_grant(n)
+        self.gpu.release(a)
+        self.assertIsNone(self.gpu.status()['holder'])
+        self.assertFalse(self.gpu.try_grant(n))
+
+    def test_a_parent_that_is_not_the_holder_gives_no_shortcut(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        n = self.ask('x', 'factory', parent='someone-else')
+        self.assertFalse(self.gpu.try_grant(n))
+
+    def test_a_nested_request_cannot_raise_its_class(self):
+        a = self.ask('factory-run', 'factory')
+        self.gpu.try_grant(a)
+        with self.assertRaises(ValueError):
+            self.ask('image-step', 'interactive', parent=a)
+
+
+class Reaping(Base):
+    def test_a_dead_local_holder_loses_the_lease(self):
+        a = self.ask('bench', pid=4242)
+        self.gpu.try_grant(a)
+        b = self.ask('factory-q', 'factory')
+        self.dead.add(4242)
+        self.assertTrue(self.gpu.try_grant(b))
+
+    def test_a_remote_holder_that_stops_renewing_loses_the_lease(self):
+        a = self.ask('factory-q', 'factory', pid=None, ttl=60)
+        self.gpu.try_grant(a)
+        b = self.ask('bench')
+        self.tick(30)
+        self.gpu.renew(a)
+        self.tick(50)
+        self.assertFalse(self.gpu.try_grant(b))
+        self.tick(20)
+        self.assertTrue(self.gpu.try_grant(b))
+
+    def test_a_remote_request_needs_a_ttl(self):
+        with self.assertRaises(ValueError):
+            self.ask('remote', 'factory', pid=None)
+
+    def test_an_abandoned_waiter_does_not_block_the_queue(self):
+        a = self.ask('hold', 'interactive')
+        self.gpu.try_grant(a)
+        gone = self.ask('gone', 'factory', pid=5151)
+        b = self.ask('bench')
+        self.gpu.release(a)
+        self.dead.add(5151)
+        self.assertTrue(self.gpu.try_grant(b))
+        self.assertNotIn(gone, [w['id'] for w in self.gpu.status()['waiting']])
+
+    def test_renewing_an_expired_lease_fails(self):
+        a = self.ask('r', 'factory', pid=None, ttl=10)
+        self.gpu.try_grant(a)
+        self.tick(11)
+        self.gpu.status()
+        self.assertFalse(self.gpu.renew(a))
+
+
+class ReviewFindings(Base):
+    """Defects the independent review of 28a reproduced (2026-12-11); each failed before the fix."""
+
+    def test_a_nested_job_that_died_is_reaped_so_the_holder_can_give_way_again(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        n = self.ask('step', pid=7777, parent=a)
+        self.gpu.try_grant(n)
+        self.ask('factory-q', 'factory')
+        self.assertFalse(self.gpu.yield_turn(a))
+        self.dead.add(7777)
+        self.assertTrue(self.gpu.yield_turn(a))
+
+    def test_a_remote_holder_giving_way_keeps_its_place_while_its_waiter_lives(self):
+        a = self.ask('remote-bench', pid=None, ttl=60)
+        self.gpu.try_grant(a)
+        self.tick()
+        later = self.ask('bench-later')
+        f = self.ask('factory-q', 'factory')
+        self.assertTrue(self.gpu.yield_turn(a, waiter_pid=6060))
+        self.tick(600)  # far past the ttl: the waiting process, not the ttl, keeps it in line
+        self.assertTrue(self.gpu.try_grant(f))
+        self.gpu.release(f)
+        self.assertFalse(self.gpu.try_grant(later))
+        self.assertTrue(self.gpu.try_grant(a))
+        self.assertTrue(self.gpu.renew(a))
+
+    def test_a_nested_remote_lease_can_renew_and_expires_when_it_stops(self):
+        a = self.ask('factory-run', 'factory')
+        self.gpu.try_grant(a)
+        n = self.ask('image-step', 'factory', pid=None, ttl=30, parent=a, kind='media')
+        self.gpu.try_grant(n)
+        self.tick(20)
+        self.assertTrue(self.gpu.renew(n))
+        self.tick(20)
+        self.assertEqual([x['id'] for x in self.gpu.status()['holder']['nested']], [n])
+        self.tick(20)
+        self.assertEqual(self.gpu.status()['holder']['nested'], [])
+
+    def test_a_failing_hook_keeps_the_grant_and_says_so(self):
+        a = self.ask('image', 'interactive', kind='media')
+        self.fail_hook = True
+        with self.assertRaises(lease.HookFailed):
+            self.gpu.try_grant(a)
+        self.assertEqual(self.gpu.status()['holder']['id'], a)
+
+    def test_a_reused_pid_does_not_keep_a_dead_holder(self):
+        a = self.ask('bench', pid=4343)
+        self.gpu.try_grant(a)
+        b = self.ask('factory-q', 'factory')
+        self.started[4343] = 2  # the holder exited and another process got its pid
+        self.assertTrue(self.gpu.try_grant(b))
+
+    def test_the_class_cap_holds_while_the_parent_waits_after_giving_way(self):
+        a = self.ask('bench')
+        self.gpu.try_grant(a)
+        self.ask('factory-q', 'factory')
+        self.gpu.yield_turn(a)
+        with self.assertRaises(ValueError):
+            self.ask('step', 'interactive', parent=a)
+
+
+class Cli(unittest.TestCase):
+    """End to end through the command: run holds the lease for the child and releases it after."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = dict(os.environ, GPU_LEASE_DIR=self.tmp.name, GPU_LEASE_HOOK='', GPU_LEASE_POLL='0.05')
+        self.env.pop('GPU_LEASE_ID', None)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cli(self, *args, env=None):
+        return subprocess.run([sys.executable, str(ROOT / 'ops' / 'gpu' / 'lease.py'), *args], capture_output=True,
+                              text=True, env=env or self.env, timeout=30)
+
+    def test_run_exports_the_lease_and_returns_the_childs_exit_code(self):
+        r = self.cli('run', '--name', 'child', '--class', 'factory', '--', sys.executable, '-c',
+                     'import os,sys; print(os.environ["GPU_LEASE_ID"]); sys.exit(3)')
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertTrue(r.stdout.strip())
+        self.assertIn('"holder": null', self.cli('status').stdout)
+
+    def test_nested_run_inside_run_does_not_deadlock(self):
+        inner = f'{sys.executable} {ROOT / "ops" / "gpu" / "lease.py"} run --name inner --class batch -- true'
+        r = self.cli('run', '--name', 'outer', '--class', 'batch', '--', 'sh', '-c', inner)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_checkpoint_outside_a_lease_is_a_no_op(self):
+        self.assertEqual(self.cli('checkpoint').returncode, 0)
+
+    def test_acquire_prints_an_id_that_release_accepts(self):
+        r = self.cli('acquire', '--name', 'remote', '--class', 'factory', '--ttl', '60')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lid = r.stdout.strip()
+        self.assertIn(lid, self.cli('status').stdout)
+        self.assertEqual(self.cli('release', lid).returncode, 0)
+        self.assertIn('"holder": null', self.cli('status').stdout)
+
+    def test_a_failing_hook_makes_run_give_the_lease_back_without_starting_the_child(self):
+        env = dict(self.env, GPU_LEASE_HOOK='false')
+        r = self.cli('run', '--name', 'x', '--', 'sh', '-c', 'echo STARTED', env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn('STARTED', r.stdout)
+        self.assertIn('"holder": null', self.cli('status').stdout)
+
+    def test_a_child_killed_by_a_signal_gives_the_shell_exit_code(self):
+        r = self.cli('run', '--name', 'x', '--', 'sh', '-c', 'kill -TERM $$')
+        self.assertEqual(r.returncode, 143)
+
+    def test_run_takes_its_turn_back_when_the_waiting_checkpoint_dies(self):
+        lease_py = ROOT / 'ops' / 'gpu' / 'lease.py'
+        child = (f'import os,subprocess,sys,time,json\n'
+                 f'd=os.environ["GPU_LEASE_DIR"]; me=os.environ["GPU_LEASE_ID"]\n'
+                 f'while not os.path.exists(d+"/factory-waits"): time.sleep(0.05)\n'
+                 f'cp=subprocess.Popen([sys.executable,"{lease_py}","checkpoint"])\n'
+                 f'time.sleep(1); cp.kill(); cp.wait(); open(d+"/killed","w").close()\n'
+                 f'for _ in range(200):\n'
+                 f'    s=json.loads(subprocess.run([sys.executable,"{lease_py}","status"],capture_output=True,text=True).stdout)\n'
+                 f'    if s["holder"] and s["holder"]["id"]==me: print("REGAINED"); sys.exit(0)\n'
+                 f'    time.sleep(0.05)\n'
+                 f'sys.exit(9)\n')
+        run = subprocess.Popen([sys.executable, str(lease_py), 'run', '--name', 'bench', '--', sys.executable, '-c',
+                                child], env=self.env, stdout=subprocess.PIPE, text=True)
+        gpu = lease.Gpu(Path(self.tmp.name))
+        for _ in range(200):
+            if gpu.status()['holder']:
+                break
+            time.sleep(0.05)
+        f = gpu.request('factory-q', 'factory', pid=os.getpid())
+        Path(self.tmp.name, 'factory-waits').touch()
+        gpu.wait(f, 0.05)
+        for _ in range(200):
+            if Path(self.tmp.name, 'killed').exists():
+                break
+            time.sleep(0.05)
+        gpu.release(f)
+        out, _ = run.communicate(timeout=30)
+        self.assertEqual(run.returncode, 0)
+        self.assertIn('REGAINED', out)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""One GPU, one holder: priority leases for every GPU user on the rig (architecture decision 018, unit 28).
+
+Classes, strictest first: interactive (the owner asked now), factory (a factory question or run, also ones the factory
+asked for itself), batch (benchmarks). The strictest waiting class goes first, then the oldest request. A request made
+from the holder's own process tree (GPU_LEASE_ID set) is granted at once as a nested lease, never above its
+parent's class. Batch work gives way only at safe points: `checkpoint` releases when a stricter request waits, waits
+its turn (keeping its place) and returns; a holder whose nested leases still run does not give way. A local holder
+loses the lease when its process dies (pid and start time), a remote one (`acquire --ttl`) and any nested ttl lease
+when it stops renewing. A failing hook keeps the grant: `run` and `acquire` then give it back, `checkpoint` keeps it.
+
+  gpu-lease run --name NAME [--class batch] [--kind llm|media] -- COMMAND...   hold while COMMAND runs; exit = its code
+  gpu-lease acquire --name NAME --class factory --ttl S [--kind K]          wait, print an id (renew within S seconds)
+  gpu-lease renew ID | release ID | checkpoint | status
+
+State: $GPU_LEASE_DIR (default ~/.local/state/gpu-lease), one JSON file under a flock; nothing runs between requests.
+On each grant the hook $GPU_LEASE_HOOK runs with the lease kind as its argument (slice 28c: unload the router's model
+before a media lease); empty means none.
+"""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+CLASSES = ('interactive', 'factory', 'batch')
+RANK = {name: i for i, name in enumerate(CLASSES)}
+LOST = 75  # exit code when a lease or request vanished (reaped, or its parent ended)
+
+
+def proc_start(pid):
+    """Start time of a process (clock ticks since boot), so a reused pid is not mistaken for the holder."""
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def pid_alive(pid, start=None):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return start is None or proc_start(pid) in (None, start)
+
+
+class LeaseLost(Exception):
+    pass
+
+
+class HookFailed(Exception):
+    """The grant stands (the caller holds the GPU) but the hook failed; the caller decides whether to keep it."""
+
+
+def by_turn(entry):
+    return RANK[entry['cls']], entry['ts']
+
+
+class Gpu:
+    def __init__(self, root, clock=time.time, alive=pid_alive, hook=None, starts=proc_start):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.file = self.root / 'state.json'
+        self.clock, self.alive, self.hook, self.starts = clock, alive, hook, starts
+
+    @contextlib.contextmanager
+    def _state(self):
+        with open(self.root / 'state.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(self.file.read_text()) if self.file.exists() else {'holder': None, 'waiting': []}
+            self._reap(state)
+            yield state
+            tmp = self.file.with_suffix('.tmp')
+            tmp.write_text(json.dumps(state, indent=2))
+            tmp.replace(self.file)
+
+    def _gone(self, entry, held):
+        if held and entry.get('ttl'):
+            return self.clock() > entry['expires']
+        if entry.get('pid') is not None:
+            return not self.alive(entry['pid'], entry.get('pstart'))
+        return self.clock() - entry['seen'] > entry['ttl']
+
+    def _reap(self, state):
+        holder = state['holder']
+        if holder and self._gone(holder, held=True):
+            state['holder'] = holder = None
+        if holder:
+            holder['nested'] = [n for n in holder['nested'] if not self._gone(n, held=True)]
+        state['waiting'] = [w for w in state['waiting'] if not self._gone(w, held=False)]
+
+    @staticmethod
+    def _held(state, lid):
+        """The holder or nested entry with this id, else None."""
+        holder = state['holder']
+        if not holder or not lid:
+            return None
+        if holder['id'] == lid:
+            return holder
+        return next((n for n in holder['nested'] if n['id'] == lid), None)
+
+    def _entry(self, cls, name, kind, pid, ttl, parent):
+        return dict(id=uuid.uuid4().hex[:12], name=name, cls=cls, kind=kind, pid=pid, ttl=ttl, parent=parent,
+                    pstart=self.starts(pid) if pid is not None else None, ts=self.clock(), seen=self.clock(),
+                    nested=[])
+
+    def request(self, name, cls='batch', kind='llm', pid=None, ttl=None, parent=None):
+        if cls not in RANK:
+            raise ValueError(f'unknown class {cls!r}; one of {", ".join(CLASSES)}')
+        if pid is None and not ttl:
+            raise ValueError('a request without a local process needs a ttl')
+        entry = self._entry(cls, name, kind, pid, ttl, parent)
+        with self._state() as state:
+            # the cap holds wherever the parent is: holding, nested, or waiting after giving way
+            up = self._held(state, parent) or next((w for w in state['waiting'] if w['id'] == parent), None)
+            if up and RANK[cls] < RANK[up['cls']]:
+                raise ValueError(f'a nested request cannot raise its class above {up["cls"]}')
+            state['waiting'].append(entry)
+        return entry['id']
+
+    def try_grant(self, lid):
+        """True when lid holds the GPU (or a nested lease) after this call. Raises HookFailed with the grant kept."""
+        with self._state() as state:
+            mine = next((w for w in state['waiting'] if w['id'] == lid), None)
+            if mine is None:
+                return self._held(state, lid) is not None
+            mine['seen'] = self.clock()
+            if mine['ttl']:
+                mine['expires'] = self.clock() + mine['ttl']
+            if self._held(state, mine['parent']):
+                state['holder']['nested'].append(mine)
+            elif state['holder'] is None and min(state['waiting'], key=by_turn) is mine:
+                state['holder'] = mine
+            else:
+                return False
+            state['waiting'].remove(mine)
+        if self.hook:
+            try:
+                self.hook(mine['kind'])
+            except Exception as error:
+                raise HookFailed(f'{mine["kind"]} hook failed: {error}') from error
+        return True
+
+    def known(self, lid):
+        with self._state() as state:
+            return self._held(state, lid) is not None or any(w['id'] == lid for w in state['waiting'])
+
+    def waiting(self, lid):
+        with self._state() as state:
+            return any(w['id'] == lid for w in state['waiting'])
+
+    def release(self, lid):
+        with self._state() as state:
+            holder = state['holder']
+            if holder and holder['id'] == lid:
+                state['holder'] = None
+            elif holder:
+                holder['nested'] = [n for n in holder['nested'] if n['id'] != lid]
+            state['waiting'] = [w for w in state['waiting'] if w['id'] != lid]
+
+    def renew(self, lid):
+        with self._state() as state:
+            held = self._held(state, lid)
+            if held and held.get('ttl'):
+                held['expires'] = self.clock() + held['ttl']
+                return True
+            for w in state['waiting']:
+                if w['id'] == lid:
+                    w['seen'] = self.clock()
+                    return True
+            return False
+
+    def should_yield(self, lid):
+        state = self.status()
+        holder = state['holder']
+        if not holder or holder['id'] != lid:
+            return False
+        return any(RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting'])
+
+    def yield_turn(self, lid, waiter_pid=None):
+        """Give the GPU to a stricter waiter, keeping this lease's place in line; False when nobody stricter waits or
+        nested leases still run. A ttl holder waits as waiter_pid (the process that waits for its turn), or on its
+        ttl when none is given."""
+        with self._state() as state:
+            holder = state['holder']
+            if not holder or holder['id'] != lid or holder['nested'] or not any(
+                    RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting']):
+                return False
+            if holder['ttl']:
+                holder['pid'] = waiter_pid
+                holder['pstart'] = self.starts(waiter_pid) if waiter_pid is not None else None
+            holder['seen'] = self.clock()
+            state['holder'] = None
+            state['waiting'].append(holder)
+            return True
+
+    def wait(self, lid, poll):
+        while not self.try_grant(lid):
+            if not self.known(lid):
+                raise LeaseLost(lid)
+            time.sleep(poll)
+
+    def status(self):
+        with self._state() as state:
+            return {'holder': state['holder'], 'waiting': sorted(state['waiting'], key=by_turn)}
+
+
+def shell_hook(command):
+    if not command:
+        return None
+    return lambda kind: subprocess.run([*shlex.split(command), kind], check=True)
+
+
+def say(text):
+    print(f'{time.strftime("%T")} gpu-lease: {text}', file=sys.stderr)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='gpu-lease', description=__doc__.split('\n\n')[0])
+    sub = p.add_subparsers(dest='cmd', required=True)
+    for name in ('run', 'acquire'):
+        s = sub.add_parser(name)
+        s.add_argument('--name', required=True)
+        s.add_argument('--class', dest='cls', default='batch', choices=CLASSES)
+        s.add_argument('--kind', default='llm')
+        if name == 'acquire':
+            s.add_argument('--ttl', type=float, required=True)
+        else:
+            s.add_argument('command', nargs=argparse.REMAINDER)
+    for name in ('renew', 'release'):
+        sub.add_parser(name).add_argument('id')
+    sub.add_parser('checkpoint')
+    sub.add_parser('status')
+    args = p.parse_args(argv)
+
+    gpu = Gpu(os.environ.get('GPU_LEASE_DIR') or Path.home() / '.local/state/gpu-lease',
+              hook=shell_hook(os.environ.get('GPU_LEASE_HOOK', '')))
+    poll = float(os.environ.get('GPU_LEASE_POLL', '2'))
+    parent = os.environ.get('GPU_LEASE_ID') or None
+
+    if args.cmd == 'status':
+        print(json.dumps(gpu.status(), indent=2))
+        return 0
+    if args.cmd == 'renew':
+        return 0 if gpu.renew(args.id) else LOST
+    if args.cmd == 'release':
+        gpu.release(args.id)
+        return 0
+    if args.cmd == 'checkpoint':
+        # if this process dies while waiting, the `run` that holds the lease takes its turn back for it
+        if parent and gpu.yield_turn(parent, waiter_pid=os.getpid()):
+            say('giving way to a stricter request')
+            try:
+                gpu.wait(parent, poll)
+            except LeaseLost:
+                return LOST
+            except HookFailed as error:
+                say(f'{error}; resuming anyway (the lease is held)')
+            say('resumed')
+        return 0
+    if args.cmd == 'acquire':
+        # waits as this process (dropped if it dies), then is held on the ttl alone: the caller renews or loses it
+        lid = gpu.request(args.name, args.cls, args.kind, pid=os.getpid(), ttl=args.ttl, parent=parent)
+        try:
+            gpu.wait(lid, poll)
+        except LeaseLost:
+            return LOST
+        except HookFailed as error:
+            say(str(error))
+            gpu.release(lid)
+            return 1
+        except BaseException:
+            gpu.release(lid)
+            raise
+        print(lid)
+        return 0
+
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command:
+        p.error('run needs a command after --')
+    lid = gpu.request(args.name, args.cls, args.kind, pid=os.getpid(), parent=parent)
+    child = None
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def forward(signum, _frame):
+        if child and child.poll() is None:
+            child.send_signal(signum)
+        else:
+            raise KeyboardInterrupt
+
+    for sig in signals:
+        signal.signal(sig, forward)
+    try:
+        gpu.wait(lid, poll)
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals)  # no signal between starting the child and knowing it
+        try:
+            child = subprocess.Popen(command, env=dict(os.environ, GPU_LEASE_ID=lid),  # the child must not inherit the mask
+                                     preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, signals))
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+        while True:
+            try:
+                rc = child.wait(timeout=poll)
+                return 128 - rc if rc < 0 else rc
+            except subprocess.TimeoutExpired:
+                if gpu.waiting(lid):  # gave way at a checkpoint; take the turn back if the waiting checkpoint died
+                    try:
+                        gpu.try_grant(lid)
+                    except HookFailed as error:
+                        say(f'{error}; keeping the lease')
+    except LeaseLost:
+        return LOST
+    except HookFailed as error:
+        say(str(error))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        gpu.release(lid)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
