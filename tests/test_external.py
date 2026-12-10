@@ -19,8 +19,8 @@ def bench(root, groups):
 class PublicOnly(unittest.TestCase):
     def test_private_sources_are_refused_before_anything_is_read(self):
         with self.assertRaises(SystemExit) as raised:
-            external.score('/nonexistent', Path('/nonexistent/out'), 'm', '/nonexistent', 'h', source='rc')
-        self.assertIn('not a public source', str(raised.exception))
+            external.score('/nonexistent', Path('/nonexistent/out'), 'm', '/nonexistent', 'h', source='someone-else')
+        self.assertIn('not allowed for hosted models', str(raised.exception))
 
     def test_the_public_group_is_found_by_source(self):
         with tempfile.TemporaryDirectory() as root:

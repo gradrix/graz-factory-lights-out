@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# External baseline on acer: Codex CLI with a hosted model (default gpt-6-luna) on the public gflo coder tasks, scored on
+# External baseline on acer: Codex CLI with a hosted model (default gpt-6-luna) on the coder tasks of one source, scored on
 # the rig with the same visible checks and hidden tests as the local models (ops/benchmark/external.py).
 #
-#   ops/benchmark/codex_arm.sh [--model M] [--effort E] [--repeats N] [--out RIG_OUT] [--timeout-min T] [--commits C1,C2]
+#   ops/benchmark/codex_arm.sh [--source gflo|home-lab] [--model M] [--effort E] [--repeats N] [--out RIG_OUT] [--timeout-min T] [--commits C1,C2]
 #
-# Privacy: only the manifest group whose source is gflo (a public repository) is fetched; other repositories' tasks never
-# reach a hosted model. Hidden tests are not fetched: acer gets task.json and the base snapshot only. The snapshot's
+# Privacy: only the manifest group of --source is fetched, and external.py accepts only sources the owner allowed (gflo;
+# the user's private repositories since 2026-12-10, decision 006). Secrets never: a snapshot holding secret-looking files
+# (.env other than .env.example, keys, vault files) is refused before Codex starts. Hidden tests are not fetched: acer gets task.json and the base snapshot only. The snapshot's
 # .scratch (working notes that were tracked in gflo before 2026-12-09 and are private now) is dropped and the git history
 # is rebuilt from the cleaned tree, so neither the files nor git objects hold them.
 # Network: the container sits on an internal network (no route out, no host address); its only exit is a Squid proxy that
@@ -22,18 +23,18 @@
 set -euo pipefail
 
 RIG=${GFLO_RIG:-monster-gaming-pc.lan}
-MODEL=gpt-6-luna EFFORT=medium REPEATS=3 TIMEOUT_MIN=40 OUT= ONLY=
+MODEL=gpt-6-luna EFFORT=medium REPEATS=3 TIMEOUT_MIN=40 OUT= ONLY= SOURCE=gflo
 while [ $# -gt 0 ]; do
   case $1 in
     --model) MODEL=$2; shift 2;; --effort) EFFORT=$2; shift 2;; --repeats) REPEATS=$2; shift 2;;
-    --out) OUT=$2; shift 2;; --timeout-min) TIMEOUT_MIN=$2; shift 2;; --commits) ONLY=$2; shift 2;;
+    --out) OUT=$2; shift 2;; --timeout-min) TIMEOUT_MIN=$2; shift 2;; --commits) ONLY=$2; shift 2;; --source) SOURCE=$2; shift 2;;
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
 KEY=$MODEL@$EFFORT
-OUT=${OUT:-rolebench/u25/external-$KEY}
+OUT=${OUT:-rolebench/u25/external-$KEY$([ "$SOURCE" = gflo ] || echo "-$SOURCE")}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-STATE=${GFLO_EXTERNAL_STATE:-$HOME/.local/state/gflo-external}/$MODEL-$EFFORT
+STATE=${GFLO_EXTERNAL_STATE:-$HOME/.local/state/gflo-external}/$MODEL-$EFFORT$([ "$SOURCE" = gflo ] || echo "-$SOURCE")
 CODEX_BIN=$(dirname "$(readlink -f "$(command -v codex)")")
 HARNESS="codex-cli-$(codex --version | awk '{print $2}')/$EFFORT"
 IMAGE=${GFLO_EXTERNAL_IMAGE:-python:3.12}
@@ -50,16 +51,18 @@ docker run -d --name gflo-codex-egress --network gflo-codex-out --ulimit nofile=
 docker network connect gflo-codex gflo-codex-egress
 trap 'docker rm -f gflo-codex-egress >/dev/null 2>&1 || true' EXIT
 
-# Tasks: the public group only, without hidden tests and without the old notes.
-group=$(ssh "$RIG" 'jq -c ".small[] | select(.source==\"gflo\")" ~/gflo-bench/manifest.json')
+# Tasks: the chosen group only, without hidden tests and without the old notes.
+group=$(ssh "$RIG" "jq -c '.small[] | select(.source==\"$SOURCE\")' ~/gflo-bench/manifest.json")
 tasks=$(jq -r .tasks <<<"$group"); commits=$(jq -r '.commits[]' <<<"$group")
 [ -z "$ONLY" ] || commits=$(tr , "\n" <<<"$ONLY" | grep -Fxf <(printf "%s\n" $commits) || true)
-[ -n "$commits" ] || { echo "no public gflo group in the rig manifest" >&2; exit 1; }
+[ -n "$commits" ] || { echo "no $SOURCE group in the rig manifest" >&2; exit 1; }
 for c in $commits; do
   rm -rf "$STATE/tasks/$c"; mkdir -p "$STATE/tasks/$c"  # the rig has no rsync: tar over ssh
   ssh "$RIG" "tar -C gflo-bench/$tasks/$c --exclude=repo/.scratch --exclude=repo/.git -cf - repo task.json environment.txt" |
     tar -C "$STATE/tasks/$c" -xf -
   [ ! -e "$STATE/tasks/$c/repo/.scratch" ] || { echo "notes still present in $c" >&2; exit 1; }
+  secrets=$(find "$STATE/tasks/$c/repo" -type f \( \( -name '.env*' ! -name '.env.example' \) -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -iname '*vault*.yml' -o -name 'credentials*.json' \) | head -5)
+  [ -z "$secrets" ] || { rm -rf "$STATE/tasks/$c"; echo "secret-looking files in $c, refused: $secrets" >&2; exit 1; }
   git -C "$STATE/tasks/$c/repo" init -q && git -C "$STATE/tasks/$c/repo" add -A &&
     git -C "$STATE/tasks/$c/repo" -c user.name=gflo -c user.email=gflo@localhost commit -qm "base of $c"
   env=$(cat "$STATE/tasks/$c/environment.txt")
@@ -146,4 +149,4 @@ rev=$(git -C "$REPO" rev-parse --short HEAD)
 git -C "$REPO" archive --format=tar HEAD | ssh "$RIG" "mkdir -p ~/gflo-mm/$rev && tar -x -C ~/gflo-mm/$rev"
 ssh "$RIG" "mkdir -p ~/$OUT/patches"
 tar -C "$STATE/patches" --exclude events.jsonl --exclude stderr.log -cf - . | ssh "$RIG" "tar -C ~/$OUT/patches -xf -"
-ssh "$RIG" "cd ~/gflo-mm/$rev && nice python3 ops/benchmark/external.py score ~/gflo-bench ~/$OUT $KEY ~/$OUT/patches --harness '$HARNESS'"
+ssh "$RIG" "cd ~/gflo-mm/$rev && nice python3 ops/benchmark/external.py score ~/gflo-bench ~/$OUT $KEY ~/$OUT/patches --harness '$HARNESS' --source $SOURCE"

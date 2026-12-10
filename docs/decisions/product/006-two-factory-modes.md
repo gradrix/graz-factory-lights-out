@@ -12,7 +12,7 @@ The factory has two modes that run the same engine (intake, intent, plan, steps,
 - **Skills and loops.** Role skills, the intent step and the produce–check loop live in the engine, not in a model.
 - **Improves with new models.** A newly released model is a registry entry. The role benchmark and end-to-end requests measure it, and it takes a role only when it measurably wins there. Local mode is the factory and also a standing benchmark for new open models.
 
-**Hybrid mode (frontier master, local volume).** A frontier model is the master. For now that is OpenAI's `gpt-6.1-sol` at medium effort through Codex CLI (`codex exec` on the user's ChatGPT login, run as the external baseline runs it). This is the user's choice of 2026-12-10, replacing the agent's proposal of Claude. The master slot is configuration, so it can change later without changing the engine. The master:
+**Hybrid mode (frontier master, local volume).** A frontier model is the master. For now that is OpenAI's `gpt-6.1-sol` at medium effort through Codex CLI (`codex exec` on the user's ChatGPT login, run as the external baseline runs it). This is the user's choice of 2026-12-10, replacing the agent's proposal of Claude. The master slot is configuration, so it can change later without changing the engine. Hosted models may see the user's private repositories, in hybrid runs and baselines alike: the user allowed it on 2026-12-10 ("this repo is created by OpenAI and Claude already, so who cares"). Secrets never go to a hosted model. The master:
 - it states the intent and acceptance;
 - it decomposes the request;
 - it decides after repeated local failure;

@@ -14,7 +14,9 @@ patch that does not apply to the task base is a harness bug (unscored, flagged).
 No reviewer runs on an external patch: `factory_status` is the visible checks only, while a local row must also pass the
 factory's review within its attempts. Compare both ways: `standings.py coder ... --metric hidden` scores the hidden
 tests alone.
-Only groups whose `source` is public (default gflo) are accepted: other repositories' tasks never leave the house.
+Only sources the owner allowed for hosted models are accepted (ALLOWED_SOURCES): gflo (public), and the user's private
+repositories since 2026-12-10 ("this repo is created by OpenAI and Claude already, so who cares"; decision 006).
+Secrets never: codex_arm.sh refuses a snapshot holding secret-looking files.
 """
 import argparse
 import json
@@ -29,7 +31,7 @@ from gflo.environment import EnvironmentStore  # noqa: E402
 from gflo.sandbox import Sandbox  # noqa: E402
 from ops.delivery.tasks import score_tree  # noqa: E402
 
-PUBLIC_SOURCES = ('gflo',)
+ALLOWED_SOURCES = ('gflo', 'home-lab')  # 'home-lab': the manifest's label for small/tasks-rc (running-coach, private; allowed 2026-12-10)
 
 
 def group_of(bench, source):
@@ -95,8 +97,8 @@ def claim(out, model, harness, count):
 
 
 def score(bench, out, model, patches, harness, source='gflo'):
-    if source not in PUBLIC_SOURCES:
-        raise SystemExit(f'{source} is not a public source; external baselines only see {", ".join(PUBLIC_SOURCES)}')
+    if source not in ALLOWED_SOURCES:
+        raise SystemExit(f'{source} is not allowed for hosted models; allowed: {", ".join(ALLOWED_SOURCES)}')
     group = group_of(bench, source)
     store = Path(bench) / 'envs'
     written = 0
