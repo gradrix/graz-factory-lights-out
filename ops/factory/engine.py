@@ -34,6 +34,7 @@ import modes  # noqa: E402
 
 REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
 MAX_STEPS = 6
+MAX_DEPENDENCIES = 8
 PATCH_LIMIT = 60000  # characters of the feature patch shown to the final check
 
 INTENT = """You turn an owner's request for a change to a software repository into a precise brief. Answer with one
@@ -44,8 +45,11 @@ requirements the request does not imply; prefer null over a question when a reas
 
 PLAN = """You split a change into small ordered steps for a coding model that sees one step at a time on top of the
 previous steps' accepted work. Answer with one JSON object: {"steps": [{"id": short-name, "objective": a
-self-contained instruction for that step, naming files or functions when known}]}. Use 1 to %d steps; each step must
-leave the test suite passing and should change only a few files. Order them so each builds on the ones before.""" % MAX_STEPS
+self-contained instruction for that step, naming files or functions when known}], "dependencies": [PyPI requirement strings]}. Use 1 to %d steps; each step must
+leave the test suite passing and should change only a few files. Order them so each builds on the ones before.
+Steps cannot change dependency manifests (pyproject.toml, requirements*.txt): list in "dependencies" every third-party
+package the whole change needs that the project does not declare yet (at most %d; [] when none; prefer the standard
+library); they are added before the first step.""" % (MAX_STEPS, MAX_DEPENDENCIES)
 
 FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
 criteria and the full patch. Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
@@ -100,7 +104,61 @@ def check_plan(answer):
         return 'step ids must be unique short names (letters, digits, . _ -)'
     if not all(str(s.get('objective', '')).strip() for s in steps):
         return 'every step needs an objective'
+    dependencies = answer.get('dependencies', [])
+    if not isinstance(dependencies, list) or len(dependencies) > MAX_DEPENDENCIES or not all(
+            isinstance(d, str) and REQUIREMENT.fullmatch(d.strip()) for d in dependencies):
+        return f'dependencies must be a list of at most {MAX_DEPENDENCIES} PyPI requirement strings such as "flask>=3"'
     return None
+
+
+REQUIREMENT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,60}(\[[A-Za-z0-9,._-]{1,60}\])?'
+                         r'( ?(==|>=|<=|~=|!=|<|>) ?[A-Za-z0-9.*+!_-]{1,30}( ?, ?(==|>=|<=|~=|!=|<|>) ?[A-Za-z0-9.*+!_-]{1,30})*)?')
+FIXED = ('Dependency manifests (pyproject.toml, requirements*.txt) are fixed during this step: do not edit them. '
+         'Third-party packages available: {}.')
+
+
+def requirement_name(text):
+    return re.split(r'[\[ <>=!~]', text, 1)[0].lower().replace('_', '-').replace('.', '-')
+
+
+def declare_dependencies(repo, dependencies):
+    """One commit adding DEPENDENCIES to the repository's manifest before any step (the steps' environment is prepared
+    from it; a step may not change it). Returns the requirements now declared for the change."""
+    import tomllib
+    repo = Path(repo)
+    pyproject, requirements = repo / 'pyproject.toml', repo / 'requirements.txt'
+    if pyproject.is_file() and '[project]' in pyproject.read_text():
+        text = pyproject.read_text()
+        declared = tomllib.loads(text).get('project', {}).get('dependencies', [])
+        have = {requirement_name(d) for d in declared}
+        added = [d for d in dependencies if requirement_name(d) not in have]
+        line = re.compile(r'^dependencies\s*=\s*\[[^\]\n]*\]\s*$', re.M)
+        if added:
+            new = 'dependencies = ' + json.dumps(declared + added)
+            if line.search(text):
+                text = line.sub(lambda _: new, text, count=1)
+            elif 'dependencies' not in tomllib.loads(text)['project']:
+                text = text.replace('[project]\n', '[project]\n' + new + '\n', 1)
+            else:
+                raise EngineError('pyproject.toml declares dependencies over several lines; add them by hand: ' + ', '.join(added))
+            pyproject.write_text(text)
+            tomllib.loads(text)  # still valid
+        target = 'pyproject.toml'
+    elif requirements.is_file():
+        declared = [l.strip() for l in requirements.read_text().splitlines() if l.strip() and not l.startswith('#')]
+        have = {requirement_name(d) for d in declared}
+        added = [d for d in dependencies if requirement_name(d) not in have]
+        if added:
+            requirements.write_text(requirements.read_text().rstrip('\n') + '\n' + '\n'.join(added) + '\n')
+        target = 'requirements.txt'
+    else:
+        raise EngineError('no pyproject.toml [project] table or requirements.txt to declare dependencies in')
+    if added:
+        git = ['git', '-C', str(repo), '-c', 'user.name=factory', '-c', 'user.email=factory@gflo.local']
+        subprocess.run(git + ['add', target], check=True, capture_output=True)
+        subprocess.run(git + ['commit', '-qm', 'Declare dependencies for the change: ' + ', '.join(added)], check=True, capture_output=True)
+    return declared + added
+
 
 
 def check_final(answer):
@@ -136,9 +194,11 @@ class Record:
             events.write(json.dumps({'at': round(time.time(), 3), 'stage': stage, **fields}) + '\n')
 
 
-def run_request(text, repo, out, *, config, registry, client_for, run_steps):
+def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
-    RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict."""
+    RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
+    the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
+    that needs them stops with a question for the owner."""
     repo = Path(repo).resolve()
     record = Record(out)
     if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
@@ -169,12 +229,21 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps):
         record.save('plan', ask_json(client, local, PLAN, json.dumps({'change': brief, 'files': tree(repo)}),
                                      check_plan, 'plan'))
     steps = record.data['plan']['steps']
+    if 'dependencies' not in record.data:
+        wanted = [d.strip() for d in record.data['plan'].get('dependencies', [])]
+        if wanted and not add_dependencies:
+            question = ('The change needs these packages, which the project does not declare: ' + ', '.join(wanted)
+                        + '. Add them to its manifest (or allow the factory to), then reply.')
+            record.save('outcome', {'question': question}, status='needs owner')
+            return record.data
+        record.save('dependencies', declare_dependencies(repo, wanted) if wanted else [])
+    fixed = FIXED.format(', '.join(record.data['dependencies']) or 'those already declared, else the standard library only')
 
     if 'steps' not in record.data or record.data['steps']['committed'] < record.data['steps']['steps']:
         spec = record.out / 'queue-spec.json'
         spec.write_text(json.dumps({'repo': str(repo), 'pytest_args': config.get('pytest_args', 'tests'),
                                     'env': config.get('env', []),
-                                    'steps': [{'id': s['id'], 'objective': s['objective']} for s in steps]}, indent=1) + '\n')
+                                    'steps': [{'id': s['id'], 'objective': s['objective'] + '\n\n' + fixed} for s in steps]}, indent=1) + '\n')
         coder = record.out / 'coder-config.json'
         coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
         report = run_steps(spec, record.out / 'queue', coder)
@@ -214,6 +283,8 @@ def show(out):
             lines += ['## Intent', '', intent['objective'], '', 'Acceptance:'] + [f'- {c}' for c in intent['acceptance']] + ['']
     if data.get('plan'):
         lines += ['## Plan', ''] + [f'{i}. `{s["id"]}`: {s["objective"]}' for i, s in enumerate(data['plan']['steps'], 1)] + ['']
+    if data.get('dependencies'):
+        lines += ['Packages declared for the change: ' + ', '.join(data['dependencies']), '']
     if data.get('steps'):
         lines += ['## Steps', '', f'{data["steps"]["committed"]} of {data["steps"]["steps"]} committed.', '']
         lines += [f'- `{k}`: {v.get("status")}' + (f' (commit `{v["commit"][:12]}`)' if v.get('commit') else '')
@@ -248,6 +319,7 @@ def main(argv=None):
     run.add_argument('--config', required=True, help='factory config: model / roles / mode (ops/factory/modes.py)')
     run.add_argument('--state', default='.gflo')
     run.add_argument('--environment-store', default='.gflo/environments')
+    run.add_argument('--add-dependencies', action='store_true', help='commit the plan\'s new packages to the repository before the steps')
     sub.add_parser('show').add_argument('out')
     args = parser.parse_args(argv)
     if args.command == 'show':
@@ -259,7 +331,8 @@ def main(argv=None):
     data = run_request(Path(args.request_file).read_text(), args.repo, args.out, config=config,
                        registry=json.loads(REGISTRY.read_text()),
                        client_for=lambda role, local: ModelWorker(local, None),
-                       run_steps=queue_runner(args.state, args.environment_store))
+                       run_steps=queue_runner(args.state, args.environment_store),
+                       add_dependencies=args.add_dependencies)
     print(show(args.out), end='')
     return 0 if data['status'] == 'delivered' else 2
 

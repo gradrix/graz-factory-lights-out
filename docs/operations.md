@@ -268,6 +268,10 @@ into a change: intent (objective, acceptance criteria, or one question for the o
 the steps through the change queue (`gflo queue run`: each step built on an integration branch with no-new-failures
 acceptance and review), then a final check of the whole patch against the acceptance criteria. Each stage is recorded
 in `OUT/record.json` and `OUT/events.jsonl` before the next starts; rerunning the same command continues; `engine.py
-show OUT` replays the run. Outcomes: delivered, rejected, stopped (a step failed), needs owner. Roles come from the
+show OUT` replays the run. Outcomes: delivered, rejected, stopped (a step failed), needs owner. Steps may not change dependency
+manifests (the environment is prepared from them), so the plan lists the packages the change needs (at most 8, plain
+PyPI requirements); with `--add-dependencies` (always from `request.py`) they are committed to the manifest before
+the first step and every step is told what is available; without it such a plan stops with one question for the owner.
+The packages are installed only inside the sandboxed resolver and appear in the pull request for the owner to review. Roles come from the
 factory config (`ops/factory/modes.py`); hosted masters (hybrid) wait for unit 26d. The source repository is only read;
 the result is `OUT/queue/feature.patch`. On the rig run it under a factory lease (`gpu-lease run --class factory --`).

@@ -50,6 +50,7 @@ class Engine(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'b'], check=True)
         self.log, self.statuses = [], {}
+        self.objectives = []
         self.answers = {'intent': INTENT, 'plan': PLAN, 'final': FINAL}
         self.config = {'model': 'local-a', 'review_model': 'local-b'}
 
@@ -57,8 +58,9 @@ class Engine(unittest.TestCase):
         verdicts = iter(verdicts)
 
         def build(repo, objective, out):
+            self.objectives.append(objective)  # the stand-in run writes the step's own instruction, not the note
             out.mkdir(parents=True)
-            (out / 'task.json').write_text(json.dumps({'repo': str(repo), 'objective': objective}))
+            (out / 'task.json').write_text(json.dumps({'repo': str(repo), 'objective': objective.split('\n\n')[0]}))
 
         def status(run):
             return {'status': self.statuses.setdefault(run, next(verdicts, 'accepted'))}
@@ -101,7 +103,7 @@ class Engine(unittest.TestCase):
                          '3 of 3 committed.', 'Decision: accept', 'met: notes.txt names parse'):
             self.assertIn(expected, text)
         stages = [json.loads(line)['stage'] for line in (self.root / 'out' / 'events.jsonl').read_text().splitlines()]
-        self.assertEqual(stages, ['request', 'intent', 'plan', 'steps', 'final', 'outcome'])
+        self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'steps', 'final', 'outcome'])
         asked = len(self.log)
         self.assertEqual(self.request()['status'], 'delivered')
         self.assertEqual(len(self.log), asked)
@@ -135,6 +137,49 @@ class Engine(unittest.TestCase):
             engine.run_request('x', self.repo, directory, config=self.config, registry=REGISTRY,
                                client_for=lambda role, local: FakeModel(self.answers, self.log), run_steps=self.run_steps())
 
+
+    def project(self, text='[project]\nname = "n"\ndependencies = []\n'):
+        (self.repo / 'pyproject.toml').write_text(text)
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'p'], check=True)
+
+    def test_packages_the_plan_needs_are_declared_before_the_steps_and_the_steps_are_told(self):
+        self.project()
+        self.answers['plan'] = dict(PLAN, dependencies=['flask>=3', 'pytest'])
+        record = engine.run_request('List the parts.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log),
+                                    run_steps=self.run_steps(), add_dependencies=True)
+        self.assertEqual((record['status'], record['dependencies']), ('delivered', ['flask>=3', 'pytest']))
+        clone = self.root / 'out' / 'queue' / 'integration'
+        self.assertIn('dependencies = ["flask>=3", "pytest"]', (clone / 'pyproject.toml').read_text())
+        self.assertEqual(len(self.objectives), 3)
+        for objective in self.objectives:
+            self.assertIn('do not edit them. Third-party packages available: flask>=3, pytest.', objective)
+        self.assertIn('Packages declared for the change: flask>=3, pytest', engine.show(self.root / 'out'))
+
+    def test_without_permission_new_packages_become_one_question(self):
+        self.answers['plan'] = dict(PLAN, dependencies=['flask'])
+        record = self.request()
+        self.assertEqual(record['status'], 'needs owner')
+        self.assertIn('flask', record['outcome']['question'])
+        self.assertEqual(self.objectives, [])
+
+    def test_a_requirement_that_is_not_a_plain_package_is_refused(self):
+        self.answers['plan'] = [dict(PLAN, dependencies=['flask; import os']), dict(PLAN, dependencies=['git+https://x/y'])]
+        with self.assertRaisesRegex(engine.EngineError, 'PyPI requirement strings'):
+            self.request()
+
+    def test_declaring_keeps_what_is_there_and_refuses_what_it_cannot_edit(self):
+        self.project('[project]\nname = "n"\ndependencies = ["Flask==3.0"]\n')
+        self.assertEqual(engine.declare_dependencies(self.repo, ['flask', 'requests']), ['Flask==3.0', 'requests'])
+        self.assertIn('dependencies = ["Flask==3.0", "requests"]', (self.repo / 'pyproject.toml').read_text())
+        self.project('[project]\nname = "n"\ndependencies = [\n  "a",\n]\n')
+        with self.assertRaisesRegex(engine.EngineError, 'several lines'):
+            engine.declare_dependencies(self.repo, ['b'])
+        (self.repo / 'pyproject.toml').unlink()
+        (self.repo / 'requirements.txt').write_text('a==1\n')
+        self.assertEqual(engine.declare_dependencies(self.repo, ['b']), ['a==1', 'b'])
+        self.assertEqual((self.repo / 'requirements.txt').read_text(), 'a==1\nb\n')
 
 if __name__ == '__main__':
     unittest.main()

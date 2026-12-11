@@ -145,7 +145,7 @@ def run(args, *, run_request=None, opener=None):
             Path(args.request).read_text(), out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),
             client_for=lambda role, local: ModelWorker(local, None),
-            run_steps=engine.queue_runner(args.state, args.environment_store))
+            run_steps=engine.queue_runner(args.state, args.environment_store), add_dependencies=True)
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'])
         status(out, phase='pushing')
