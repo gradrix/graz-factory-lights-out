@@ -36,7 +36,9 @@ class FakeModel:
         self.bodies.append((stage, body))
         answer = self.answers[stage]
         content = answer.pop(0) if isinstance(answer, list) else answer
-        return {'choices': [{'message': {'content': content if isinstance(content, str) else json.dumps(content)}}]}
+        if content == 'CUT':  # stopped at the token budget, mid-answer
+            return {'choices': [{'message': {'content': '{"criteria": [{"crit'}, 'finish_reason': 'length'}]}
+        return {'choices': [{'message': {'content': content if isinstance(content, str) else json.dumps(content)}, 'finish_reason': 'stop'}]}
 
 
 class Engine(unittest.TestCase):
@@ -260,6 +262,17 @@ class Engine(unittest.TestCase):
         patch, omitted = engine.patch_view(self.repo, base, 10 ** 6)
         self.assertIn('+accent = 1', patch)
         self.assertEqual(omitted, [])
+
+    def test_an_answer_cut_off_at_the_budget_is_asked_again_with_more_room(self):
+        self.answers['final'] = ['CUT', 'CUT', FINAL]
+        self.assertEqual(self.request()['status'], 'delivered')
+        self.assertEqual([b['max_tokens'] for s, b in self.bodies if s == 'final'], [8192, 16384, 32768])
+        self.assertEqual(len([b for s, b in self.bodies if s == 'final'][-1]['messages']), 2)  # no cut-off answer replayed
+
+    def test_an_answer_that_never_fits_stops_with_a_reason(self):
+        self.answers['final'] = ['CUT'] * 4
+        with self.assertRaisesRegex(engine.EngineError, 'did not fit in 32768 tokens'):
+            self.request()
 
     def test_another_request_in_the_same_directory_is_refused_and_hybrid_waits_for_26d(self):
         self.request()

@@ -41,6 +41,7 @@ import modes  # noqa: E402
 REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
 MAX_STEPS = 6
 MAX_DEPENDENCIES = 8
+START_TOKENS, MAX_TOKENS = 8192, 32768  # answer budget per model call (reasoning included), doubled when cut off
 PATCH_LIMIT = 60000  # at least this many characters of the change shown to the final check (more with the model's context)
 
 INTENT = """You turn an owner's request for a change to a software repository into a precise brief. Answer with one
@@ -59,7 +60,7 @@ library); they are added before the first step.""" % (MAX_STEPS, MAX_DEPENDENCIE
 
 FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
 criteria and the full patch (file by file; "omitted_files" names files too large to show). Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
-"evidence": file and line in the patch, or why it is missing}], "decision": "accept" when every criterion is met, else
+"evidence": file and line in the patch, or why it is missing, at most two sentences}], "decision": "accept" when every criterion is met, else
 "reject", "summary": two sentences for the owner in plain words}. Criteria that only a running system can
 show (live data, timings, CI runs, a deployed address) are judged by the code that implements them: met when that
 code is in the patch, with the evidence naming what the owner should check after merging. A criterion that depends only on
@@ -71,15 +72,21 @@ class EngineError(RuntimeError):
 
 
 def ask_json(client, config, system, payload, check, phase):
-    """One JSON answer from the role's model; one corrective retry when it is malformed or fails CHECK."""
+    """One JSON answer from the role's model; one corrective retry when it is malformed or fails CHECK. An answer cut
+    off at the token budget (reasoning counts against it) is asked again with the budget doubled, up to MAX_TOKENS
+    (control-plane#1: the final check's answer stopped mid-JSON at 4,096 tokens)."""
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': payload}]
-    problem = None
-    for _ in range(2):
-        if problem:
-            messages.append({'role': 'user', 'content': f'Your answer was not usable: {problem}. Answer again with the JSON object only.'})
-        body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': 4096,
+    problem, tokens, corrections = None, START_TOKENS, 0
+    while True:
+        body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': tokens,
                 'reasoning_effort': config.get('reasoning', 'medium'), 'response_format': {'type': 'json_object'}}
-        content = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message'].get('content') or ''
+        choice = client.request('/v1/chat/completions', body, timeout=1800)['choices'][0]
+        content = choice['message'].get('content') or ''
+        if choice.get('finish_reason') == 'length':
+            if tokens >= MAX_TOKENS:
+                raise EngineError(f'{phase}: the answer did not fit in {MAX_TOKENS} tokens')
+            tokens *= 2
+            continue
         try:
             answer = json.loads(content)
             problem = check(answer)
@@ -87,8 +94,11 @@ def ask_json(client, config, system, payload, check, phase):
             problem = f'not JSON ({error})'
         if not problem:
             return answer
-        messages.append({'role': 'assistant', 'content': content[:4000]})
-    raise EngineError(f'{phase}: the model gave no usable answer ({problem})')
+        if corrections == 1:
+            raise EngineError(f'{phase}: the model gave no usable answer ({problem})')
+        corrections += 1
+        messages = messages + [{'role': 'assistant', 'content': content[:4000]},
+                               {'role': 'user', 'content': f'Your answer was not usable: {problem}. Answer again with the JSON object only.'}]
 
 
 def check_intent(answer):
