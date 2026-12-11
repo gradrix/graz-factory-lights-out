@@ -169,6 +169,12 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('--snapshot lab-now=', self.rig_log())
 
     def change(self, status, alive='dead', record=None):
+        if status.get('pr'):  # what the final check accepted; both test heads carry its files
+            import datetime
+            status = dict(status, head=status.get('head', 'abc1234'))
+            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            for sha in ('abc', 'abc1234'):
+                self.routes.setdefault(f'repos/o/lab/git/commits/{sha}', {'commit': {'tree': {'sha': 'T1'}, 'committer': {'date': now}}})
         (self.fake / 'change').write_text(json.dumps(status) + f'\n{alive}\n' + json.dumps(record or {}) + '\n')
 
     def test_a_change_request_starts_one_build_under_a_factory_lease_and_says_so_once(self):
@@ -325,9 +331,9 @@ class IssueLoop(unittest.TestCase):
         self.lab_change()
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
         self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'pending', 'total_count': 1}
-        self.routes['repos/o/lab/pulls/9']['created_at'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=30)).isoformat()
+        self.routes['repos/o/lab/git/commits/abc1234']['commit']['committer']['date'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=30)).isoformat()
         self.assertEqual(self.kinds(self.run_loop(), 1), [])  # half an hour: still waiting
-        self.routes['repos/o/lab/pulls/9']['created_at'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat()
+        self.routes['repos/o/lab/git/commits/abc1234']['commit']['committer']['date'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat()
         calls = self.run_loop()
         self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['stuck'], []))
         self.assertIn('did not run within an hour', self.posted(calls, 1)[0])
@@ -354,6 +360,23 @@ class IssueLoop(unittest.TestCase):
             self.routes['repos/o/lab/issues/1/comments'].append({'user': {'login': 'o'}, 'body': 'again'})
             self.run_loop()
         self.assertEqual(sum('request.py run' in l for l in self.rig_log().splitlines()), 2)
+
+    def test_only_the_files_the_final_check_accepted_merge_on_their_own(self):
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/git/commits/abc1234']['commit']['tree']['sha'] = 'T2'  # pushed to after the check
+        self.routes['repos/o/lab/git/commits/accepted'] = {'commit': {'tree': {'sha': 'T1'}, 'committer': {'date': '2026-01-01T00:00:00Z'}}}
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9', 'head': 'accepted'}, record={'summary': 'Dimmer.'})
+        calls = self.run_loop()
+        self.assertEqual((self.merges(calls), self.kinds(calls, 1)), ([], ['reply']))
+        self.assertIn('its files changed after the final check', self.posted(calls, 1)[0])
+
+    def test_a_commit_that_only_reruns_ci_keeps_the_files_and_merges(self):
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/pulls/9']['head']['sha'] = 'abc'  # new head, same tree as the accepted abc1234
+        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        self.assertEqual(len(self.merges(self.run_loop())), 1)
 
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()

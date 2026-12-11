@@ -190,7 +190,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   had no runner and their CI never ran. Checks still pending an hour after a pull request opened
   (`GFLO_CI_WAIT_S`) are reported as stuck instead of waited for. A reply to that note checks the same pull request
   again first (the cause is often outside the change: a runner, an image, a guard); a second checks failure of the same
-  run makes the next reply build anew. `pathguard.sh` guards every `gflo-factory`
+  run makes the next reply build anew. Only the files the final check accepted merge on their own: the pull request's
+  head must be that commit or carry the same tree (a commit that only re-runs CI does); the hour is counted from the
+  head commit. `pathguard.sh` guards every `gflo-factory`
   repository of the owner (default: `.forgejo/`, `.github/`, `.githooks/`, secrets files) and lets a Forgejo workflow
   written by the factory pass when every job runs on `untrusted` and it references no secret, no job token and no
   `pull_request_target` (decision 007); tests `tests/test_pathguard.py`.
