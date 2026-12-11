@@ -41,3 +41,41 @@ Every GPU user holds a **lease** from one tool on the rig, `gpu-lease` (`ops/gpu
 - Item-level checkpoints keep an interactive wait under about 10 minutes (longest coder item today: about 8 minutes).
 - The router's model can be unloaded on demand (`--models-max 1`; unload API checked in slice 28c).
 - Games on the rig are outside the lease; the owner can `gpu-lease run --class interactive -- sleep` to hold the GPU.
+
+## Update 2026-12-11: safe points between model calls, time slices (unit 28c)
+
+Observed: item-level checkpoints were too coarse. A features task in the model gate held the GPU about 40 minutes, so a
+factory question (control-plane#5) waited 14 minutes and could have waited the whole task (the first assumption above
+did not hold). The owner asked for switching between GPU tasks "little by little" instead of minutes or hours.
+
+Two ways were weighed (owner's choice 2026-12-11: "let's do B - and we could be back to A after I migrate from wsl to
+real linux installation"):
+
+- **A. Transparent freeze**: NVIDIA `cuda-checkpoint` suspends any CUDA process, moves its VRAM to host memory and
+  back. Works for programs that cannot be changed, but costs tens of seconds per 32 GB each way, needs RAM the rig
+  lacks when a 36 GB model is resident (54 GB total), and needs the native Linux driver: the rig runs the GPU under WSL2
+  (kernel 6.6 microsoft-standard-WSL2), where it is not available. Revisit after the move to native Linux, as a layer
+  under B for GPU programs without safe points.
+- **B. Cooperative safe points (chosen)**: every GPU job type gives the GPU away at points where its state lives in its
+  own process, not in VRAM. For LLM work that is between any two model calls: the conversation is the job's state, the
+  router reloads a model in 5-6 s (router log, 2026-12-11) and rebuilds the prompt cache from the resent text. For image
+  generation (28d) it will be between images or diffusion steps.
+
+What changed:
+
+- `gflo/gpu_turn.py` `safe_point()` runs before every model call made through `ModelWorker.request` (coder, reviewer,
+  researcher, planner, documents, ensemble), and explicitly in rolebench's preflight and the serving-speed probe
+  (outside its timed requests). Fast path: the job holds the GPU and nobody waits → only the state file is read.
+  Otherwise `gpu-lease checkpoint`, which now also waits when another process of the same job already gave the GPU away.
+- **Time slices**: equal-class holders take turns; after `GPU_LEASE_SLICE` seconds (default 1200) a holder gives way to
+  an equal waiter at its next safe point and goes behind it. A stricter waiter never waits for the slice, and the
+  holder it interrupted keeps its place.
+- **Pauses are not the job's time**: each pause is logged (`pauses.jsonl` in the lease directory, per lease id) and
+  subtracted: benchmark rows get `elapsed_s` without the pause and `paused_s` when paused (rolebench QA, researcher and
+  orchestrator items, `drive.py` tasks); the coder's 30-minute attempt budget and `drive.py`'s task limit are extended
+  by the pauses. Not subtracted: the rebuilt prompt cache after a pause (seconds); analyses can leave out rows with
+  `paused_s`.
+- Not covered: Harbor (public suites) runs its own agent, so it still gives way only between tasks.
+
+Expected wait for a factory question behind a benchmark: one model call plus a model reload (seconds to about two
+minutes), instead of up to a whole task.

@@ -29,6 +29,9 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+import sys  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from gflo import gpu_turn  # noqa: E402
 
 import research
 
@@ -200,17 +203,17 @@ def score(item, answer):
 
 
 def plan_row(client, config, item, snapshot, skill_text=''):
-    started = time.time()
+    started = gpu_turn.Timer()  # pauses for other GPU work are not the item's time (unit 28c)
     row = {'id': item['id'], 'scored': True, 'gold_files': len(item['gold_files'])}
     try:
         result = research.ask(client, config, item, research.Tools({item['id']: snapshot}), skill_text,
                               system=SYSTEM, specs=SPECS, final_turn=True)
     except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
-        row.update(scored=False, error=str(error)[:300], elapsed_s=round(time.time() - started, 1))
+        row.update(scored=False, error=str(error)[:300], **started.stamp())
         return row
     row.update(result)
     row.update(score(item, result['answer']))
-    row['elapsed_s'] = round(time.time() - started, 1)
+    row.update(started.stamp())
     return row
 
 

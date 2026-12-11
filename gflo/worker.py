@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import gpu_turn
 from .observe import redact_json
 from .review import assess_question
 
@@ -68,6 +69,8 @@ class ModelWorker:
         self.sandbox.observe = observer
 
     def request(self, path, body=None, timeout=300, *, max_response_bytes=None):
+        if body is not None:  # a safe point: the GPU may change hands between model calls (unit 28c)
+            gpu_turn.safe_point()
         headers = {'Content-Type': 'application/json'}
         if self.config.get('api_key_file'):
             key = Path(self.config['api_key_file']).expanduser().read_text().strip()
@@ -139,7 +142,7 @@ class ModelWorker:
         aids = self.navigation
         tools = self.tools if aids['map'] and maps(task) else TOOLS
         max_turns = aids['max_turns'] or task['max_turns']
-        started = time.monotonic()
+        started, paused_at = time.monotonic(), gpu_turn.paused()
         repeats = {}
         calls_total = 0
         malformed = streak = 0  # streak: consecutive unparseable calls, each retried with a doubled output budget
@@ -148,7 +151,7 @@ class ModelWorker:
             if aids['checkpoint'] and turn == aids['checkpoint'] + 1 and tree_state(workspace) == unchanged:
                 record({'event': 'checkpoint', 'turn': turn})
                 messages.append({'role': 'user', 'content': CHECKPOINT.format(turns=aids['checkpoint'])})
-            remaining = 1800 - (time.monotonic() - started)
+            remaining = 1800 - (time.monotonic() - started - (gpu_turn.paused() - paused_at))  # GPU given away: not ours
             if remaining <= 0:
                 return {'summary': '30-minute attempt budget exhausted', 'turns': turn - 1, 'limited': True}
             reasoning = self.config.get('reasoning', 'none')
@@ -196,8 +199,9 @@ class ModelWorker:
                              if k in ('role', 'content', 'tool_calls', 'reasoning_content', 'reasoning')})
             if not calls:
                 return {'summary': message.get('content') or '', 'turns': turn,
-                        'tool_calls': calls_total, 'elapsed_s': time.monotonic() - started,
-                        'finish_reason': choice.get('finish_reason')}
+                        'tool_calls': calls_total,
+                        'elapsed_s': time.monotonic() - started - (gpu_turn.paused() - paused_at),
+                        'paused_s': gpu_turn.paused() - paused_at, 'finish_reason': choice.get('finish_reason')}
             for call in calls:
                 calls_total += 1
                 name = call.get('function', {}).get('name')

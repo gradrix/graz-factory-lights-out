@@ -66,8 +66,11 @@ def by_turn(entry):
 
 
 class Gpu:
-    def __init__(self, root, clock=time.time, alive=pid_alive, hook=None, starts=proc_start):
+    def __init__(self, root, clock=time.time, alive=pid_alive, hook=None, starts=proc_start, slice_s=None):
         self.root = Path(root)
+        # equal-class holders take turns: after holding this long, a holder gives way to an equal waiter at its next
+        # safe point and goes behind it (unit 28c); 0 = never
+        self.slice_s = float(os.environ.get('GPU_LEASE_SLICE', '1200')) if slice_s is None else slice_s
         self.root.mkdir(parents=True, exist_ok=True)
         self.file = self.root / 'state.json'
         self.clock, self.alive, self.hook, self.starts = clock, alive, hook, starts
@@ -143,6 +146,7 @@ class Gpu:
                 state['holder']['nested'].append(mine)
             elif state['holder'] is None and min(state['waiting'], key=by_turn) is mine:
                 state['holder'] = mine
+                mine['granted'] = self.clock()
             else:
                 return False
             state['waiting'].remove(mine)
@@ -187,7 +191,14 @@ class Gpu:
         holder = state['holder']
         if not holder or holder['id'] != lid:
             return False
-        return any(RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting'])
+        return self._due(holder, state['waiting'])
+
+    def _due(self, holder, waiting):
+        """A stricter request waits, or an equal one and the holder's time slice is used up."""
+        if any(RANK[w['cls']] < RANK[holder['cls']] for w in waiting):
+            return True
+        used = self.clock() - holder.get('granted', self.clock())
+        return bool(self.slice_s) and used >= self.slice_s and any(w['cls'] == holder['cls'] for w in waiting)
 
     def yield_turn(self, lid, waiter_pid=None):
         """Give the GPU to a stricter waiter, keeping this lease's place in line; False when nobody stricter waits or
@@ -195,9 +206,10 @@ class Gpu:
         ttl when none is given."""
         with self._state() as state:
             holder = state['holder']
-            if not holder or holder['id'] != lid or holder['nested'] or not any(
-                    RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting']):
+            if not holder or holder['id'] != lid or holder['nested'] or not self._due(holder, state['waiting']):
                 return False
+            if not any(RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting']):
+                holder['ts'] = self.clock()  # a used-up slice: behind the equal waiters (strict yields keep their place)
             if holder['ttl']:
                 holder['pid'] = waiter_pid
                 holder['pstart'] = self.starts(waiter_pid) if waiter_pid is not None else None
@@ -266,8 +278,10 @@ def main(argv=None):
         return 0
     if args.cmd == 'checkpoint':
         # if this process dies while waiting, the `run` that holds the lease takes its turn back for it
-        if parent and gpu.yield_turn(parent, waiter_pid=os.getpid()):
-            say('giving way to a stricter request')
+        # gives way when due, or waits too when another process of this job already gave the GPU away (safe points
+        # before every model call, unit 28c, can run in several processes of one job)
+        if parent and (gpu.yield_turn(parent, waiter_pid=os.getpid()) or gpu.waiting(parent)):
+            say('giving way to another request')
             try:
                 gpu.wait(parent, poll)
             except LeaseLost:

@@ -59,6 +59,7 @@ import research  # noqa: E402
 import plan  # noqa: E402
 from gflo.review import SYSTEM as REVIEW_SYSTEM, MalformedVerdict, complete, review_schema, validate  # noqa: E402
 from gflo.worker import ModelWorker, skill_prompt  # noqa: E402
+from gflo import gpu_turn  # noqa: E402
 
 
 def cell_config(base, registry, model, role, arm):
@@ -119,6 +120,7 @@ def claim(out, registry, models, base, inputs=None):
 
 def preflight(config):
     """One short request with the cell's model and reasoning level; raises with the server's message on refusal."""
+    gpu_turn.safe_point()  # it bypasses ModelWorker, so it takes its own safe point (unit 28c)
     body = json.dumps({'model': config['model'], 'messages': [{'role': 'user', 'content': 'Reply with OK.'}],
                        'max_tokens': 16, 'reasoning_effort': config['reasoning']}).encode()
     key = Path(config['api_key_file']).expanduser().read_text().strip()
@@ -178,7 +180,7 @@ def qa_row(client, config, item_id, item, skill=None):
     """One review request for one item; the verdict is checked like the factory's reviewer checks it. SKILL replaces the
     config's skill text (micro-skill search, ops/benchmark/skillsearch.py). The row keeps the verdict for failure analysis
     (rows stay on the rig: items come from private repositories)."""
-    started = time.time()
+    started = gpu_turn.Timer()  # pauses for other GPU work are not the item's time (unit 28c)
     row = {'id': item_id, 'label': item['label'], 'scored': True, 'malformed': False, 'decision': None, 'located': False}
     payload = json.dumps({'objective': item['objective'], 'patch': item['patch'], 'files': item['files']})
     try:
@@ -195,7 +197,7 @@ def qa_row(client, config, item_id, item, skill=None):
         row.update(malformed=True, reason=str(error)[:120])
     except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
         row.update(scored=False, error=str(error)[:300])
-    row['elapsed_s'] = round(time.time() - started, 1)
+    row.update(started.stamp())
     return row
 
 

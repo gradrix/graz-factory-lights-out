@@ -25,6 +25,9 @@ import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
+import sys  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from gflo import gpu_turn  # noqa: E402
 
 MAX_CALLS = 24
 GREP_SECONDS = 10
@@ -535,21 +538,21 @@ def forced_answer(client, config, messages, specs, calls, well, idle):
 
 
 def research_row(client, config, item, tools, skill_text='', fetch_json=None):
-    started = time.time()
+    started = gpu_turn.Timer()  # pauses for other GPU work are not the item's time (unit 28c)
     row = {'id': item['id'], 'kind': item['kind'], 'scored': True}
     try:
         row.update(ask(client, config, item, tools, skill_text))
     except Exception as error:  # transport errors and timeouts: unscored, asked again on a rerun
-        row.update(scored=False, error=str(error)[:300], elapsed_s=round(time.time() - started, 1))
+        row.update(scored=False, error=str(error)[:300], **started.stamp())
         return row
     try:
         truth = item['answer'] if 'answer' in item else oracle(item, fetch_json or zone_json)
     except Exception as error:  # the oracle failed: the item is not scored, the answer kept
-        row.update(scored=False, error=f'oracle: {str(error)[:200]}', elapsed_s=round(time.time() - started, 1))
+        row.update(scored=False, error=f'oracle: {str(error)[:200]}', **started.stamp())
         return row
     row['correct'], row['f1'] = score(item, row['answer'], truth)
     row['truth'] = truth if 'answer' not in item else None  # oracle answers are kept (they change over time)
-    row['elapsed_s'] = round(time.time() - started, 1)
+    row.update(started.stamp())
     return row
 
 

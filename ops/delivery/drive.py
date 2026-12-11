@@ -21,6 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from gflo import gpu_turn  # noqa: E402  (GPU pauses are not the task's time, unit 28c)
 from gflo.overnight import FINAL  # noqa: E402
 from ops.delivery.tasks import score, score_tree  # noqa: E402
 
@@ -72,7 +73,7 @@ def run(args, commit, arm):
     else:
         command = [sys.executable, '-m', 'gflo', '--state', str(state), '--config', str(config), 'run',
                    str(Path(args.tasks) / commit / 'task.json'), '--environment', environment, '--environment-store', args.store]
-    started = time.monotonic()
+    started, wall = time.monotonic(), time.time()
     log = Path(args.state) / 'logs' / f'{commit}-{arm}.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('w') as output:
@@ -80,9 +81,16 @@ def run(args, commit, arm):
         process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, cwd=Path(__file__).resolve().parents[2],
                                    start_new_session=True)
         limit = args.timeout * (len(json.loads(Path(args.steps).read_text())[commit]) if arm == 'queued' else 1)
-        try:
-            exit_code = process.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
+        exit_code = None
+        while exit_code is None:  # the limit counts the task's own time: GPU pauses for other work (unit 28c) extend it
+            left = limit + gpu_turn.paused_between(wall, time.time()) - (time.monotonic() - started)
+            if left <= 0:
+                break
+            try:
+                exit_code = process.wait(timeout=min(left, 60))
+            except subprocess.TimeoutExpired:
+                pass
+        if exit_code is None:
             exit_code = 'timeout'
             try:
                 os.killpg(process.pid, signal.SIGINT)  # gflo records the interruption and stops its sandbox
@@ -92,8 +100,11 @@ def run(args, commit, arm):
                 process.wait()
             except ProcessLookupError:  # it exited as the limit fired
                 process.wait()
-    elapsed = round(time.monotonic() - started, 1)
+    paused = round(gpu_turn.paused_between(wall, time.time()), 1)
+    elapsed = round(time.monotonic() - started - paused, 1)
     row = {'commit': commit, 'arm': arm, 'exit_code': exit_code, 'elapsed_s': elapsed, 'scored': False}
+    if paused:
+        row['paused_s'] = paused
     if arm == 'queued':
         if not (queue / 'queue.json').exists():
             return dict(row, run=None)

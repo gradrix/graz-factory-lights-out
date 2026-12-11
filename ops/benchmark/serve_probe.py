@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from gflo import gpu_turn  # noqa: E402
 
 PROMPT, ANSWER, TIMEOUT_S = 52000, 4096, 900  # largest screen QA prompt; review.py max_tokens; rolebench qa_row timeout
 ITEMS, BUDGET_H = 70, 14
@@ -62,6 +63,7 @@ def speed(out, models, ask=ask):
     seconds = {}
     for model in models:
         try:
+            gpu_turn.safe_point()  # before the load and the timed answer, never inside them (unit 28c)
             ask({'model': model, 'messages': [{'role': 'user', 'content': 'Reply with OK.'}], 'max_tokens': 8})  # load
             answer = ask({'model': model, 'max_tokens': 256, 'temperature': 0, 'cache_prompt': False, 'messages': [
                 {'role': 'user', 'content': filler + '\nDescribe the entries above in detail.'}]})
@@ -139,6 +141,7 @@ def verdicts(items_dir, out, models, count=8):
                     item = items[name]
                     client = Capture(model)
                     complete(client, SYSTEM + rolebench.QA_SCOPE, json.dumps({k: item[k] for k in ('objective', 'patch', 'files')}), 'qa')
+                    gpu_turn.safe_point()  # outside the timed request (unit 28c)
                     started = time.time()
                     try:
                         row = sizes(ask(arm_body(client.body, change, review_schema(item['files']))))
