@@ -142,6 +142,11 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).
   The loop runs this checkout's working tree: stop `gflo-issues.timer` while editing it (an unfinished edit went live
   on 2026-12-11 and started a build with code the rig did not have).
+  Every plan ends with an `end-to-end` step the engine appends: a test that starts the program as its README documents
+  (a real process, no backing systems, the project's own code not mocked) and exercises each acceptance criterion a
+  running program can show; failures are fixed in the code (control-plane#1: the final check read the code and
+  accepted, and `/api/services` returned 500 when the app was started). Packages the factory declares must exist on
+  PyPI with a first release at least 90 days old (`package_problems`); otherwise the planner chooses again.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

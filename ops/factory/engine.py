@@ -56,14 +56,16 @@ self-contained instruction for that step, naming files or functions when known}]
 leave the test suite passing and should change only a few files. Order them so each builds on the ones before.
 Steps cannot change dependency manifests (pyproject.toml, requirements*.txt): list in "dependencies" every third-party
 package the whole change needs that the project does not declare yet (at most %d; [] when none; prefer the standard
-library); they are added before the first step.""" % (MAX_STEPS, MAX_DEPENDENCIES)
+library); they are added before the first step. A last step that adds an end-to-end test running the program as its
+user would is appended automatically: do not plan one.""" % (MAX_STEPS, MAX_DEPENDENCIES)
 
 FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
 criteria and the full patch (file by file; "omitted_files" names files too large to show). Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
 "evidence": file and line in the patch, or why it is missing, at most two sentences}], "decision": "accept" when every criterion is met, else
-"reject", "summary": two sentences for the owner in plain words}. Criteria that only a running system can
-show (live data, timings, CI runs, a deployed address) are judged by the code that implements them: met when that
-code is in the patch, with the evidence naming what the owner should check after merging. A criterion that depends only on
+"reject", "summary": two sentences for the owner in plain words}. The patch includes an end-to-end test that runs the
+program as its user would; it passed. Criteria a running program shows are judged by that test: met only when it
+exercises them. Criteria that need systems absent here (live data, CI runs, a deployed address) are judged by the code
+that implements them, with the evidence naming what to check after merging. A criterion that depends only on
 files in "omitted_files" is not met: say "omitted" in its evidence."""
 
 
@@ -134,6 +136,51 @@ REQUIREMENT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,60}(\[[A-Za-z0-9,._-]{1,6
                          r'( ?(==|>=|<=|~=|!=|<|>) ?[A-Za-z0-9.*+!_-]{1,30}( ?, ?(==|>=|<=|~=|!=|<|>) ?[A-Za-z0-9.*+!_-]{1,30})*)?')
 FIXED = ('Dependency manifests (pyproject.toml, requirements*.txt) are fixed during this step: do not edit them. '
          'Third-party packages available: {}.')
+
+
+E2E_ID = 'end-to-end'
+E2E = ('Add or extend an end-to-end test (tests/test_end_to_end.py) that uses the change the way its user would: start '
+       'the program exactly as the README or the entry point documents it (a real process: server, command line or '
+       'script), with no backing systems available unless the project documents fakes for them, and exercise every '
+       'acceptance criterion that a running program can show (for a web app: request every page and API route and '
+       'require no server error). Do not mock or patch the project\'s own code. When the test finds a failure, fix the '
+       'code, not the test. Acceptance criteria:\n{}')
+PACKAGE_MIN_DAYS = 90  # a package the factory adds must have been on PyPI this long (typosquats, fresh malicious uploads)
+
+
+def package_problems(requirements, fetch=None):
+    """Why packages the factory wants to add are refused (None when all may be added): each must exist on PyPI and
+    have its first release at least PACKAGE_MIN_DAYS old. FETCH(name) gives PyPI's JSON for a project, or None."""
+    import datetime
+    import urllib.error
+    import urllib.request
+
+    def pypi(name):
+        try:
+            with urllib.request.urlopen(f'https://pypi.org/pypi/{name}/json', timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+    fetch = fetch or pypi
+    problems = []
+    for requirement in requirements:
+        name = requirement_name(requirement)
+        data = fetch(name)
+        if data is None:
+            problems.append(f'{name} is not on PyPI')
+            continue
+        uploads = [f['upload_time_iso_8601'] for files in data.get('releases', {}).values() for f in files
+                   if f.get('upload_time_iso_8601')]
+        first = min(uploads, default=None)
+        if first is None:
+            problems.append(f'{name} has no released files')
+            continue
+        age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(first.replace('Z', '+00:00'))).days
+        if age < PACKAGE_MIN_DAYS:
+            problems.append(f'{name} first appeared on PyPI {age} days ago (at least {PACKAGE_MIN_DAYS} needed)')
+    return ('packages refused: ' + '; '.join(problems) + '. Choose established packages or the standard library') if problems else None
 
 
 def requirement_name(text):
@@ -315,8 +362,13 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
     if 'plan' not in record.data:
         client, local = role('planner')
         brief = {k: intent[k] for k in ('objective', 'acceptance', 'out_of_scope') if k in intent}
-        record.save('plan', ask_json(client, local, PLAN, json.dumps({'change': brief, 'files': tree(repo)}),
-                                     check_plan, 'plan'))
+        plan = ask_json(client, local, PLAN, json.dumps({'change': brief, 'files': tree(repo)}),
+                        lambda a: check_plan(a) or package_problems([d.strip() for d in a.get('dependencies', [])]), 'plan')
+        # every change ends with a test that runs it as its user would (control-plane#1: the final check read the
+        # code and accepted, and the main page's API returned a server error when the app was started)
+        plan['steps'] = [s for s in plan['steps'] if s['id'] != E2E_ID] + [
+            {'id': E2E_ID, 'objective': E2E.format('\n'.join('- ' + c for c in intent['acceptance']))}]
+        record.save('plan', plan)
     steps = record.data['plan']['steps']
     if 'dependencies' not in record.data:
         wanted = [d.strip() for d in record.data['plan'].get('dependencies', [])]
@@ -394,7 +446,8 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
                     'files': tree(integration if integration.exists() else repo)}
         used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
         client, local = role('planner')
-        answer = ask_json(client, local, REPAIR, json.dumps(evidence), lambda a: check_repair(a, used), 'repair')
+        answer = ask_json(client, local, REPAIR, json.dumps(evidence), lambda a: check_repair(a, used) or (
+            None if a.get('action') == 'ask' else package_problems([d.strip() for d in a.get('dependencies', [])])), 'repair')
         repair = {'after': last['queue'], 'failed_step': failed, 'diagnosis': answer['diagnosis'], 'action': answer['action']}
         if answer['action'] == 'ask':
             record.save('repairs', repairs + [repair])

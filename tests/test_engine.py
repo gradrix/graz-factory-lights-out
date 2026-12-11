@@ -1,11 +1,13 @@
 """Request → steps engine (unit 26b, ops/factory/engine.py): a fake model drives a 3-step request end to end through
 the real change queue (with the queue tests' stand-in for `gflo run`); a failing step stops integration; the record
 replays the run; a rerun continues without asking the model again."""
+import datetime
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +58,12 @@ class Engine(unittest.TestCase):
         self.objectives, self.bodies = [], []
         self.answers = {'intent': INTENT, 'plan': PLAN, 'final': FINAL}
         self.config = {'model': 'local-a', 'review_model': 'local-b'}
+        self.refused = {}  # PyPI stand-in: package name -> why it is refused
+        real = self.real_package_problems = engine.package_problems
+        patcher = mock.patch.object(engine, 'package_problems', lambda reqs, fetch=None: real(reqs, fetch=lambda n: None if n in self.refused else
+                                    {'releases': {'1': [{'upload_time_iso_8601': '2020-01-01T00:00:00Z'}]}}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def run_steps(self, verdicts=()):
         verdicts = iter(verdicts)
@@ -83,9 +91,12 @@ class Engine(unittest.TestCase):
     def test_a_three_step_request_is_delivered_end_to_end(self):
         record = self.request()
         self.assertEqual(record['status'], 'delivered')
-        self.assertEqual(record['steps']['committed'], 3)
+        self.assertEqual(record['steps']['committed'], 4)  # the plan's three steps, then the end-to-end test
+        self.assertEqual([s['id'] for s in record['plan']['steps']], ['parse', 'store', 'show', 'end-to-end'])
+        self.assertIn('start the program exactly as the README', self.objectives[-1])
+        self.assertIn('- notes.txt names parse, store and show', self.objectives[-1])  # the criteria it exercises
         clone = self.root / 'out' / 'queue' / 'integration'
-        self.assertEqual((clone / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\n')
+        self.assertTrue((clone / 'notes.txt').read_text().startswith('base\nadd parse\nadd store\nadd show\n'))
         self.assertIn('+add show', (self.root / 'out' / 'queue' / 'feature.patch').read_text())
         # each stage at its role slot: intent and plan with the coder's model, final acceptance with the reviewer
         self.assertEqual(self.log, [('intent', 'local-a', 'high'), ('plan', 'local-a', 'high'), ('final', 'local-b', 'low')])
@@ -193,7 +204,7 @@ class Engine(unittest.TestCase):
         self.request()
         text = engine.show(self.root / 'out')
         for expected in ('# Request: delivered', 'Notes list the three parts.', '1. `parse`: add parse',
-                         '3 of 3 committed.', 'Decision: accept', 'met: notes.txt names parse'):
+                         '4 of 4 committed.', 'Decision: accept', 'met: notes.txt names parse'):
             self.assertIn(expected, text)
         stages = [json.loads(line)['stage'] for line in (self.root / 'out' / 'events.jsonl').read_text().splitlines()]
         self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'base', 'steps', 'integration', 'final', 'outcome'])
@@ -231,10 +242,10 @@ class Engine(unittest.TestCase):
         self.assertEqual(record['status'], 'delivered')
         evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
         self.assertEqual(evidence['final_check']['unmet'][0]['evidence'], 'no show')
-        self.assertEqual(evidence['accepted'], ['parse', 'store', 'show'])
+        self.assertEqual(evidence['accepted'], ['parse', 'store', 'show', 'end-to-end'])
         repair = record['repairs'][0]
         self.assertEqual((repair['failed_step'], repair['final_check']['decision'], repair['queue']), ('final check', 'reject', 'queue-r1'))
-        self.assertEqual((Path(record['integration']) / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\nadd wiring\n')
+        self.assertTrue((Path(record['integration']) / 'notes.txt').read_text().endswith('add wiring\n'))
         self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'final', 'repair', 'final'])
         brief = json.loads(next(b for s, b in self.bodies if s == 'final')['messages'][1]['content'])
         self.assertEqual(brief['omitted_files'], [])  # the check is told what it was not shown
@@ -290,6 +301,31 @@ class Engine(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'p'], check=True)
 
+    def test_packages_missing_or_new_on_pypi_are_refused_and_the_planner_chooses_again(self):
+        self.project()
+        self.refused = {'flaskk'}
+        self.answers['plan'] = [dict(PLAN, dependencies=['flaskk']), dict(PLAN, dependencies=['flask'])]
+        record = engine.run_request('List the parts.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(), add_dependencies=True)
+        self.assertEqual((record['status'], record['dependencies']), ('delivered', ['flask']))
+        retry = [b for s, b in self.bodies if s == 'plan'][1]['messages'][-1]['content']
+        self.assertIn('flaskk is not on PyPI', retry)
+
+    def test_package_age_and_existence_rules(self):
+        def fetch(name):
+            days = {'old': 400, 'fresh': 10, 'edge': 91}
+            if name == 'empty':
+                return {'releases': {'1': []}}
+            if name not in days:
+                return None
+            when = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days[name])).isoformat()
+            return {'releases': {'1': [{'upload_time_iso_8601': when}], '0': [{'upload_time_iso_8601': '2099-01-01T00:00:00Z'}]}}
+        self.assertIsNone(self.real_package_problems(['old>=1', 'Edge[extra]'], fetch=fetch))
+        problem = self.real_package_problems(['fresh', 'ghost', 'empty'], fetch=fetch)
+        for part in ('fresh first appeared on PyPI 10 days ago', 'ghost is not on PyPI', 'empty has no released files'):
+            self.assertIn(part, problem)
+
     def test_packages_the_plan_needs_are_declared_before_the_steps_and_the_steps_are_told(self):
         self.project()
         self.answers['plan'] = dict(PLAN, dependencies=['flask>=3', 'pytest'])
@@ -299,7 +335,7 @@ class Engine(unittest.TestCase):
         self.assertEqual((record['status'], record['dependencies']), ('delivered', ['flask>=3', 'pytest']))
         clone = self.root / 'out' / 'queue' / 'integration'
         self.assertIn('dependencies = ["flask>=3", "pytest"]', (clone / 'pyproject.toml').read_text())
-        self.assertEqual(len(self.objectives), 3)
+        self.assertEqual(len(self.objectives), 4)
         for objective in self.objectives:
             self.assertIn('do not edit them. Third-party packages available: flask>=3, pytest.', objective)
         self.assertIn('Packages declared for the change: flask>=3, pytest', engine.show(self.root / 'out'))
