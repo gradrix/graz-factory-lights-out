@@ -23,7 +23,8 @@ class Resolve(unittest.TestCase):
             'endpoint': 'e', 'model': 'qwen4-35b', 'reasoning': 'high',
             'review_model': 'flash-next-coder', 'review_reasoning': 'low'})
         self.assertEqual(modes.role_config({'endpoint': 'e', 'model': 'qwen4-35b'}, REGISTRY, 'coder'),
-                         {'endpoint': 'e', 'model': 'qwen4-35b', 'reasoning': 'high'})
+                         {'endpoint': 'e', 'model': 'qwen4-35b', 'reasoning': 'high',  # self-review at its own level,
+                          'review_model': 'qwen4-35b', 'review_reasoning': 'high'})  # as job 146's self arm sets it
 
     def test_roles_override_the_defaults_and_unregistered_levels_fall_back_to_the_base(self):
         slots = modes.resolve({'model': 'qwen4-35b', 'reasoning': 'low', 'roles': {'researcher': 'plain'}}, REGISTRY)

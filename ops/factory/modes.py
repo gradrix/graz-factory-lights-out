@@ -63,6 +63,8 @@ def role_config(config, registry, role):
     out = {k: v for k, v in config.items() if k not in ('mode', 'roles', 'review_model', 'review_reasoning')}
     out.update(model=slot.model, reasoning=slot.reasoning)
     qa = slots['qa']  # the coder's reviewer is the qa slot; a hosted qa reviews outside the worker
-    if role == 'coder' and qa.kind == 'local' and qa.model != slot.model:
+    if role == 'coder' and qa.kind == 'local':
+        # always the reviewer's own level: unset, review.py falls back to "medium", which qwen4-35b refuses (first
+        # live change build, control-plane#1, 2026-12-11)
         out.update(review_model=qa.model, review_reasoning=qa.reasoning)
     return out
