@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""Image service (unit 28d, decision 019): a prompt in, a photo in an Immich album out, the GPU taken at top priority.
+
+Runs in the `gflo-image` container on the rig (ops/image/launch.py); https://image.ts.vpn.lmgx.site reaches it over the
+mesh only. One worker thread:
+
+  queued -> waiting_gpu -> generating -> uploading -> done          (failed / upload_failed end a job)
+
+`waiting_gpu`: an `interactive` lease of kind `media` (ops/gpu/lease.py). Interactive is the strictest class, so a
+benchmark gives way at its next safe point and a factory run waits; the lease hook (ops/gpu/router_unload.py) frees the
+router's VRAM first. The lease is held while the queued images are made, the pipeline is unloaded, the lease is released,
+then the photos are uploaded (an Immich outage never holds the GPU). A lease that cannot be renewed stops the job.
+
+HTTP (all JSON except / and the image bytes):
+  GET  /                      the page          GET /health            {"ok": true, ...}
+  GET  /api/presets           presets and sizes GET /api/jobs          newest first (the last 50)
+  POST /api/generate          {prompt, preset?, size?, seed?} -> 202 {id, ...}
+  GET  /api/jobs/ID           one job           GET /api/jobs/ID/image the PNG (kept for the last 50 jobs)
+  POST /api/jobs/ID/retry     upload again after `upload_failed`
+
+Only the mesh reaches it, and a browser on the mesh must not be steerable by another site: the Host header must be a
+known name (DNS rebinding) and a POST must come from the page itself (Origin) as JSON.
+Environment: IMAGE_BIND (default 100.64.0.5), IMAGE_PORT (18200), IMAGE_HOSTS (extra allowed Host names),
+IMAGE_DATA (/data), IMAGE_PRESETS, IMMICH_URL, IMMICH_API_KEY, IMMICH_ALBUM (default "Generated"), GPU_LEASE_CMD
+(default "python3 /opt/gpu/lease.py"), IMAGE_LEASE_WAIT_S (7200), IMAGE_LEASE_TTL_S (120).
+"""
+import json
+import os
+import queue
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PUBLIC_HOST = 'image.ts.vpn.lmgx.site'
+MAX_PROMPT = 2000
+MAX_PENDING = 20
+KEEP = 50
+LOST = 75  # gpu-lease exit code: the lease vanished
+FINAL = ('done', 'failed', 'upload_failed')
+
+
+class Refused(Exception):
+    """A request that cannot be served; .code is the HTTP status."""
+
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code = code
+
+
+class LeaseLost(Exception):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def load_presets(path=None):
+    data = json.loads(Path(path or os.environ.get('IMAGE_PRESETS') or HERE / 'presets.json').read_text())
+    for name, preset in data['presets'].items():
+        if not (isinstance(preset.get('steps'), int) and 1 <= preset['steps'] <= 100 and isinstance(preset.get('cfg'), (int, float))):
+            raise ValueError(f'preset {name}: steps (1-100) and cfg are required')
+    for size in data['sizes']:
+        if not re.fullmatch(r'\d{3,4}x\d{3,4}', size):
+            raise ValueError(f'size {size!r} is not WIDTHxHEIGHT')
+    if data['default_preset'] not in data['presets'] or data['default_size'] not in data['sizes']:
+        raise ValueError('default preset or size is not listed')
+    return data
+
+
+# ---------------------------------------------------------------- the GPU lease
+
+class Lease:
+    """The `gpu-lease` command (ops/gpu/lease.py): acquire waits for the turn, a thread renews, release gives it back."""
+
+    def __init__(self, command, ttl=120, wait_s=7200, renew_every=None, popen=subprocess.Popen, run=subprocess.run):
+        self.command, self.ttl, self.wait_s = shlex.split(command), ttl, wait_s
+        self.renew_every = renew_every or max(ttl / 4, 0.5)
+        self.popen, self.run = popen, run
+        self.id, self.lost, self._stop = None, False, threading.Event()
+
+    def acquire(self, name):
+        process = self.popen([*self.command, 'acquire', '--name', name, '--class', 'interactive', '--kind', 'media',
+                              '--ttl', str(self.ttl), '--wait-max', str(self.wait_s)], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        out, err = process.communicate()
+        if process.returncode != 0 or not out.strip():
+            reason = (err or '').strip().splitlines()[-1:] or [f'exit {process.returncode}']
+            raise LeaseLost(f'the GPU was not granted: {reason[0]}')
+        self.id, self.lost = out.strip().splitlines()[-1], False
+        self._stop.clear()
+        threading.Thread(target=self._renew, daemon=True).start()
+
+    def _renew(self):
+        while not self._stop.wait(self.renew_every):
+            result = self.run([*self.command, 'renew', self.id], capture_output=True)
+            if result.returncode != 0:
+                self.lost = True
+                return
+
+    def release(self):
+        self._stop.set()
+        if self.id:
+            self.run([*self.command, 'release', self.id], capture_output=True)
+        self.id = None
+
+    def check(self):
+        if self.lost:
+            raise LeaseLost('the GPU lease was lost while generating')
+
+
+# ---------------------------------------------------------------- Immich
+
+class Immich:
+    """Upload a photo and put it in an album (Immich API, key needs asset.upload, album.create, album.read, albumAsset.create)."""
+
+    def __init__(self, url, key, album, opener=urllib.request.urlopen):
+        self.url, self.key, self.album, self.open = url.rstrip('/'), key, album, opener
+        self._album_id = None
+
+    def _call(self, method, path, body=None, content_type='application/json', timeout=120):
+        data = body if isinstance(body, bytes) else (None if body is None else json.dumps(body).encode())
+        request = urllib.request.Request(f'{self.url}/api{path}', data=data, method=method,
+                                         headers={'x-api-key': self.key, 'Accept': 'application/json',
+                                                  **({'Content-Type': content_type} if data is not None else {})})
+        try:
+            with self.open(request, timeout=timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            detail = error.read(300).decode('utf-8', 'replace')
+            raise RuntimeError(f'Immich {method} {path} answered {error.code}: {detail}') from error
+        except (urllib.error.URLError, OSError) as error:
+            raise RuntimeError(f'Immich {method} {path} failed: {error}') from error
+
+    def upload(self, filename, png, created):
+        boundary = uuid.uuid4().hex
+        parts = []
+        for name, value in (('fileCreatedAt', created), ('fileModifiedAt', created)):
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="assetData"; filename="{filename}"\r\n'
+                     f'Content-Type: image/png\r\n\r\n'.encode() + png + b'\r\n')
+        parts.append(f'--{boundary}--\r\n'.encode())
+        reply = self._call('POST', '/assets', b''.join(parts), f'multipart/form-data; boundary={boundary}', timeout=300)
+        return reply['id']
+
+    def album_id(self):
+        if self._album_id:
+            return self._album_id
+        for album in self._call('GET', '/albums'):
+            if album.get('albumName') == self.album:
+                self._album_id = album['id']
+                return self._album_id
+        return None
+
+    def add_to_album(self, asset_id):
+        album = self.album_id()
+        if album is None:
+            self._album_id = self._call('POST', '/albums', {'albumName': self.album, 'assetIds': [asset_id]})['id']
+            return self._album_id
+        for result in self._call('PUT', f'/albums/{album}/assets', {'ids': [asset_id]}):
+            if result.get('success') is False and result.get('error') != 'duplicate':
+                raise RuntimeError(f'Immich did not add the photo to the album: {result.get("error")}')
+        return album
+
+    def publish(self, filename, png, created):
+        """(asset id, album id). An asset that was uploaded stays; a retry after a failed album step finds it as a duplicate."""
+        asset = self.upload(filename, png, created)
+        return asset, self.add_to_album(asset)
+
+    def asset_link(self, asset_id):
+        return f'{self.url}/photos/{asset_id}'
+
+
+# ---------------------------------------------------------------- the service
+
+class Service:
+    def __init__(self, data_dir, presets, lease, immich, generator, pending_limit=MAX_PENDING):
+        self.data, self.presets, self.lease, self.immich, self.generator = Path(data_dir), presets, lease, immich, generator
+        self.out = self.data / 'out'
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.log_file = self.data / 'jobs.jsonl'
+        self.limit = pending_limit
+        self.jobs, self.lock, self.queue = {}, threading.RLock(), queue.Queue()
+        self.stopped = threading.Event()
+        self._recover()
+
+    # persistence: every state change is one line; the last line of a job wins
+    def _save(self, job):
+        with self.lock:
+            with open(self.log_file, 'a') as log:
+                log.write(json.dumps(job) + '\n')
+
+    def _recover(self):
+        if self.log_file.exists():
+            for line in self.log_file.read_text().splitlines():
+                try:
+                    job = json.loads(line)
+                    self.jobs[job['id']] = job
+                except (ValueError, KeyError):
+                    continue
+        for job in self.jobs.values():
+            if job['state'] in FINAL:
+                continue
+            if job['state'] == 'uploading' and (self.out / f'{job["id"]}.png').exists():
+                job.update(state='upload_failed', error='the service restarted during the upload; retry it')
+            else:
+                job.update(state='failed', error='the service restarted before the image was made')
+            self._save(job)
+
+    def update(self, job, **fields):
+        with self.lock:
+            job.update(fields, updated=now())
+            self._save(job)
+
+    # --- requests
+    def submit(self, body):
+        prompt = body.get('prompt')
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise Refused('a prompt is required')
+        if len(prompt) > MAX_PROMPT:
+            raise Refused(f'the prompt is longer than {MAX_PROMPT} characters')
+        preset = body.get('preset') or self.presets['default_preset']
+        size = body.get('size') or self.presets['default_size']
+        if preset not in self.presets['presets']:
+            raise Refused(f'unknown preset {preset!r}')
+        if size not in self.presets['sizes']:
+            raise Refused(f'unknown size {size!r}')
+        seed = body.get('seed')
+        if seed in (None, ''):
+            seed = int.from_bytes(os.urandom(4), 'big')
+        elif type(seed) is not int or not 0 <= seed < 2 ** 32:
+            raise Refused('the seed must be a whole number from 0 to 4294967295')
+        with self.lock:
+            if sum(1 for j in self.jobs.values() if j['state'] not in FINAL) >= self.limit:
+                raise Refused('too many images are waiting; try again when some are done', 429)
+            job = {'id': uuid.uuid4().hex[:12], 'state': 'queued', 'prompt': prompt.strip(), 'preset': preset, 'size': size,
+                   'seed': seed, 'created': now(), 'updated': now()}
+            self.jobs[job['id']] = job
+            self._save(job)
+        self.queue.put(job['id'])
+        return job
+
+    def job(self, job_id):
+        with self.lock:
+            if job_id not in self.jobs:
+                raise Refused('no such job', 404)
+            return dict(self.jobs[job_id])
+
+    def listing(self):
+        with self.lock:
+            return sorted((dict(j) for j in self.jobs.values()), key=lambda j: j['created'], reverse=True)[:KEEP]
+
+    def image_path(self, job_id):
+        self.job(job_id)
+        path = self.out / f'{job_id}.png'
+        if not path.is_file():
+            raise Refused('the image is not kept (or not made yet)', 404)
+        return path
+
+    def retry(self, job_id):
+        job = self.job(job_id)
+        if job['state'] != 'upload_failed':
+            raise Refused('only a job whose upload failed can be retried', 409)
+        self.update(self.jobs[job_id], state='uploading', error=None)
+        threading.Thread(target=self._upload, args=(self.jobs[job_id],), daemon=True).start()
+        return self.job(job_id)
+
+    # --- the worker
+    def run(self):
+        while not self.stopped.is_set():
+            try:
+                first = self.queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            batch, taken, made = [first], [first], []
+            try:
+                self._take_gpu(batch)
+                while True:
+                    job = self._next(batch, taken)
+                    if job is None:
+                        break
+                    made.append(self._generate(job))
+            except LeaseLost as error:  # whatever this lease session took and did not finish fails with the reason
+                for job_id in taken:
+                    if self.jobs[job_id]['state'] not in FINAL and job_id not in made:
+                        self.update(self.jobs[job_id], state='failed', error=str(error))
+            finally:
+                self._give_back_gpu()
+            for job_id in made:
+                self._upload(self.jobs[job_id])
+            self._prune()
+
+    def _take_gpu(self, batch):
+        self.update(self.jobs[batch[0]], state='waiting_gpu')
+        self.lease.acquire('image')
+
+    def _next(self, batch, taken):
+        """The next job to make under the lease we hold: the first one, then whatever queued meanwhile."""
+        if batch:
+            job_id = batch.pop(0)
+        else:
+            try:
+                job_id = self.queue.get_nowait()
+            except queue.Empty:
+                return None
+            taken.append(job_id)
+        return self.jobs[job_id]
+
+    def _generate(self, job):
+        self.lease.check()
+        self.update(job, state='generating', started=now())
+        try:
+            png = self.generator.generate(job, self.presets['presets'][job['preset']], check=self.lease.check)
+        except LeaseLost:
+            raise
+        except Exception as error:  # a bad prompt or an out-of-memory must not stop the worker
+            self.update(job, state='failed', error=f'generation failed: {error}')
+            return job['id']
+        self.lease.check()
+        (self.out / f'{job["id"]}.png').write_bytes(png)
+        self.update(job, state='uploading', generated=now())
+        return job['id']
+
+    def _give_back_gpu(self):
+        try:
+            self.generator.unload()
+        finally:
+            self.lease.release()
+
+    def _upload(self, job):
+        path = self.out / f'{job["id"]}.png'
+        if job['state'] != 'uploading' or not path.exists():
+            return
+        try:
+            asset, album = self.immich.publish(f'{job["id"]}.png', path.read_bytes(), job['created'])
+        except Exception as error:
+            self.update(job, state='upload_failed', error=str(error))
+            return
+        self.update(job, state='done', error=None, asset=asset, album=album, link=self.immich.asset_link(asset))
+
+    def _prune(self):
+        files = sorted(self.out.glob('*.png'), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in files[KEEP:]:
+            if self.jobs.get(path.stem, {}).get('state') in FINAL and self.jobs[path.stem]['state'] != 'upload_failed':
+                path.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- HTTP
+
+def make_handler(service, hosts):
+    page = (HERE / 'index.html').read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = 'gflo-image'
+
+        def log_message(self, fmt, *args):
+            print(f'{self.address_string()} {fmt % args}', file=sys.stderr)
+
+        def send(self, code, body, kind='application/json'):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                                                         "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def guard(self, post):
+            host = (self.headers.get('Host') or '').rsplit(':', 1)[0].lower()
+            if host not in hosts:
+                raise Refused('unknown host name', 403)
+            if post:
+                origin = self.headers.get('Origin')
+                if origin and (origin.split('://', 1)[-1].rsplit(':', 1)[0].lower() not in hosts):
+                    raise Refused('cross-site request refused', 403)
+                if not (self.headers.get('Content-Type') or '').startswith('application/json'):
+                    raise Refused('send JSON', 415)
+
+        def handle_any(self, post):
+            try:
+                self.guard(post)
+                path = self.path.split('?', 1)[0]
+                if not post and path == '/':
+                    return self.send(200, page, 'text/html; charset=utf-8')
+                if not post and path == '/health':
+                    return self.send(200, {'ok': True, 'service': 'gflo-image'})
+                if not post and path == '/api/presets':
+                    return self.send(200, service.presets)
+                if not post and path == '/api/jobs':
+                    return self.send(200, service.listing())
+                if post and path == '/api/generate':
+                    length = int(self.headers.get('Content-Length') or 0)
+                    if not 0 < length <= 16384:
+                        raise Refused('a JSON body of at most 16 KB is required')
+                    try:
+                        body = json.loads(self.rfile.read(length))
+                    except ValueError:
+                        raise Refused('the body is not JSON') from None
+                    if not isinstance(body, dict):
+                        raise Refused('the body must be a JSON object')
+                    return self.send(202, service.submit(body))
+                match = re.fullmatch(r'/api/jobs/([0-9a-f]{12})(/image|/retry)?', path)
+                if match:
+                    job_id, tail = match.groups()
+                    if not post and tail is None:
+                        return self.send(200, service.job(job_id))
+                    if not post and tail == '/image':
+                        return self.send(200, service.image_path(job_id).read_bytes(), 'image/png')
+                    if post and tail == '/retry':
+                        return self.send(202, service.retry(job_id))
+                raise Refused('not found', 404)
+            except Refused as error:
+                self.send(error.code, {'error': str(error)})
+            except Exception as error:  # never leak a traceback to the page
+                print(f'error: {error!r}', file=sys.stderr)
+                self.send(500, {'error': 'internal error'})
+
+        def do_GET(self):
+            self.handle_any(False)
+
+        def do_POST(self):
+            self.handle_any(True)
+
+    return Handler
+
+
+def build_server(service, bind, port, hosts):
+    return ThreadingHTTPServer((bind, port), make_handler(service, hosts))
+
+
+def main():
+    env = os.environ
+    bind, port = env.get('IMAGE_BIND', '100.64.0.5'), int(env.get('IMAGE_PORT', '18200'))
+    if bind in ('0.0.0.0', '', '::'):
+        sys.exit('IMAGE_BIND must be the mesh address, never all interfaces')
+    for key in ('IMMICH_URL', 'IMMICH_API_KEY'):
+        if not env.get(key):
+            sys.exit(f'{key} is required (see ops/image/launch.py)')
+    from generator import Generator  # lazy: torch is only in the image
+    presets = load_presets()
+    service = Service(env.get('IMAGE_DATA', '/data'), presets,
+                      Lease(env.get('GPU_LEASE_CMD', 'python3 /opt/gpu/lease.py'), int(env.get('IMAGE_LEASE_TTL_S', '120')),
+                            int(env.get('IMAGE_LEASE_WAIT_S', '7200'))),
+                      Immich(env['IMMICH_URL'], env['IMMICH_API_KEY'], env.get('IMMICH_ALBUM', 'Generated')),
+                      Generator(presets, env.get('IMAGE_MODELS', '/models')))
+    hosts = {PUBLIC_HOST, bind, 'localhost', '127.0.0.1', *filter(None, env.get('IMAGE_HOSTS', '').lower().split(','))}
+    threading.Thread(target=service.run, daemon=True).start()
+    print(f'gflo-image on {bind}:{port}', file=sys.stderr)
+    build_server(service, bind, port, hosts).serve_forever()
+
+
+if __name__ == '__main__':
+    main()

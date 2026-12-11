@@ -1,0 +1,387 @@
+"""Image service (ops/image/service.py): photo into an Immich album, the GPU at top priority, the page reachable from the mesh only."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops' / 'image'))
+
+import service  # noqa: E402
+
+LEASE = f'{sys.executable} {ROOT / "ops/gpu/lease.py"}'
+PNG = b'\x89PNG\r\n\x1a\n' + b'fake image bytes'
+
+
+def wait_for(check, seconds=15):
+    end = time.time() + seconds
+    while time.time() < end:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError('timed out waiting for the condition')
+
+
+class FakeImmich:
+    """Immich 3.x API subset: records every call; `fail` makes the next calls answer with that status."""
+
+    def __init__(self, albums=None):
+        self.calls, self.fail, self.albums = [], 0, list(albums or [])
+        self.assets, self.gate = 0, None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def handle_any(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                outer.calls.append((self.command, self.path, self.headers.get('x-api-key'), self.headers.get('Content-Type'), body))
+                if self.headers.get('x-api-key') != 'secret':
+                    return self.reply(401, {'message': 'Invalid API key'})
+                if outer.gate:
+                    outer.gate.wait(10)
+                if outer.fail:
+                    return self.reply(outer.fail, {'message': 'down'})
+                if (self.command, self.path) == ('POST', '/api/assets'):
+                    outer.assets += 1
+                    return self.reply(201, {'id': f'asset{outer.assets}', 'status': 'created'})
+                if (self.command, self.path) == ('GET', '/api/albums'):
+                    return self.reply(200, outer.albums)
+                if (self.command, self.path) == ('POST', '/api/albums'):
+                    album = {'id': 'album1', 'albumName': json.loads(body)['albumName']}
+                    outer.albums.append(album)
+                    return self.reply(201, album)
+                if self.command == 'PUT' and re.fullmatch(r'/api/albums/[^/]+/assets', self.path):
+                    return self.reply(200, [{'id': i, 'success': True} for i in json.loads(body)['ids']])
+                self.reply(404, {})
+
+            do_GET = do_POST = do_PUT = handle_any
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class FakeGenerator:
+    def __init__(self, lease_dir, events):
+        self.lease_dir, self.events = lease_dir, events
+        self.fail_on, self.gate, self.holders, self.waiting, self.checked = None, None, [], [], 0
+
+    def generate(self, job, preset, check):
+        status = json.loads(subprocess.run([*LEASE.split(), 'status'], capture_output=True, text=True, check=True,
+                                           env=dict(os.environ, GPU_LEASE_DIR=self.lease_dir)).stdout)
+        self.holders.append(status['holder'])
+        self.waiting.append([w['name'] for w in status['waiting']])
+        self.events.append(('generate', job['id']))
+        if self.gate:
+            self.gate.wait(10)
+        check()
+        self.checked += 1
+        if self.fail_on and self.fail_on in job['prompt']:
+            raise RuntimeError('CUDA out of memory')
+        return PNG + job['prompt'].encode()
+
+    def unload(self):
+        self.events.append(('unload',))
+
+
+def presets():
+    return service.load_presets()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = dict(os.environ)
+        self.lease_dir = str(Path(self.tmp.name) / 'lease')
+        os.environ.update(GPU_LEASE_DIR=self.lease_dir, GPU_LEASE_POLL='0.05')
+        os.environ.pop('GPU_LEASE_ID', None)
+        self.events = []
+        self.immich = FakeImmich()
+        self.generator = FakeGenerator(self.lease_dir, self.events)
+        self.make()
+
+    def make(self, key='secret', limit=service.MAX_PENDING, **lease):
+        self.lease = service.Lease(LEASE, **{'ttl': 5, 'wait_s': 30, 'renew_every': 0.2, **lease})
+        self.client = service.Immich(self.immich.url, key, 'Generated')
+        self.service = service.Service(Path(self.tmp.name) / 'data', presets(), self.lease, self.client, self.generator, limit)
+        self.worker = threading.Thread(target=self.service.run, daemon=True)
+        self.worker.start()
+
+    def tearDown(self):
+        self.service.stopped.set()
+        self.worker.join(5)
+        self.immich.close()
+        os.environ.clear()
+        os.environ.update(self.saved)
+        self.tmp.cleanup()
+
+    def state(self, job_id):
+        return self.service.job(job_id)['state']
+
+    def done(self, job_id, final=('done',)):
+        wait_for(lambda: self.state(job_id) in service.FINAL)
+        self.assertIn(self.state(job_id), final, self.service.job(job_id))
+        return self.service.job(job_id)
+
+    def lease_status(self):
+        return json.loads(subprocess.run([*LEASE.split(), 'status'], capture_output=True, text=True, check=True).stdout)
+
+
+class Flow(Base):
+    def test_photo_reaches_the_album_and_the_gpu_is_given_back_before_the_upload(self):
+        job = self.service.submit({'prompt': 'a blue mug'})
+        done = self.done(job['id'])
+        self.assertEqual(done['link'], f'{self.immich.url}/photos/asset1')
+        self.assertEqual(self.generator.holders[0]['cls'], 'interactive')
+        self.assertEqual(self.generator.holders[0]['kind'], 'media')
+        self.assertEqual(self.events, [('generate', job['id']), ('unload',)])
+        self.assertIsNone(self.lease_status()['holder'])
+        methods = [(c[0], c[1]) for c in self.immich.calls]
+        self.assertEqual(methods, [('POST', '/api/assets'), ('GET', '/api/albums'), ('POST', '/api/albums')])
+        upload = self.immich.calls[0]
+        self.assertEqual(upload[2], 'secret')
+        self.assertTrue(upload[3].startswith('multipart/form-data; boundary='))
+        for needle in (b'name="assetData"; filename="%s.png"' % job['id'].encode(), b'name="fileCreatedAt"', b'name="fileModifiedAt"', PNG):
+            self.assertIn(needle, upload[4])
+        self.assertEqual(json.loads(self.immich.calls[2][4]), {'albumName': 'Generated', 'assetIds': ['asset1']})
+
+    def test_an_existing_album_is_reused(self):
+        self.immich.albums.append({'id': 'existing', 'albumName': 'Generated'})
+        self.done(self.service.submit({'prompt': 'x'})['id'])
+        self.assertIn(('PUT', '/api/albums/existing/assets'), [(c[0], c[1]) for c in self.immich.calls])
+        self.assertNotIn(('POST', '/api/albums'), [(c[0], c[1]) for c in self.immich.calls])
+
+    def test_images_queued_while_generating_share_one_lease_and_one_pipeline_load(self):
+        self.generator.gate = threading.Event()
+        first = self.service.submit({'prompt': 'one'})
+        wait_for(lambda: self.state(first['id']) == 'generating')
+        rest = [self.service.submit({'prompt': name}) for name in ('two', 'three')]
+        self.generator.gate.set()
+        for job in [first, *rest]:
+            self.done(job['id'])
+        self.assertEqual([e[0] for e in self.events], ['generate', 'generate', 'generate', 'unload'])
+        self.assertEqual(len({h['id'] for h in self.generator.holders}), 1)
+
+    def test_a_failed_generation_fails_that_job_only(self):
+        self.generator.fail_on = 'boom'
+        bad = self.service.submit({'prompt': 'boom'})
+        good = self.service.submit({'prompt': 'fine'})
+        self.assertIn('out of memory', self.done(bad['id'], ('failed',))['error'])
+        self.done(good['id'])
+        self.assertIsNone(self.lease_status()['holder'])
+
+    def test_the_gpu_is_free_while_a_slow_immich_is_still_receiving_the_photo(self):
+        self.immich.gate = threading.Event()
+        job = self.service.submit({'prompt': 'x'})
+        wait_for(lambda: self.immich.calls)  # the upload has started and is held open
+        self.assertEqual(self.state(job['id']), 'uploading')
+        self.assertIsNone(self.lease_status()['holder'])
+        self.immich.gate.set()
+        self.done(job['id'])
+
+    def test_an_immich_outage_keeps_the_photo_and_a_retry_publishes_it(self):
+        self.immich.fail = 503
+        job = self.done(self.service.submit({'prompt': 'x'})['id'], ('upload_failed',))
+        self.assertIn('503', job['error'])
+        self.assertIsNone(self.lease_status()['holder'])  # the GPU never waited for Immich
+        self.assertTrue(self.service.image_path(job['id']).read_bytes().startswith(PNG))
+        self.immich.fail = 0
+        self.service.retry(job['id'])
+        self.assertEqual(self.done(job['id'])['asset'], 'asset1')
+
+    def test_a_wrong_immich_key_is_a_visible_upload_failure_not_a_lost_photo(self):
+        self.make(key='wrong')
+        job = self.done(self.service.submit({'prompt': 'x'})['id'], ('upload_failed',))
+        self.assertIn('401', job['error'])
+
+    def test_a_lease_that_cannot_be_renewed_stops_the_job(self):
+        self.generator.gate = threading.Event()
+        job = self.service.submit({'prompt': 'x'})
+        wait_for(lambda: self.state(job['id']) == 'generating')
+        subprocess.run([*LEASE.split(), 'release', self.lease.id], check=True)  # the scheduler reaped it
+        wait_for(lambda: self.lease.lost)
+        self.generator.gate.set()
+        self.assertIn('lease was lost', self.done(job['id'], ('failed',))['error'])
+        self.assertEqual(self.immich.calls, [])  # nothing is published from a job that lost the GPU
+
+    def test_a_gpu_that_is_never_granted_fails_the_job_with_the_reason(self):
+        blocker = subprocess.run([*LEASE.split(), 'acquire', '--name', 'game', '--class', 'interactive', '--ttl', '600'],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        self.make(wait_s=1)
+        job = self.service.submit({'prompt': 'x'})
+        self.assertIn('GPU was not granted', self.done(job['id'], ('failed',))['error'])
+        subprocess.run([*LEASE.split(), 'release', blocker], check=True)
+
+    def test_restart_marks_unfinished_jobs_and_keeps_unuploaded_photos(self):
+        self.generator.gate = threading.Event()
+        job = self.service.submit({'prompt': 'x'})
+        wait_for(lambda: self.state(job['id']) == 'generating')
+        again = service.Service(Path(self.tmp.name) / 'data', presets(), self.lease, self.client, self.generator)
+        self.assertEqual(again.job(job['id'])['state'], 'failed')
+        self.assertIn('restarted', again.job(job['id'])['error'])
+        self.generator.gate.set()
+
+
+class Priority(Base):
+    def test_an_image_goes_before_a_waiting_factory_run_and_after_nothing_but_the_current_safe_point(self):
+        def lease(*args):
+            return subprocess.run([*LEASE.split(), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+        batch = lease('acquire', '--name', 'bench', '--class', 'batch', '--ttl', '600')
+        waiting = subprocess.Popen([*LEASE.split(), 'acquire', '--name', 'factory-run', '--class', 'factory', '--ttl', '600'],
+                                   stdout=subprocess.PIPE, text=True)
+        wait_for(lambda: len(self.lease_status()['waiting']) == 1)
+        job = self.service.submit({'prompt': 'x'})
+        wait_for(lambda: len(self.lease_status()['waiting']) == 2)
+        lease('release', batch)  # the benchmark reached its safe point and gave way
+        self.done(job['id'])
+        self.assertEqual(self.generator.holders[0]['name'], 'image')
+        self.assertEqual(self.generator.waiting[0], ['factory-run'], 'the factory run waited while the image was made')
+        self.assertEqual(waiting.wait(10), 0, 'and got the GPU when the image was done')
+
+
+class Http(Base):
+    def setUp(self):
+        super().setUp()
+        self.hosts = {service.PUBLIC_HOST, '127.0.0.1'}
+        self.server = service.build_server(self.service, '127.0.0.1', 0, self.hosts)
+        self.base = f'http://127.0.0.1:{self.server.server_address[1]}'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, method, path, body=None, headers=None, raw=None):
+        data = raw if raw is not None else (None if body is None else json.dumps(body).encode())
+        request = urllib.request.Request(self.base + path, data=data, method=method,
+                                         headers={**({'Content-Type': 'application/json'} if method == 'POST' else {}), **(headers or {})})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, response.read(), response.headers
+        except urllib.error.HTTPError as error:
+            return error.code, error.read(), error.headers
+
+    def test_page_presets_health_and_a_whole_generation_over_http(self):
+        status, body, _ = self.call('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'<form id="form">', body)
+        self.assertEqual(json.loads(self.call('GET', '/api/presets')[1])['default_preset'], 'fast')
+        self.assertEqual(self.call('GET', '/health')[0], 200)
+        status, body, _ = self.call('POST', '/api/generate', {'prompt': 'a red kite', 'preset': 'quality', 'size': '768x1152', 'seed': 7})
+        self.assertEqual(status, 202)
+        job = json.loads(body)
+        self.assertEqual((job['preset'], job['size'], job['seed']), ('quality', '768x1152', 7))
+        self.done(job['id'])
+        shown = json.loads(self.call('GET', f'/api/jobs/{job["id"]}')[1])
+        self.assertEqual(shown['state'], 'done')
+        status, image, headers = self.call('GET', f'/api/jobs/{job["id"]}/image')
+        self.assertEqual((status, headers['Content-Type']), (200, 'image/png'))
+        self.assertTrue(image.startswith(PNG))
+        self.assertEqual(json.loads(self.call('GET', '/api/jobs')[1])[0]['id'], job['id'])
+
+    def test_bad_requests_are_refused_with_a_reason(self):
+        cases = [({'prompt': ''}, 400), ({'prompt': '   '}, 400), ({}, 400), ({'prompt': 'x' * 2001}, 400),
+                 ({'prompt': 'x', 'preset': 'nope'}, 400), ({'prompt': 'x', 'size': '99999x1'}, 400),
+                 ({'prompt': 'x', 'seed': -1}, 400), ({'prompt': 'x', 'seed': True}, 400), ({'prompt': 'x', 'seed': '5'}, 400),
+                 ({'prompt': 5}, 400)]
+        for body, code in cases:
+            status, answer, _ = self.call('POST', '/api/generate', body)
+            self.assertEqual(status, code, body)
+            self.assertIn('error', json.loads(answer))
+        self.assertEqual(self.call('POST', '/api/generate', raw=b'not json')[0], 400)
+        self.assertEqual(self.call('POST', '/api/generate', raw=b'[1]')[0], 400)
+        self.assertEqual(self.call('POST', '/api/generate', raw=b'')[0], 400)
+        self.assertEqual(self.call('GET', '/api/jobs/000000000000')[0], 404)
+        self.assertEqual(self.call('GET', '/nothing')[0], 404)
+        self.assertEqual(self.call('POST', '/api/jobs/000000000000/retry', {})[0], 404)
+        self.assertEqual(self.service.listing(), [])
+
+    def test_a_page_on_another_site_cannot_drive_the_service(self):
+        ok = {'prompt': 'x'}
+        for headers, code in [({'Host': 'evil.example'}, 403), ({'Host': 'image.ts.vpn.lmgx.site.evil.example'}, 403),
+                              ({'Origin': 'https://evil.example'}, 403), ({'Origin': 'null'}, 403),
+                              ({'Content-Type': 'text/plain'}, 415), ({'Content-Type': 'application/x-www-form-urlencoded'}, 415)]:
+            self.assertEqual(self.call('POST', '/api/generate', ok, headers)[0], code, headers)
+        self.assertEqual(self.call('GET', '/api/jobs', headers={'Host': 'evil.example'})[0], 403)
+        self.assertEqual(self.call('GET', '/', headers={'Host': 'evil.example'})[0], 403)
+        self.assertEqual(self.service.listing(), [])
+        status, _, _ = self.call('POST', '/api/generate', ok, {'Origin': f'https://{service.PUBLIC_HOST}'})
+        self.assertEqual(status, 202)
+
+    def test_the_queue_is_capped(self):
+        self.generator.gate = threading.Event()
+        self.service.limit = 2
+        self.assertEqual(self.call('POST', '/api/generate', {'prompt': 'a'})[0], 202)
+        self.assertEqual(self.call('POST', '/api/generate', {'prompt': 'b'})[0], 202)
+        self.assertEqual(self.call('POST', '/api/generate', {'prompt': 'c'})[0], 429)
+        self.generator.gate.set()
+
+    def test_retry_only_applies_to_a_failed_upload(self):
+        job = self.done(self.service.submit({'prompt': 'x'})['id'])
+        self.assertEqual(self.call('POST', f'/api/jobs/{job["id"]}/retry', {})[0], 409)
+
+    def test_no_traceback_reaches_the_page(self):
+        original = self.service.listing
+        self.service.listing = lambda: 1 / 0
+        status, body, _ = self.call('GET', '/api/jobs')
+        self.service.listing = original
+        self.assertEqual((status, json.loads(body)), (500, {'error': 'internal error'}))
+
+
+class Startup(unittest.TestCase):
+    def test_the_service_refuses_to_listen_on_every_interface_and_needs_immich(self):
+        saved = dict(os.environ)
+        try:
+            os.environ.update(IMAGE_BIND='0.0.0.0', IMMICH_URL='http://x', IMMICH_API_KEY='k')
+            with self.assertRaises(SystemExit) as caught:
+                service.main()
+            self.assertIn('mesh address', str(caught.exception))
+            os.environ.update(IMAGE_BIND='100.64.0.5')
+            os.environ.pop('IMMICH_API_KEY')
+            with self.assertRaises(SystemExit) as caught:
+                service.main()
+            self.assertIn('IMMICH_API_KEY', str(caught.exception))
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
+    def test_presets_file_is_valid_and_rejects_nonsense(self):
+        data = service.load_presets()
+        self.assertEqual(set(data['presets']), {'fast', 'quality'})
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'p.json'
+            bad.write_text(json.dumps({**data, 'presets': {'x': {'steps': 0, 'cfg': 1}}, 'default_preset': 'x'}))
+            with self.assertRaises(ValueError):
+                service.load_presets(bad)
+            bad.write_text(json.dumps({**data, 'sizes': ['1024x1024; rm'], 'default_size': '1024x1024; rm'}))
+            with self.assertRaises(ValueError):
+                service.load_presets(bad)
+
+
+if __name__ == '__main__':
+    unittest.main()

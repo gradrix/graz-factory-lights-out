@@ -1,0 +1,20 @@
+{
+ "about": "Image service settings. model: files under the models directory (fetched by `launch.py fetch`); base: Qwen/Qwen-Image-2.1 text encoder, VAE and configs, which the quantized transformer needs. Presets: steps and true CFG scale per the model card (35 steps / CFG 5.0 with a single-space negative prompt; the 4-step Turbo LoRA from the same repository runs 4 steps / CFG 1.0 with shift_terminal off).",
+ "model": {
+  "repo": "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
+  "gguf": "qwen-image-2.1-uncensored-omni/qwen-image-2.1-step90000-Q8_0.gguf",
+  "gguf_file": "qwen-image-2.1-step90000-Q8_0.gguf",
+  "turbo_lora": "qwen-image-2.1-uncensored-omni/chatrlabs-omni-turbo-4step-fp32.safetensors",
+  "turbo_lora_file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
+  "base_repo": "Qwen/Qwen-Image-2.1",
+  "base": "qwen-image-2.1-base",
+  "base_patterns": ["model_index.json", "scheduler/*", "processor/*", "text_encoder/*", "vae/*", "transformer/config.json"]
+ },
+ "default_preset": "fast",
+ "default_size": "1024x1024",
+ "sizes": ["1024x1024", "768x1152", "1152x768"],
+ "presets": {
+  "fast": {"label": "Fast (4 steps, Turbo LoRA)", "steps": 4, "cfg": 1.0, "turbo": true},
+  "quality": {"label": "Quality (35 steps)", "steps": 35, "cfg": 5.0, "turbo": false}
+ }
+}
