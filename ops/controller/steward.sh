@@ -32,11 +32,13 @@ notify() {  # notify PRIORITY TITLE MESSAGE: the first server that accepts gets 
 }
 
 # probe: one line of facts from the rig, `key=value` pairs
-probe() {
-  ssh -o BatchMode=yes -o ConnectTimeout=20 -n "$RIG" 'Q=~/rolebench/queue
-    alive=0; [ -f $Q/queue.pid ] && kill -0 $(cat $Q/queue.pid) 2>/dev/null && alive=1
-    pending=0; for j in $Q/jobs/*.sh; do [ -f "$j" ] || continue; e=$(sed -n "s/^# eta_min: *\([0-9]*\).*/\1/p" "$j" | head -1); pending=$((pending + ${e:-60})); done
-    echo "alive=$alive stop=$([ -f $Q/STOP ] && echo 1 || echo 0) jobs=$(ls $Q/jobs/*.sh 2>/dev/null | wc -l) pending_min=$pending done=$(ls $Q/done | wc -l) failed=$(ls $Q/failed | wc -l)"'
+probe() {  # the script goes to bash on stdin: the rig's login shell (zsh) aborts on a glob that matches nothing
+  ssh -o BatchMode=yes -o ConnectTimeout=20 "$RIG" bash -s <<'EOF'
+Q=~/rolebench/queue
+alive=0; [ -f $Q/queue.pid ] && kill -0 $(cat $Q/queue.pid) 2>/dev/null && alive=1
+pending=0; for j in $Q/jobs/*.sh; do [ -f "$j" ] || continue; e=$(sed -n "s/^# eta_min: *\([0-9]*\).*/\1/p" "$j" | head -1); pending=$((pending + ${e:-60})); done
+echo "alive=$alive stop=$([ -f $Q/STOP ] && echo 1 || echo 0) jobs=$(ls $Q/jobs/*.sh 2>/dev/null | wc -l) pending_min=$pending done=$(ls $Q/done | wc -l) failed=$(ls $Q/failed | wc -l)"
+EOF
 }
 
 decide() {  # decide PROBE: prints the reason to run a session, or nothing
@@ -56,7 +58,7 @@ flock -n 9 || { echo "another steward run is active"; exit 0; }
 [ -f "$CONF/steward-paused" ] && [ "${1:-}" != --force ] && { echo "paused ($CONF/steward-paused)"; exit 0; }
 
 FACTS_FORMAT='^alive=[01] stop=[01] jobs=[0-9]+ pending_min=[0-9]+ done=[0-9]+ failed=[0-9]+$'
-facts=$(probe) || { echo "rig unreachable"; n=$(( $(cat "$STATE/unreachable" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE/unreachable"
+facts=$(probe) || { rc=$?; [ $rc = 255 ] && echo "rig unreachable" || echo "rig probe failed (exit $rc)"; n=$(( $(cat "$STATE/unreachable" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE/unreachable"
   [ $n -eq 3 ] && notify high "GFLO steward: rig unreachable" "Three probes in a row (6 h) could not reach $RIG."; exit 0; }
 rm -f "$STATE/unreachable"
 [[ $facts =~ $FACTS_FORMAT ]] || { echo "unexpected probe output"; notify high "GFLO steward: bad probe" "The rig queue probe returned something unexpected; no session started."; exit 1; }

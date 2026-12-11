@@ -127,6 +127,20 @@ class Steward(unittest.TestCase):
         self.assertIn('session: less than', done.stdout)
         self.assertEqual(self.sessions(), 0)
 
+    def test_the_probe_works_on_an_empty_queue_whatever_the_rig_login_shell(self):
+        # The rig's login shell is zsh, which fails a glob that matches nothing ("no matches found"): with an empty
+        # queue the probe died and the steward reported the rig unreachable (2026-12-11). The stub runs a remote
+        # command string with a glob the way zsh does on an empty queue (abort) and a script on stdin with plain bash, as `bash -s` does.
+        rig_home = self.home / 'righome'
+        for sub in ('jobs', 'done', 'failed'):
+            (rig_home / 'rolebench' / 'queue' / sub).mkdir(parents=True)
+        self.stub('ssh', 'for a; do last=$a; done\n'
+                         f'if [ "$last" = -s ] || [ "$last" = "bash -s" ]; then HOME={rig_home} exec bash -s\n'
+                         f'else case "$last" in *"*"*) echo "zsh:1: no matches found: $last" >&2; exit 1;; esac; HOME={rig_home} exec bash -c "$last"; fi')
+        done = self.run_steward('', 'STEWARD: ok x', 0, '--probe')
+        self.assertNotIn('unreachable', done.stdout + done.stderr)
+        self.assertIn('alive=0 stop=0 jobs=0 pending_min=0', done.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
