@@ -79,6 +79,11 @@ exit 0
 # route.sh stand-in: logs its arguments to $FAKE/route.log, exits with $FAKE/route_rc (default 0).
 ROUTE_FAKE = '#!/bin/sh\necho "$*" >> "$FAKE/route.log"; exit $(cat "$FAKE/route_rc" 2>/dev/null || echo 0)\n'
 
+# labapply.sh stand-in: logs "ACTION SHA"; check prints $FAKE/la_check (default "leds.yml") and exits $FAKE/la_check_rc;
+# apply prints $FAKE/la_apply (default "leds.yml") and exits $FAKE/la_apply_rc (default 0).
+LABAPPLY_FAKE = ('#!/bin/sh\necho "$1 $2" >> "$FAKE/labapply.log"\n'
+                 'cat "$FAKE/la_$1" 2>/dev/null || echo leds.yml\nexit $(cat "$FAKE/la_$1_rc" 2>/dev/null || echo 0)\n')
+
 def labels(*names):
     return [{'name': n} for n in names]
 
@@ -92,7 +97,8 @@ class IssueLoop(unittest.TestCase):
         (self.bin / 'curl').write_text(f'#!{sys.executable}\n' + CURL)
         (self.bin / 'ssh').write_text(SSH)
         (self.bin / 'route').write_text(ROUTE_FAKE)
-        for stub in ('curl', 'ssh', 'route'):
+        (self.bin / 'labapply').write_text(LABAPPLY_FAKE)
+        for stub in ('curl', 'ssh', 'route', 'labapply'):
             (self.bin / stub).chmod(0o755)
         (self.fake / 'token').write_text('forgejo-secret')
         (self.fake / 'ntfy').write_text('ntfy-secret')
@@ -103,6 +109,7 @@ class IssueLoop(unittest.TestCase):
             'repos/o/lab/labels?limit=50': [{'name': n, 'id': i} for i, n in
                                             enumerate(['factory', 'question', 'change', 'app', 'working', 'stuck'], 1)],
             'repos/o/lab/archive': '',
+            'repos/o/lab/topics': {'topics': ['gflo-factory']},
         }
 
     def issue(self, n, title, body, names, thread=()):
@@ -115,7 +122,8 @@ class IssueLoop(unittest.TestCase):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake),
                    FORGEJO_API='https://git.example/api/v1', FORGEJO_TOKEN_FILE=str(self.fake / 'token'),
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
-                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'))
+                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'),
+                   GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'))
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.routes = json.loads((self.fake / 'routes.json').read_text())
@@ -297,6 +305,60 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()
         self.assertIn('live at http://100.64.0.5:18100/', self.posted(calls, 1)[0])
         self.assertIn(('Priority: high', 'Title: Needs you: lab check failed'), self.pings(calls))
+
+    def lab_change(self, n=1):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
+        self.issue(n, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Dimmer.'})
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-factory', 'gflo-autoapply']}
+        self.routes['repos/o/lab/pulls/9'] = {'merged': False, 'state': 'open', 'user': {'login': 'factory'}, 'head': {'sha': 'abc1234'},
+                                              'title': 't', 'created_at': old, 'merge_commit_sha': 'def5678'}
+        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'success', 'total_count': 1}
+
+    def merges(self, calls):
+        return [c for c in calls if c['method'] == 'POST' and c['url'].endswith('/pulls/9/merge')]
+
+    def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
+        self.lab_change()
+        calls = self.run_loop()
+        self.assertEqual(len(self.merges(calls)), 1)
+        self.assertEqual((self.fake / 'labapply.log').read_text(), 'check abc1234\napply def5678\n')
+        self.assertIn('Done: built, tested, merged and applied to the lab (leds.yml )', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Applied: Dim the lights')])
+        self.routes['repos/o/lab/pulls/9'].update(merged=True, state='closed')
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])
+        self.assertEqual((self.fake / 'labapply.log').read_text().count('apply'), 1)  # never applied twice
+
+    def test_a_lost_reply_after_applying_is_said_next_round_without_applying_again(self):
+        self.lab_change()
+        (self.fake / 'failpost').write_text('/issues/1/')
+        self.run_loop()  # merged and applied, but the reply could not be posted
+        (self.fake / 'failpost').unlink()
+        self.routes['repos/o/lab/pulls/9'].update(merged=True, state='closed')
+        calls = self.run_loop()
+        self.assertIn('applied to the lab', self.posted(calls, 1)[0])
+        self.assertEqual((self.fake / 'labapply.log').read_text(), 'check abc1234\napply def5678\n')
+
+    def test_harm_after_applying_is_reported_as_reverted_and_paused(self):
+        self.lab_change()
+        (self.fake / 'la_apply_rc').write_text('2')
+        (self.fake / 'la_apply').write_text('node leds')
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 1), ['stuck'])
+        self.assertIn('so I reverted it', self.posted(calls, 1)[0])
+        self.assertIn('node leds', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls)[0][0], 'Priority: high')
+
+    def test_a_lab_change_without_a_known_effect_is_never_merged_and_waits_for_the_owner(self):
+        self.lab_change()
+        (self.fake / 'la_check_rc').write_text('1')
+        (self.fake / 'la_check').write_text('refuse: ansible/group_vars/all/vars.yml (shared configuration)')
+        calls = self.run_loop()
+        self.assertEqual(self.merges(calls), [])
+        self.assertIn('Not applied on its own: refuse: ansible/group_vars/all/vars.yml (shared configuration)', self.posted(calls, 1)[0])
+        self.assertEqual((self.fake / 'labapply.log').read_text(), 'check abc1234\n')
 
     def test_failed_checks_or_someone_elses_pull_request_are_never_merged(self):
         import datetime

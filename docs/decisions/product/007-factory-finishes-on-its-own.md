@@ -28,9 +28,11 @@ The rig is the canary tier: factory-built services never run on node-1 (Forgejo,
 
 ## Boundaries
 
-- home-lab (production infrastructure) does not get the topic yet: a bad merge there can break the network,
-  Forgejo or the rig that would have to repair it. It gets it once its deploy has the canary and automatic rollback
-  of decision 004's L3 rung.
+- home-lab (production infrastructure) gets its own topic, `gflo-autoapply`: only changes whose effect is known (a
+  playbook, or a role used by at most 3 playbooks) are merged on their own, after a dry run; after applying, any
+  monitored target that was up and went down, or a core name that stops answering, reverts the merge and applies the
+  previous version, and pauses lab applies until the owner looks (circuit breaker; also after 4 applies a day). Shared
+  configuration (group_vars, host_vars, inventory, site.yml) still waits for the owner: its effect reaches every host.
 - Packages the factory adds must exist on PyPI with a first release at least 90 days old (owner had been asked:
   "wheels only"; replaced because installs already run in a locked-down container without secrets, and a wheel runs
   code on import just as a source build does; the age rule stops typosquats and fresh malicious uploads).

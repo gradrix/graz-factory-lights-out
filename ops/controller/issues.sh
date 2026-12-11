@@ -177,6 +177,9 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
 }
 
 AUTOMERGE_TOPIC=gflo-automerge
+AUTOAPPLY_TOPIC=gflo-autoapply  # infrastructure repositories (home-lab): ops/controller/labapply.sh
+LABAPPLY=${GFLO_LABAPPLY:-$GFLO/ops/controller/labapply.sh}
+LABAPPLY_RESULTS=${GFLO_LABAPPLY_RESULTS:-$HOME/.local/state/gflo/labapply-results}
 ROUTE=${GFLO_ROUTE:-$GFLO/ops/controller/route.sh}  # https names for deployed services (trusted, acer)
 CI_GRACE_S=${GFLO_CI_GRACE_S:-600}  # a pull request with no status after this long has no CI to wait for
 deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is deployed on the rig (ops/apps/serve.py);
@@ -212,9 +215,16 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age
   target=$(sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pulls/[0-9]+$#\1#' <<<"$pr"); idx=${pr##*/}
   [[ $target =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $idx =~ ^[0-9]+$ ]] || { echo review; return 0; }
-  api "$API/repos/$target/topics" | jq -e --arg t "$AUTOMERGE_TOPIC" '.topics | index($t)' >/dev/null || { echo review; return 0; }
+  local topics mode result=$LABAPPLY_RESULTS/${target/\//-}-$idx check out rc=0 sha
+  topics=$(api "$API/repos/$target/topics" | jq -r '.topics[]') || { echo waiting; return 0; }
+  if grep -qx "$AUTOAPPLY_TOPIC" <<<"$topics"; then mode=apply  # infrastructure: dry run, merge, apply with health checks
+  elif grep -qx "$AUTOMERGE_TOPIC" <<<"$topics"; then mode=merge
+  else echo review; return 0; fi
   info=$(api "$API/repos/$target/pulls/$idx") || { echo waiting; return 0; }
-  [ "$(jq -r .merged <<<"$info")" = true ] && { deployed "$target" "$dir"; return 0; }
+  if [ "$(jq -r .merged <<<"$info")" = true ]; then
+    if [ "$mode" = apply ]; then cat "$result" 2>/dev/null || echo merged; else deployed "$target" "$dir"; fi
+    return 0
+  fi
   [ "$(jq -r '.user.login' <<<"$info")" = "$BOT" ] && [ "$(jq -r .state <<<"$info")" = open ] || { echo review; return 0; }
   head=$(jq -r .head.sha <<<"$info")
   state=$(api "$API/repos/$target/commits/$head/status") || { echo waiting; return 0; }
@@ -224,9 +234,22 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
     success) ;;
     *) if [ "$count" -gt 0 ] || [ "$age" -lt "$CI_GRACE_S" ]; then echo waiting; return 0; fi ;;
   esac
+  if [ "$mode" = apply ]; then  # what it would change, and a dry run of it, before anything is merged
+    check=$("$LABAPPLY" check "$head" 2>>"$ERR") || { echo "review $(tail -1 <<<"${check:-the dry run failed}")"; return 0; }
+  fi
   api -X POST "$API/repos/$target/pulls/$idx/merge" -d "$(jq -n --arg t "$(jq -r .title <<<"$info")" \
     '{Do: "merge", MergeTitleField: $t, force_merge: true, delete_branch_after_merge: true}')" >/dev/null || { echo waiting; return 0; }
-  deployed "$target" "$dir"
+  if [ "$mode" = merge ]; then deployed "$target" "$dir"; return 0; fi
+  sha=$(api "$API/repos/$target/pulls/$idx" | jq -r '.merge_commit_sha // empty')
+  mkdir -p "$LABAPPLY_RESULTS"
+  [[ $sha =~ ^[0-9a-f]{7,40}$ ]] || { echo "not-applied the merge commit is unknown" | tee "$result"; return 0; }
+  out=$("$LABAPPLY" apply "$sha" 2>>"$ERR") || rc=$?
+  case $rc in
+    0) echo "applied $(tr '\n' ' ' <<<"$out")" ;;
+    2) echo "reverted $(tr '\n' ' ' <<<"$out")" ;;
+    3) echo "lab-down $(tr '\n' ' ' <<<"$out")" ;;
+    *) echo "not-applied $(tail -1 "$ERR")" ;;
+  esac | tee "$result"
 }
 
 change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
@@ -278,6 +301,22 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
           comment "$repo" "$n" reply "Done: built, tested, merged and live at ${done#live }"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. Reply here if something should change." &&
             notify default "Live: $title" "The factory built, merged and deployed $repo#$n." "${done#live }"
           log "$repo#$n live ${done#live }"; return 0 ;;
+        applied\ *)
+          comment "$repo" "$n" reply "Done: built, tested, merged and applied to the lab (${done#applied }) by $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"A dry run passed before the merge; after applying, every monitored target that was up stayed up and Forgejo, Grafana and Prometheus answered (decision 007). Reply here if something should change." &&
+            notify default "Applied: $title" "The factory changed the lab for $repo#$n; health checks passed." "$pr"
+          log "$repo#$n applied"; return 0 ;;
+        reverted\ *|lab-down\ *|not-applied\ *)
+          case $done in
+            reverted*) text="I merged and applied $pr, but it took something down (${done#reverted }), so I reverted it and applied the previous version; the lab is healthy again. Changes to the lab are paused until you remove ~/.local/state/gflo/labapply-paused on acer." ;;
+            lab-down*) text="I merged and applied $pr, it took something down, and the lab did not recover after the automatic revert (${done#lab-down }). Please look now. Changes to the lab are paused." ;;
+            *) text="I merged $pr but did not apply it: ${done#not-applied }. Apply it by hand or reply here." ;;
+          esac
+          comment "$repo" "$n" stuck "$text" && { add_label "$repo" "$n" stuck; notify high "Needs you: $title" "$text" "$pr"; }
+          log "$repo#$n ${done%% *}"; return 0 ;;
+        review\ *)
+          comment "$repo" "$n" reply "Ready for review: $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Not applied on its own: ${done#review }. Merge it to accept (then apply it), or close it and say here what should change." &&
+            notify default "Ready to review: $title" "The factory opened a pull request for $repo#$n." "$pr"
+          log "$repo#$n needs review: ${done#review }"; return 0 ;;
         deploy-failed)
           comment "$repo" "$n" stuck "I built and merged $pr, but deploying it failed, so the previous version (if any) stays live. Reply here to have the factory try again."$'\n\n<details><summary>Technical details</summary>\n\n```\n'"$(rig "tail -c 1200 $dir/deploy/log" 2>/dev/null)"$'\n```\n</details>' && {
             add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Deploying the factory's change for $repo#$n failed." "$link"; }

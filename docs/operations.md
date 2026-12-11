@@ -171,6 +171,20 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   the core names (Forgejo, Grafana, Prometheus) must answer; otherwise the commit is reverted, applied again and the
   core names checked (exit 2 pages the owner: the lab did not answer after the revert). `route.sh remove NAME` takes a
   service off. Verified live 2026-12-11: a throwaway service routed in 2 min 19 s (https 200 from acer), then removed.
+- Changing the lab on its own (decision 007): in a repository with the topic `gflo-autoapply` (home-lab), a factory
+  pull request whose checks passed goes through `ops/controller/labapply.sh` (trusted, acer, own clone): `check HEAD`
+  names the playbooks it changes (a top-level playbook, or a role used by at most 3 playbooks besides `site.yml`;
+  Markdown needs none; anything else, such as group_vars, host_vars, inventory, `site.yml`, services code or scripts,
+  is refused and the pull request waits for the owner) and dry-runs each (`--check --diff`); then the issue loop merges
+  it and `apply MERGE` applies them, reads the Prometheus targets that are down (`up == 0`, `probe_success == 0`) and
+  the core names before and `GFLO_LABAPPLY_SETTLE_S` (180 s) after; a target that was up and is now down is harm: the
+  merge is reverted on `main`, the playbooks applied again, health read again. Any revert, or more than
+  `GFLO_LABAPPLY_DAILY` (4) applies a day, pauses all lab applies until the owner removes
+  `~/.local/state/gflo/labapply-paused` on acer. Thread: "Done: … applied to the lab" (ping "Applied"), or a stuck note
+  saying what went down and that it was reverted (ping "Needs you"). Verified live 2026-12-11: home-lab #4 (homepage
+  comment) and #5 (a new homepage probe, five hosts) applied with health checks; #6, a deliberate break (homepage moved
+  off the port Caddy uses), was detected by the homepage probe 3 minutes after the apply, reverted, re-applied and
+  healthy again (6 min 50 s), and the breaker paused further applies.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"
