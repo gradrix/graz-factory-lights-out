@@ -29,10 +29,11 @@ api() { curl -sf -H "Authorization: token $TOKEN" -H 'Content-Type: application/
 as_bot() { api -H "Sudo: $BOT" "$@"; }
 rig() { ssh -n -o BatchMode=yes "$RIG" "$@"; }  # -n: never read the caller's stdin
 label_id() { api "$API/repos/$1/labels?limit=50" | jq -r --arg n "$2" '.[] | select(.name == $n) | .id'; }
-add_label() { as_bot -X POST "$API/repos/$1/issues/$2/labels" -d "{\"labels\":[$(label_id "$1" "$3")]}" >/dev/null; }
+add_label() { as_bot -X POST "$API/repos/$1/issues/$2/labels" -d "{\"labels\":[$(label_id "$1" "$3")]}" >/dev/null || log "$1#$2 could not add label $3"; }
 drop_label() { as_bot -X DELETE "$API/repos/$1/issues/$2/labels/$(label_id "$1" "$3")" >/dev/null 2>&1 || true; }
 comment() {  # REPO N KIND TEXT: a factory comment with its machine marker
-  as_bot -X POST "$API/repos/$1/issues/$2/comments" -d "$(jq -n --arg b "<!-- gflo:$3 -->"$'\n'"$4" '{body: $b}')" >/dev/null
+  # a failed post is logged and reported (exit 1), never fatal: one issue must not stop the round for the others
+  as_bot -X POST "$API/repos/$1/issues/$2/comments" -d "$(jq -n --arg b "<!-- gflo:$3 -->"$'\n'"$4" '{body: $b}')" >/dev/null || { log "$1#$2 could not post a $3 comment"; return 1; }
 }
 log() { echo "$(date -Is) $*"; }
 # Phone (decision 005 "Owner experience"): only "needs you" (high) and "done" (default), never progress.
@@ -57,6 +58,17 @@ LEASED=$(rig "test -x $LEASE && echo 1" 2>/dev/null || true)
 LEASE_WAIT_S=${GFLO_LEASE_WAIT_S:-1500}  # then give up this round (exit 75) and retry on the next one; the lock is not held for hours
 
 repos() { api "$API/repos/search?q=$TOPIC&topic=true&limit=50" | jq -r '.data[].full_name'; }
+
+thread() {  # REPO N → every comment of the issue as one JSON array; Forgejo returns at most 50 per page
+  local p=1 page all='[]'
+  while :; do
+    page=$(api "$API/repos/$1/issues/$2/comments?limit=50&page=$p") || return 1
+    all=$(jq -c --argjson a "$all" '$a + .' <<<"$page")
+    [ "$(jq length <<<"$page")" -ge 50 ] || break
+    p=$((p + 1))
+  done
+  echo "$all"
+}
 
 gpu_busy() {  # "lease NAME" (the gpu-lease holder, unit 28) or "unleased JOB" (a job in the rig metrics with no lease)
   local holder="" job=""
@@ -110,7 +122,8 @@ kind_of() {  # REPO N LABELS BODY → question | change, labelling a template re
   local repo=$1 n=$2 labels=$3 body=$4 kind
   if grep -qx question <<<"$labels"; then echo question; return 0; fi
   if grep -qxE 'change|app' <<<"$labels"; then echo change; return 0; fi
-  kind=question; grep -qF "$CHANGE_CHOICE" <<<"$body" && kind=change
+  # the dropdown answer is the first line after its heading (not any mention of the phrase in the free text)
+  kind=question; [ "$(awk '/^### What do you need\?/ {f = 1; next} f && NF {print; exit}' <<<"${body//$'\r'/}")" = "$CHANGE_CHOICE" ] && kind=change
   add_label "$repo" "$n" "$kind"
   echo "$kind"
 }
@@ -120,8 +133,9 @@ handle() {  # REPO ISSUE_JSON
   n=$(jq -r .number <<<"$it"); title=$(jq -r .title <<<"$it"); labels=$(jq -r '.labels[].name' <<<"$it")
   link="$WEB/$repo/issues/$n"
   grep -qx web <<<"$labels" && web=1
-  comments=$(api "$API/repos/$repo/issues/$n/comments?limit=100" | jq -c --arg bot "$BOT" \
-    '[.[] | {user: .user.login, body, kind: (if .user.login == $bot then (.body | capture("^<!-- gflo:(?<k>[a-z]+) -->").k // "note") else "owner" end)}]')
+  comments=$(thread "$repo" "$n" | jq -c --arg bot "$BOT" \
+    '[.[] | {user: .user.login, body, kind: (if .user.login == $bot then (.body | capture("^<!-- gflo:(?<k>[a-z]+) -->").k // "note") else "owner" end)}]') \
+    || { log "$repo#$n could not read its thread, next round"; return 0; }
   # Waiting for the factory: no factory reply or stuck report after the latest owner message (the issue body counts).
   waiting=$(jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) > ([($k | rindex("reply")) // -2, ($k | rindex("stuck")) // -2] | max)' <<<"$comments")
   # The factory's comments since the latest owner message: each milestone is said once per owner message.
@@ -134,7 +148,7 @@ handle() {  # REPO ISSUE_JSON
   kind=$(kind_of "$repo" "$n" "$labels" "$(jq -r '.body // ""' <<<"$it")")
   if [ "$kind" = change ]; then
     # Change and app requests are the next step (unit 23c); until then say so once, plainly, and keep the request.
-    grep -qx later <<<"$since" || comment "$repo" "$n" later "Got it: this asks for something to be changed or built. The factory can answer questions today; building changes is the part being added now (plan, build on the rig, then a pull request for you to approve). This request stays open and will be picked up automatically when that lands. Nothing to do for you meanwhile."
+    grep -qx later <<<"$since" || comment "$repo" "$n" later "Got it: this asks for something to be changed or built. The factory can answer questions today; building changes is the part being added now (plan, build on the rig, then a pull request for you to approve). This request stays open and will be picked up automatically when that lands. Nothing to do for you meanwhile." || true
     return 0
   fi
   grep -qx stuck <<<"$labels" && drop_label "$repo" "$n" stuck
@@ -142,16 +156,16 @@ handle() {  # REPO ISSUE_JSON
   if [ "${busy%% *}" = lease ]; then
     # GPU lease (unit 28): the answer below waits for a factory lease, which the benchmark hands over at its next
     # checkpoint (between items); say so once, then wait instead of skipping
-    grep -qx queued <<<"$since" || comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now; it hands over between steps, usually within minutes. I'll answer here then."
+    grep -qx queued <<<"$since" || comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now; it hands over between steps, usually within minutes. I'll answer here then." || true
     log "$repo#$n waiting for the GPU lease"
   elif [ -n "$busy" ]; then
     busy=${busy#unleased }
     YIELD=1  # the rig queue (ops/rig_queue.sh) hands the GPU over between models while a question waits
     grep -qx queued <<<"$since" && return 0
-    comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now (\`${busy%% *}\`); I'll answer here as soon as it is free."
+    comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now (\`${busy%% *}\`); I'll answer here as soon as it is free." || true
     log "$repo#$n queued"; return 0
   elif ! grep -qxE 'ack|queued' <<<"$since"; then
-    comment "$repo" "$n" ack "Got it, looking into it now. The answer will appear here, usually within a few minutes."
+    comment "$repo" "$n" ack "Got it, looking into it now. The answer will appear here, usually within a few minutes." || true
   fi
   add_label "$repo" "$n" working; log "$repo#$n answering"
   issue=$(jq -n --arg repo "$repo" --argjson it "$it" --argjson c "$comments" \
@@ -166,11 +180,12 @@ handle() {  # REPO ISSUE_JSON
   fi
   if [ "$rc" = 0 ] && [ -n "$text" ]; then
     meta=$(jq -r '"researcher · \(.mode) tools · \(.calls) tool calls · \(.seconds) s\(if .forced then " · answered at the tool budget" else "" end)"' <<<"$result")
-    comment "$repo" "$n" reply "$text"$'\n\n'"<sub>GFLO factory · $MODEL · $meta</sub>"
-    notify default "Answered: $title" "The factory answered $repo#$n. Reply in the thread to ask more, or close it." "$link"
-    log "$repo#$n answered"
+    if comment "$repo" "$n" reply "$text"$'\n\n'"<sub>GFLO factory · $MODEL · $meta</sub>"; then  # no "Answered" ping for a lost reply
+      notify default "Answered: $title" "The factory answered $repo#$n. Reply in the thread to ask more, or close it." "$link"
+      log "$repo#$n answered"
+    fi
   else
-    comment "$repo" "$n" stuck "I couldn't finish this one. Reply here (anything, for example \"retry\") and I'll try again."$'\n\n<details><summary>Technical details</summary>\n\n'"Exit ${rc:-?}. Error tail:"$'\n\n```\n'"$(tail -c 800 "$ERR")"$'\n```\n</details>'
+    comment "$repo" "$n" stuck "I couldn't finish this one. Reply here (anything, for example \"retry\") and I'll try again."$'\n\n<details><summary>Technical details</summary>\n\n'"Exit ${rc:-?}. Error tail:"$'\n\n```\n'"$(tail -c 800 "$ERR")"$'\n```\n</details>' || true
     add_label "$repo" "$n" stuck
     notify high "Needs you: $title" "The factory got stuck on $repo#$n. Reply in the thread to retry." "$link"
     log "$repo#$n stuck rc=$rc"

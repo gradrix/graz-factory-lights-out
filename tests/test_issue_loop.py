@@ -31,8 +31,9 @@ with open(os.path.join(fake, 'calls.jsonl'), 'a') as log:
 routes = json.load(open(os.path.join(fake, 'routes.json')))
 if method == 'POST' and url.endswith('/comments'):
     key = url.split('/api/v1/')[1]
-    thread = routes.setdefault(key + '?limit=100', [])
-    thread.append({'user': {'login': 'factory'}, 'body': json.loads(data)['body']})
+    if os.path.exists(os.path.join(fake, 'failpost')) and f"/issues/{key.split('/')[-2]}/" in open(os.path.join(fake, 'failpost')).read():
+        sys.exit(22)  # this issue's comments cannot be posted
+    routes.setdefault(key, []).append({'user': {'login': 'factory'}, 'body': json.loads(data)['body']})
     json.dump(routes, open(os.path.join(fake, 'routes.json'), 'w'))
 if method != 'GET':
     print('{}'); sys.exit(0)
@@ -41,18 +42,26 @@ if '/api/v1/query' in url:
     if key not in routes:
         sys.exit(22)
     print(json.dumps({'data': {'result': routes[key]}})); sys.exit(0)
+if '/comments?' in url:  # a thread, paged as Forgejo pages it (at most 50 per page)
+    params = dict(p.split('=', 1) for p in url.split('?', 1)[1].split('&'))
+    limit, page = min(int(params.get('limit', 50)), 50), int(params.get('page', 1))
+    print(json.dumps(routes.get(url.split('/api/v1/')[1].split('?')[0], [])[(page - 1) * limit:page * limit])); sys.exit(0)
 match = max((k for k in routes if k in url), key=len, default=None)
 if match is None:
     sys.exit(22)
 print(json.dumps(routes[match]))
 '''
 
-# ssh: the rig. The answer run prints $FAKE/answer (rc line + result JSON); snapshots and tar uploads are swallowed;
-# everything else succeeds silently. Each command line is logged to $FAKE/rig.log.
+# ssh: the rig. `gpu-lease` is installed when $FAKE/leased exists; `gpu-lease status` prints $FAKE/holder; the rig
+# metrics show $FAKE/unleased (a GPU job without a lease); the answer run prints $FAKE/answer (rc line + result JSON).
+# Snapshots and tar uploads are swallowed; everything else succeeds silently. Each command line goes to $FAKE/rig.log.
 SSH = r'''#!/bin/sh
 for last; do :; done
 echo "$last" >> "$FAKE/rig.log"
 case "$last" in
+  *"test -x"*) [ -f "$FAKE/leased" ] && echo 1 ;;
+  *"gpu-lease status"*) cat "$FAKE/holder" 2>/dev/null || echo '{"holder": null}' ;;
+  *gflo.prom*) cat "$FAKE/unleased" 2>/dev/null ;;
   *answer.py*) cat "$FAKE/answer" ;;
   *) case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac ;;
 esac
@@ -88,7 +97,7 @@ class IssueLoop(unittest.TestCase):
     def issue(self, n, title, body, names, thread=()):
         self.routes.setdefault('repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50', []).append(
             {'number': n, 'title': title, 'body': body, 'labels': labels(*names)})
-        self.routes[f'repos/o/lab/issues/{n}/comments?limit=100'] = list(thread)
+        self.routes[f'repos/o/lab/issues/{n}/comments'] = list(thread)
 
     def run_loop(self):
         (self.fake / 'routes.json').write_text(json.dumps(self.routes))
@@ -181,6 +190,82 @@ class IssueLoop(unittest.TestCase):
             if c['method'] == 'POST':
                 self.assertNotIn('forgejo-secret', c['data'] or '')
                 self.assertNotIn('ntfy-secret', c['data'] or '')
+
+    def kinds(self, calls, n):
+        return [b.split('\n')[0].removeprefix('<!-- gflo:').removesuffix(' -->') for b in self.posted(calls, n)]
+
+    def test_behind_a_lease_holder_it_says_queued_once_and_answers_after_the_handover(self):
+        (self.fake / 'leased').write_text('')
+        (self.fake / 'holder').write_text('{"holder": {"name": "queue:146"}}')
+        answer = (self.fake / 'answer').read_text()
+        (self.fake / 'answer').write_text('75\n')  # no handover within the wait: give up this round
+        self.issue(5, 'RAM?', 'How much?', ['factory', 'question'])
+        first, second = self.run_loop(), self.run_loop()
+        (self.fake / 'holder').write_text('{"holder": null}')
+        (self.fake / 'answer').write_text(answer)
+        third = self.run_loop()
+        self.assertEqual((self.kinds(first, 5), self.kinds(second, 5), self.kinds(third, 5)), (['queued'], [], ['reply']))
+        self.assertEqual((self.pings(first), self.pings(second), self.pings(third)),
+                         ([], [], [('Priority: default', 'Title: Answered: RAM?')]))
+        self.assertIn('--class factory --wait-max', self.rig_log())
+
+    def test_a_failure_while_waiting_for_the_lease_is_reported_once(self):
+        (self.fake / 'leased').write_text('')
+        (self.fake / 'holder').write_text('{"holder": {"name": "queue:146"}}')
+        (self.fake / 'answer').write_text('1\n')
+        self.issue(5, 'RAM?', 'How much?', ['factory', 'question'])
+        first, second = self.run_loop(), self.run_loop()
+        self.assertEqual((self.kinds(first, 5), self.kinds(second, 5)), (['queued', 'stuck'], []))
+        self.assertEqual((self.pings(first), self.pings(second)), ([('Priority: high', 'Title: Needs you: RAM?')], []))
+
+    def test_an_unleased_gpu_job_makes_it_wait_quietly_then_answer(self):
+        (self.fake / 'unleased').write_text('gflo_job{kind="rolebench",name="x"} 1\n')
+        self.issue(5, 'RAM?', 'How much?', ['factory', 'question'])
+        first, second = self.run_loop(), self.run_loop()
+        self.assertNotIn('answer.py', self.rig_log())
+        self.assertIn('touch ~/rolebench/queue/yield', self.rig_log())
+        (self.fake / 'unleased').unlink()
+        third = self.run_loop()
+        self.assertEqual((self.kinds(first, 5), self.kinds(second, 5), self.kinds(third, 5)), (['queued'], [], ['reply']))
+
+    def test_a_reply_after_a_failure_retries(self):
+        self.issue(5, 'RAM?', 'How much?', ['factory', 'question', 'stuck'], thread=[
+            {'user': {'login': 'factory'}, 'body': '<!-- gflo:ack -->\nGot it'},
+            {'user': {'login': 'factory'}, 'body': '<!-- gflo:stuck -->\nfailed'},
+            {'user': {'login': 'owner'}, 'body': 'retry'}])
+        self.assertEqual(self.kinds(self.run_loop(), 5), ['ack', 'reply'])
+
+    def test_the_factorys_own_proposals_wait_for_the_owner(self):
+        self.issue(6, 'Proposal', 'Should I?', ['factory', 'factory-proposed'])
+        calls = self.run_loop()
+        self.assertEqual((self.posted(calls, 6), self.label_posts(calls, 6)), ([], []))
+
+    def test_a_post_that_fails_on_one_issue_does_not_stop_the_others(self):
+        (self.fake / 'failpost').write_text('/issues/7/')
+        self.issue(7, 'Add a page', 'A page.', ['factory', 'change'])
+        self.issue(8, 'RAM?', 'How much?', ['factory', 'question'])
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 8), ['ack', 'reply'])
+        self.assertIn('rm -f ~/rolebench/queue/yield', self.rig_log())
+
+    def test_a_long_thread_is_read_to_its_end(self):
+        # Forgejo returns at most 50 comments per page; the owner's latest message is on the second page
+        thread = []
+        for i in range(30):
+            thread += [{'user': {'login': 'owner'}, 'body': f'q{i}'}, {'user': {'login': 'factory'}, 'body': '<!-- gflo:reply -->\na'}]
+        self.issue(5, 'RAM?', 'How much?', ['factory', 'question'], thread=thread + [{'user': {'login': 'owner'}, 'body': 'last'}])
+        self.assertEqual(self.kinds(self.run_loop(), 5), ['ack', 'reply'])
+        self.assertEqual(self.kinds(self.run_loop(), 5), [])  # the reply on page 2 is seen: not answered again
+        self.issue(9, 'Done?', 'Done.', ['factory', 'question'], thread=thread)  # the reply is the 60th comment
+        self.assertEqual(self.kinds(self.run_loop(), 9), [])
+
+    def test_only_the_dropdown_answer_decides_the_kind(self):
+        body = ('### What do you need?\n\nAn answer to a question\n\n### Your request\n\n'
+                'Would "Something changed or built" be the right choice for a new page?')
+        self.issue(5, 'Which choice?', body, ['factory'])
+        calls = self.run_loop()
+        self.assertIn([2], self.label_posts(calls, 5))  # question
+        self.assertEqual(self.kinds(calls, 5), ['ack', 'reply'])
 
 
 @unittest.skipUnless(shutil.which('bash') and shutil.which('jq'), 'bash and jq needed')

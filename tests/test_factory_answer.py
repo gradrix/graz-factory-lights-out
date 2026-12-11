@@ -42,7 +42,7 @@ class AnswerTests(unittest.TestCase):
         (self.tmp / 'lab' / 'hosts.yml').write_text('node-1:\n  ram: 32G\n')
         (self.tmp / 'issue.json').write_text(json.dumps({'repo': 'home-lab', 'number': 7, 'title': 'How much RAM?',
             'body': 'On node-1.', 'comments': [{'user': 'gradrix', 'body': 'And in GB?'}]}))
-        (self.tmp / 'config.json').write_text(json.dumps({'model': 'm', 'endpoint': 'http://x'}))
+        (self.tmp / 'config.json').write_text(json.dumps({'model': 'qwen4-35b', 'reasoning': 'medium', 'endpoint': 'http://x'}))
         self.base = [str(self.tmp / 'issue.json'), '--config', str(self.tmp / 'config.json')]
 
     def test_lab_mode_reads_snapshots_and_never_offers_web_tools(self):

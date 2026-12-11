@@ -130,10 +130,13 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   run, no ping.
 - Phone (ntfy, topic `GFLO_NTFY_TOPIC`, default `homelab-alerts`, token `~/.config/gflo/ntfy-token`): "Answered: TITLE"
   at default priority, "Needs you: TITLE" at high priority when a run failed; each opens the issue. No progress pings.
+- Robustness: threads are read page by page (Forgejo returns at most 50 comments a page); a comment or label that
+  cannot be posted is logged and skipped, never stopping the round for other issues; no "Answered" ping for a lost reply.
 - Failures: a plain "I couldn't finish this one. Reply here and I'll try again" with the technical tail folded under
   "Technical details", label `stuck`.
 
-Labels: `working` while it runs. Model: `GFLO_FACTORY_MODEL` (default qwen4-35b until the role comparison picks one), at its registry reasoning level
+Labels: `working` while it runs. Model: `GFLO_FACTORY_MODEL` (default qwen4-35b until the role comparison picks one), or
+`roles.researcher` in the factory config (`ops/factory/modes.py`, unit 26a), at its registry reasoning level
 (as in the benchmark; the base level "medium" is refused by qwen4-35b's template).
 Runs: `~/factory/runs/` on the rig. Manual test: `GFLO_IGNORE_BUSY=1 ops/controller/issues.sh`; the lab view alone:
 `ops/controller/infra_snapshot.sh DIR`. Tests: `tests/test_issue_loop.py` (fake Forgejo, ntfy, Prometheus and rig;

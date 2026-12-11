@@ -1,0 +1,62 @@
+"""Role slots and factory mode (unit 26a, ops/factory/modes.py)."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ops' / 'factory'))
+import modes  # noqa: E402
+
+REGISTRY = {'models': {'qwen4-35b': {'reasoning': 'high'}, 'flash-next-coder': {'reasoning': 'low'}, 'plain': {}}}
+
+
+class Resolve(unittest.TestCase):
+    def test_an_old_config_fills_every_role_with_its_model_and_qa_with_its_reviewer(self):
+        slots = modes.resolve({'model': 'qwen4-35b', 'review_model': 'flash-next-coder'}, REGISTRY)
+        self.assertEqual({r: (s.kind, s.model, s.reasoning) for r, s in slots.items()}, {
+            'intent': ('local', 'qwen4-35b', 'high'), 'planner': ('local', 'qwen4-35b', 'high'),
+            'coder': ('local', 'qwen4-35b', 'high'), 'researcher': ('local', 'qwen4-35b', 'high'),
+            'qa': ('local', 'flash-next-coder', 'low')})
+
+    def test_old_config_worker_configs_match_the_benchmark_cell(self):
+        base = {'endpoint': 'e', 'model': 'qwen4-35b', 'review_model': 'flash-next-coder', 'reasoning': 'medium'}
+        self.assertEqual(modes.role_config(base, REGISTRY, 'coder'), {
+            'endpoint': 'e', 'model': 'qwen4-35b', 'reasoning': 'high',
+            'review_model': 'flash-next-coder', 'review_reasoning': 'low'})
+        self.assertEqual(modes.role_config({'endpoint': 'e', 'model': 'qwen4-35b'}, REGISTRY, 'coder'),
+                         {'endpoint': 'e', 'model': 'qwen4-35b', 'reasoning': 'high'})
+
+    def test_roles_override_the_defaults_and_unregistered_levels_fall_back_to_the_base(self):
+        slots = modes.resolve({'model': 'qwen4-35b', 'reasoning': 'low', 'roles': {'researcher': 'plain'}}, REGISTRY)
+        self.assertEqual((slots['researcher'].model, slots['researcher'].reasoning), ('plain', 'low'))
+        self.assertEqual(slots['coder'].model, 'qwen4-35b')
+
+    def test_hybrid_mode_takes_a_hosted_master(self):
+        slots = modes.resolve({'mode': 'hybrid', 'model': 'qwen4-35b',
+                               'roles': {'planner': 'codex:gpt-6.1-sol', 'intent': 'codex:gpt-6.1-sol'}}, REGISTRY)
+        self.assertEqual((slots['planner'].kind, slots['planner'].model), ('hosted', 'gpt-6.1-sol'))
+        self.assertEqual(slots['coder'].kind, 'local')
+        with self.assertRaisesRegex(modes.ModeError, 'no local worker config'):
+            modes.role_config({'mode': 'hybrid', 'model': 'qwen4-35b', 'roles': {'planner': 'codex:gpt-6.1-sol'}},
+                              REGISTRY, 'planner')
+
+    def test_refusals(self):
+        cases = [
+            ({'model': 'qwen4-35b', 'roles': {'planner': 'codex:gpt-6.1-sol'}}, 'allowed only in hybrid'),
+            ({'mode': 'hybrid', 'model': 'qwen4-35b', 'roles': {'planner': 'codex:'}}, 'needs a model'),
+            ({'mode': 'cloud', 'model': 'qwen4-35b'}, 'unknown mode'),
+            ({'model': 'qwen4-35b', 'roles': {'designer': 'plain'}}, 'unknown role'),
+            ({'model': 'nope'}, "unknown model 'nope'"),
+            ({'roles': {'coder': 'plain'}}, 'role intent has no model'),
+        ]
+        for config, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(modes.ModeError, message):
+                modes.resolve(config, REGISTRY)
+
+    def test_the_real_registry_resolves_the_factory_default(self):
+        import json
+        registry = json.loads((Path(__file__).resolve().parents[1] / 'ops' / 'models' / 'registry.json').read_text())
+        self.assertEqual(modes.resolve({'model': 'qwen4-35b', 'reasoning': 'medium'}, registry)['researcher'].reasoning, 'high')
+
+
+if __name__ == '__main__':
+    unittest.main()

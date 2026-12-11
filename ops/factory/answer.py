@@ -18,9 +18,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'benchmark'))
 sys.path.insert(0, str(HERE.parents[1]))
 
+import modes  # noqa: E402
 import research  # noqa: E402
 from gflo.worker import ModelWorker  # noqa: E402
 
+REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
 MAX_CALLS = 30
 LAB = """You are the GFLO factory's researcher, answering a question the owner filed as an issue in their home lab's
 Forgejo. Use the tools to find evidence in the repository snapshots (read-only: list, read, grep); do not guess.
@@ -53,7 +55,8 @@ def main():
     parser.add_argument('--web', action='store_true')
     args = parser.parse_args()
     issue = json.loads(Path(args.issue).read_text())
-    config = json.loads(Path(args.config).read_text())
+    # the researcher slot (unit 26a): roles.researcher if set, else model, at its registry reasoning level
+    config = modes.role_config(json.loads(Path(args.config).read_text()), json.loads(REGISTRY.read_text()), 'researcher')
     snapshots = dict(s.split('=', 1) for s in args.snapshot)
     if args.web:
         tools, system, specs = research.Tools({}), WEB, specs_for({'search', 'fetch', 'answer'})
