@@ -65,6 +65,8 @@ case "$last" in
   *gflo.prom*) cat "$FAKE/unleased" 2>/dev/null ;;
   *answer.py*) cat "$FAKE/answer" ;;
   *"ledger.jsonl && echo ledger"*) [ -f "$FAKE/ledger" ] && echo ledger ;;
+  *"/resumes 2>"*) cat "$FAKE/resumes" 2>/dev/null ;;
+  *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
   *nohup*) ;;
   *request.txt*) cat > "$FAKE/request.txt" ;;
   *deploy/status.json*) cat "$FAKE/deploy" 2>/dev/null || printf '{}\ndead\n' ;;
@@ -124,7 +126,8 @@ class IssueLoop(unittest.TestCase):
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
-                   GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'))  # 0: what the owner hears once the budget is spent
+                   GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
+                   GFLO_RESUMES=getattr(self, 'resumes', '0'))  # 0: what the owner hears once the budget is spent
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.routes = json.loads((self.fake / 'routes.json').read_text())
@@ -438,6 +441,20 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('CI / test: failure pytest failed', self.posted(calls, 1)[0])
         closed = [json.loads(c['data']) for c in calls if c['method'] == 'PATCH' and c['url'].endswith('/repos/o/lab/pulls/9')]
         self.assertEqual(closed, [{'state': 'closed'}])
+
+    def test_a_build_that_vanished_carries_on_in_the_same_run_without_spending_an_attempt(self):
+        self.resumes, self.auto_attempts = '2', '2'
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        starts = lambda: [l for l in self.rig_log().splitlines() if 'request.py run' in l]
+        self.change({'phase': 'engine'}, alive='dead')  # the rig restarted under the build
+        for count in (1, 2):
+            calls = self.run_loop()  # the same run directory again, nothing said in the thread
+            self.assertEqual(self.kinds(calls, 1), [])
+            self.assertEqual(len(starts()), 1 + count)
+            self.assertEqual(starts()[-1].split('--out ')[1].split()[0], starts()[0].split('--out ')[1].split()[0])
+        calls = self.run_loop()  # it keeps vanishing: now it counts as a failed attempt
+        self.assertEqual(self.kinds(calls, 1), ['retry'])
 
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()

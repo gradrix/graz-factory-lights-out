@@ -212,7 +212,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   one page saying how many attempts were made. Each new build gets the earlier runs of the same request
   (`request.py earlier_attempts`: plan, repair diagnoses, failed steps, unmet criteria, deploy error, last 4 runs)
   as `earlier_attempts`: the planner must say in `different` what it does differently, a plan equal to an earlier
-  one is refused (`engine.check_different`), and repairs see them too. An owner message gives a fresh budget.
+  one is refused (`engine.check_different`), and repairs see them too. An owner message gives a fresh budget. A run
+  whose process vanished without an outcome (the rig's WSL restarted under two builds at 21:42) carries on in the same
+  directory, up to `GFLO_RESUMES` (2) times, without spending an attempt.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

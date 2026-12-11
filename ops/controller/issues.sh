@@ -263,6 +263,12 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   esac | tee "$result"
 }
 
+start_run() {  # REPO N TARGET DIR SHA: request.py in the background on the rig under a factory GPU lease (a new run, or a
+  # resumed one: request.py and the engine carry on from what DIR already holds)
+  local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${1//\//-}-$2 --class factory --"
+  rig "cd ~/gflo-mm/$5 && { nohup $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
+}
+RESUMES=${GFLO_RESUMES:-2}  # a run whose process vanished without an outcome (the rig restarted) carries on, this often
 AUTO_ATTEMPTS=${GFLO_AUTO_ATTEMPTS:-2}  # further attempts the factory starts on its own per owner message, before asking
 retries() { jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$1"; }
 autoretry() {  # REPO N COMMENTS WHAT DETAILS: another attempt on its own (owner 2026-12-11: fewer stops, different
@@ -305,9 +311,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
     api "$API/repos/$target/topics" 2>/dev/null | jq -e --arg t "$AUTOMERGE_TOPIC" '.topics | index($t)' >/dev/null &&
       ending="then opens a pull request and merges it on its own once its checks pass (decision 007)"
     comment "$repo" "$n" building "Got it: ${where}building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, $ending. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the outcome here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
-    local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${repo//\//-}-$n --class factory --"
-    rig "cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/request.py run --repo $target --thread $repo#$n --issue $n --title=\"\$(cat $dir/title.txt)\" --request $dir/request.txt --out $dir --config $dir/config.json > $dir/request.log 2>&1 < /dev/null & echo \$! > $dir/pid; }" \
-      || { log "$repo#$n could not start a build"; return 0; }
+    start_run "$repo" "$n" "$target" "$dir" "$sha" || { log "$repo#$n could not start a build"; return 0; }
     log "$repo#$n building $id"; return 0
   fi
   dir=$RIG_HOME/factory/changes/$id
@@ -317,6 +321,13 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   [ "$(jq -r '.phase // ""' <<<"$status")" = failed ] && outcome=failed || outcome=$(jq -r 'if .phase == "done" then .outcome else "" end' <<<"$status")
   if [ -z "$outcome" ]; then
     [ "$alive" = alive ] && { log "$repo#$n build $id running"; return 0; }
+    # gone without an outcome (2026-12-11: the rig's WSL restarted under two builds): the same run carries on where it
+    # stopped, without spending an attempt; only a run that keeps vanishing counts as died
+    local resumed; resumed=$(rig "cat $dir/resumes 2>/dev/null" 2>/dev/null) || resumed=""
+    if [ "${resumed:-0}" -lt "$RESUMES" ] 2>/dev/null && sha=$(code_on_rig) && rig "echo $((${resumed:-0} + 1)) > $dir/resumes" &&
+        start_run "$repo" "$n" "$target" "$dir" "$sha"; then
+      log "$repo#$n resumed $id ($((${resumed:-0} + 1)) of $RESUMES)"; return 0
+    fi
     outcome=died
   fi
   case $outcome in
