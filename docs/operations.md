@@ -142,6 +142,14 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).
   The loop runs this checkout's working tree: stop `gflo-issues.timer` while editing it (an unfinished edit went live
   on 2026-12-11 and started a build with code the rig did not have).
+- New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
+  label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
+  rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"
+  section: description marker `[gflo:REPO#N]` (a retry reuses that repository; a taken name without the marker is
+  never touched, `NAME-2` ... `NAME-9` are tried), topic `gflo-factory`, the factory as write collaborator, the
+  factory labels and issue template, `main` protected (only the owner pushes or merges, one approval). Then the
+  change build runs there (`request.py --repo NEW --thread REPO#N`); the pull request links back to the issue and the
+  outcome is posted in the original thread. A new repository starts as a Python project (other stacks: not yet).
 - Self-improvement (owner 2026-12-11: "factory has to be autonomous"): every finished build appends one line to the
   rig's ledger `~/factory/ledger.jsonl` (outcome, failed steps with their acceptance messages, repair diagnoses, unmet
   criteria, error; `request.py remember`). At most every 6 hours (`GFLO_IMPROVE_EVERY_S`, stamp

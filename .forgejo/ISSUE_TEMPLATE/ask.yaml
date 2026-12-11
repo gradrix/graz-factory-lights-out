@@ -10,6 +10,7 @@ body:
       options:
         - An answer to a question
         - Something changed or built
+        - A new app or project (its own repository)
     validations:
       required: true
   - type: textarea

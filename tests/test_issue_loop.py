@@ -47,7 +47,7 @@ if '/comments?' in url:  # a thread, paged as Forgejo pages it (at most 50 per p
     limit, page = min(int(params.get('limit', 50)), 50), int(params.get('page', 1))
     print(json.dumps(routes.get(url.split('/api/v1/')[1].split('?')[0], [])[(page - 1) * limit:page * limit])); sys.exit(0)
 match = max((k for k in routes if k in url), key=len, default=None)
-if match is None:
+if match is None or routes[match] is None:  # None: not found (a longer key can hide a shorter one)
     sys.exit(22)
 print(json.dumps(routes[match]))
 '''
@@ -168,11 +168,41 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.pings(calls), [])
         starts = [line for line in self.rig_log().splitlines() if 'request.py run' in line]
         self.assertEqual(len(starts), 1)
-        self.assertIn('gpu-lease run --name change:o-lab-7 --class factory -- python3 ops/factory/request.py run --repo o/lab --issue 7', starts[0])
+        self.assertIn('gpu-lease run --name change:o-lab-7 --class factory -- python3 ops/factory/request.py run --repo o/lab --thread o/lab#7 --issue 7', starts[0])
         self.assertNotIn('answer.py', self.rig_log())
         self.change({'phase': 'engine'}, alive='alive')  # still running: nothing said, nothing started
         self.assertEqual(self.kinds(self.run_loop(), 7), [])
         self.assertEqual(sum('request.py run' in line for line in self.rig_log().splitlines()), 1)
+
+    def test_a_new_project_gets_its_own_protected_repository_and_is_built_there(self):
+        self.routes['api/v1/user'] = {'login': 'o'}
+        self.routes['repos/o/lab/labels?limit=50'].append({'name': 'project', 'id': 7})
+        self.issue(8, 'Recipe Box!', '### What do you need?\n\nA new app or project (its own repository)\n\n### Your request\n\nRecipes.', ['factory'])
+        self.routes['repos/o/recipe-box'] = {'description': 'my own repository'}  # taken, not the factory's: left alone
+        self.routes['repos/o/recipe-box-2'] = None
+        calls = self.run_loop()
+        self.assertIn([7], self.label_posts(calls, 8))  # `project`
+        made = [json.loads(c['data']) for c in calls if c['method'] == 'POST' and c['url'].endswith('/user/repos')]
+        self.assertEqual([(m['name'], m['private'], '[gflo:o/lab#8]' in m['description']) for m in made], [('recipe-box-2', True, True)])
+        setup = {(c['method'], c['url'].split('/api/v1/')[1]) for c in calls}
+        for call in [('PUT', 'repos/o/recipe-box-2/topics'), ('PUT', 'repos/o/recipe-box-2/collaborators/factory'),
+                     ('POST', 'repos/o/recipe-box-2/contents/.forgejo/ISSUE_TEMPLATE/ask.yaml'),
+                     ('POST', 'repos/o/recipe-box-2/branch_protections'), ('POST', 'repos/o/recipe-box-2/labels')]:
+            self.assertIn(call, setup)
+        protection = next(json.loads(c['data']) for c in calls if c['url'].endswith('/branch_protections'))
+        self.assertEqual((protection['push_whitelist_usernames'], protection['required_approvals']), (['o'], 1))
+        self.assertFalse(any(c['method'] != 'GET' and '/repos/o/recipe-box/' in c['url'] + '/' for c in calls))
+        self.assertIn('created the repository https://git.example/o/recipe-box-2', self.posted(calls, 8)[0])
+        start = next(l for l in self.rig_log().splitlines() if 'request.py run' in l)
+        self.assertIn('--repo o/recipe-box-2 --thread o/lab#8 --issue 8', start)
+        self.assertNotIn('forgejo-secret', self.rig_log())  # the owner's token never reaches the rig
+        # a retry after a stuck build reuses the repository it made (marker), creating nothing new
+        self.routes['repos/o/recipe-box-2'] = {'description': made[0]['description']}
+        self.routes['repos/o/lab/issues/8/comments'].append({'user': {'login': 'factory'}, 'body': '<!-- gflo:stuck -->\nfailed'})
+        self.routes['repos/o/lab/issues/8/comments'].append({'user': {'login': 'o'}, 'body': 'retry'})
+        calls = self.run_loop()
+        self.assertFalse(any(c['url'].endswith('/user/repos') for c in calls))
+        self.assertIn('--repo o/recipe-box-2 --thread o/lab#8', [l for l in self.rig_log().splitlines() if 'request.py run' in l][-1])
 
     def test_a_delivered_build_posts_the_pull_request_and_pings_once(self):
         self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])

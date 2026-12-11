@@ -54,6 +54,7 @@ INFRA=${GFLO_INFRA_SNAPSHOT:-$GFLO/ops/controller/infra_snapshot.sh}  # read-onl
 # The "Ask the factory" issue template (.forgejo/ISSUE_TEMPLATE/ask.yaml) asks one dropdown question; its answer
 # decides the kind when the owner set no kind label.
 CHANGE_CHOICE='Something changed or built'
+PROJECT_CHOICE="A new app or project (its own repository)"
 LEASE=$RIG_HOME/.local/bin/gpu-lease  # GPU lease (unit 28); without it the old yield file and skip-while-busy apply
 LEASED=$(rig "test -x $LEASE && echo 1" 2>/dev/null || true)
 LEASE_WAIT_S=${GFLO_LEASE_WAIT_S:-3000}  # longer than one benchmark task (features tasks run up to ~40 min), so the handover
@@ -123,17 +124,62 @@ answer() {  # REPO N ISSUE_JSON WEB(0|1) → "rc\n{result json}"
 kind_of() {  # REPO N LABELS BODY → question | change, labelling a template request that carries no kind label yet
   local repo=$1 n=$2 labels=$3 body=$4 kind
   if grep -qx question <<<"$labels"; then echo question; return 0; fi
+  if grep -qx project <<<"$labels"; then echo project; return 0; fi
   if grep -qxE 'change|app' <<<"$labels"; then echo change; return 0; fi
   # the dropdown answer is the first line after its heading (not any mention of the phrase in the free text)
-  kind=question; [ "$(awk '/^### What do you need\?/ {f = 1; next} f && NF {print; exit}' <<<"${body//$'\r'/}")" = "$CHANGE_CHOICE" ] && kind=change
+  local choice; choice=$(awk '/^### What do you need\?/ {f = 1; next} f && NF {print; exit}' <<<"${body//$'\r'/}")
+  kind=question; [ "$choice" = "$CHANGE_CHOICE" ] && kind=change; [ "$choice" = "$PROJECT_CHOICE" ] && kind=project
   add_label "$repo" "$n" "$kind"
   echo "$kind"
+}
+
+PROJECT_LABELS=(factory:1f6feb change:d29922 question:3fb950 app:8250df project:0e8a16 working:fb8500 stuck:d1242f web:0969da self-improvement:8957e5)
+slug() { tr '[:upper:]' '[:lower:]' <<<"$1" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//'; }
+project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own repository, then is built there
+  # The repository is created here on the trusted controller with the owner's token (the rig never sees it): private,
+  # `main` protected (only the owner pushes or merges, one approval), the factory a collaborator that pushes branches
+  # and opens pull requests, the "Ask the factory" template and labels, topic gflo-factory (so its own issues are
+  # handled too). Its description carries the marker [gflo:REPO#N]: a retry finds and reuses it, and an existing
+  # repository without the marker is never touched (the next free NAME-2 ... NAME-9 is used instead).
+  local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 name base target="" owner marker desc i l
+  owner=$(api "$API/user" | jq -r .login) || { log "$repo#$n could not read the owner"; return 0; }
+  marker="[gflo:$repo#$n]"
+  name=$(awk '/^### Repository name/ {f = 1; next} f && NF {print; exit}' <<<"$(jq -r '.body // ""' <<<"$it" | tr -d '\r')")
+  [ "$name" = "_No response_" ] && name=""
+  base=$(slug "${name:-$title}"); [ ${#base} -ge 2 ] || base=project-$n
+  for i in "" -2 -3 -4 -5 -6 -7 -8 -9; do
+    if desc=$(api "$API/repos/$owner/$base$i" | jq -r '.description // ""'); then
+      [[ $desc == *"$marker"* ]] && { target=$owner/$base$i; break; }
+    else
+      api -X POST "$API/user/repos" -d "$(jq -n --arg name "$base$i" --arg d "$title (built by the GFLO factory, asked in $repo#$n) $marker" \
+        '{name: $name, description: $d, private: true, auto_init: true, default_branch: "main", readme: "Default"}')" >/dev/null \
+        || { log "$repo#$n could not create $base$i"; return 0; }
+      target=$owner/$base$i; log "$repo#$n created $target"; break
+    fi
+  done
+  [ -n "$target" ] || { comment "$repo" "$n" stuck "Every repository name I tried for this (\`$base\` to \`$base-9\`) is taken. Add a line \"### Repository name\" with a free name and the name on the next line, then reply here." && add_label "$repo" "$n" stuck; return 0; }
+  # set up every round until the build starts (each call is idempotent), so an interrupted setup completes
+  if ! jq -e '[.[].kind] | index("building")' <<<"$comments" >/dev/null; then
+    api -X PUT "$API/repos/$target/topics" -d '{"topics":["gflo-factory"]}' >/dev/null &&
+    api -X PUT "$API/repos/$target/collaborators/$BOT" -d '{"permission":"write"}' >/dev/null || { log "$repo#$n could not set up $target"; return 0; }
+    for l in "${PROJECT_LABELS[@]}"; do
+      api -X POST "$API/repos/$target/labels" -d "{\"name\":\"${l%:*}\",\"color\":\"#${l#*:}\"}" >/dev/null 2>&1 || true
+    done
+    api "$API/repos/$target/contents/.forgejo/ISSUE_TEMPLATE/ask.yaml" >/dev/null 2>&1 ||
+      api -X POST "$API/repos/$target/contents/.forgejo/ISSUE_TEMPLATE/ask.yaml" -d "$(jq -n --arg c "$(base64 -w0 "$GFLO/.forgejo/ISSUE_TEMPLATE/ask.yaml")" \
+        '{content: $c, message: "Ask the factory: issue template", branch: "main"}')" >/dev/null || { log "$repo#$n could not add the template to $target"; return 0; }
+    api "$API/repos/$target/branch_protections/main" >/dev/null 2>&1 ||
+      api -X POST "$API/repos/$target/branch_protections" -d "$(jq -n --arg o "$owner" '{branch_name: "main", enable_push: true,
+        enable_push_whitelist: true, push_whitelist_usernames: [$o], enable_merge_whitelist: true, merge_whitelist_usernames: [$o],
+        required_approvals: 1}')" >/dev/null || { log "$repo#$n could not protect $target"; return 0; }
+  fi
+  change "$repo" "$n" "$it" "$comments" "$title" "$link" "$target"
 }
 
 change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
   # The first round starts ops/factory/request.py (engine → branch → pull request) under a factory GPU lease and says
   # so once (`building`, carrying the run id); later rounds read the run's status and report its outcome once.
-  local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 id dir sha text out status alive record outcome pr
+  local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 target=${7:-$1} id dir sha text out status alive record outcome pr where=""
   # The latest build still without an outcome (no reply or stuck after its note), whatever the owner said since: a
   # comment during a build must not start a second one (QA 23c F1).
   id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck")] | length) > 0
@@ -151,9 +197,10 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
     ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
     # the note first: a lost note must not let the next round start a second build (a lost start is reported as died)
-    comment "$repo" "$n" building "Got it: building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, then opens a pull request for you to approve. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the pull request here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
+    [ "$target" != "$repo" ] && where="I created the repository $WEB/$target for it; "
+    comment "$repo" "$n" building "Got it: ${where}building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, then opens a pull request for you to approve. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the pull request here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
     local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${repo//\//-}-$n --class factory --"
-    rig "cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/request.py run --repo $repo --issue $n --title=\"\$(cat $dir/title.txt)\" --request $dir/request.txt --out $dir --config $dir/config.json > $dir/request.log 2>&1 < /dev/null & echo \$! > $dir/pid; }" \
+    rig "cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/request.py run --repo $target --thread $repo#$n --issue $n --title=\"\$(cat $dir/title.txt)\" --request $dir/request.txt --out $dir --config $dir/config.json > $dir/request.log 2>&1 < /dev/null & echo \$! > $dir/pid; }" \
       || { log "$repo#$n could not start a build"; return 0; }
     log "$repo#$n building $id"; return 0
   fi
@@ -213,6 +260,7 @@ handle() {  # REPO ISSUE_JSON
   kind=$(kind_of "$repo" "$n" "$labels" "$(jq -r '.body // ""' <<<"$it")")
   grep -qx stuck <<<"$labels" && drop_label "$repo" "$n" stuck
   if [ "$kind" = change ]; then change "$repo" "$n" "$it" "$comments" "$title" "$link"; return 0; fi
+  if [ "$kind" = project ]; then project "$repo" "$n" "$it" "$comments" "$title" "$link"; return 0; fi
   busy=""; [ -z "${GFLO_IGNORE_BUSY:-}" ] && busy=$(gpu_busy || true)
   if [ "${busy%% *}" = lease ]; then
     # GPU lease (unit 28): the answer below waits for a factory lease, which the benchmark hands over at its next

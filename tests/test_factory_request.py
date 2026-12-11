@@ -101,10 +101,19 @@ class IssueToPR(unittest.TestCase):
         url, body, auth = self.pr.calls[0]
         self.assertEqual((url, body['head'], body['base'], auth), ('https://forge/api/v1/repos/o/r/pulls', branch, 'main', 'token secret-token'))
         self.assertIn('For #7. Both lines added.', body['body'])
+        self.assertTrue(body['title'].startswith('#7: '))
         self.assertIn('✅ app has two', body['body'])
         # a rerun after done does nothing more
         request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
         self.assertEqual((len(self.pr.calls), self.seen['runs']), (1, 1))
+
+    def test_a_new_project_links_its_pull_request_to_the_issue_where_it_was_asked(self):
+        args = self.args()
+        args.thread = 'o/lab#3'
+        request.run(args, run_request=self.fake_engine(), opener=self.pr)
+        url, body, _ = self.pr.calls[0]
+        self.assertEqual((url, body['title']), ('https://forge/api/v1/repos/o/r/pulls', 'o/lab#3: ' + args.title))
+        self.assertTrue(body['body'].startswith('For o/lab#3. Both lines added.'))
 
     def test_a_repository_with_a_project_gets_no_start_commit(self):
         work = self.root / 'w2'

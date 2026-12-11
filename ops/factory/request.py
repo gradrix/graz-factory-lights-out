@@ -116,17 +116,17 @@ def deliver(out, base, model_head, branch, url, token, clone=None):
 
 def open_pr(api, token, repo, issue, title, branch, body, opener=None):
     request = urllib.request.Request(f'{api}/repos/{repo}/pulls', method='POST', data=json.dumps(
-        {'title': f'#{issue}: {title}', 'head': branch, 'base': 'main', 'body': body}).encode(),
+        {'title': f'{issue}: {title}', 'head': branch, 'base': 'main', 'body': body}).encode(),
         headers={'Authorization': f'token {token}', 'Content-Type': 'application/json'})
     opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({})).open
     with opener(request, timeout=60) as response:
         return json.load(response)['html_url']
 
 
-def pr_body(issue, out):
+def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     record = json.loads((Path(out) / 'engine' / 'record.json').read_text())
     final = record.get('final') or {}
-    lines = [f'For #{issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + record['intent']['objective'], '',
+    lines = [f'For {issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + record['intent']['objective'], '',
              '**Checked against:**'] + [f'- {"✅" if c["met"] else "❌"} {c.get("criterion", "")}' for c in final.get('criteria', [])]
     lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate(record['plan']['steps'], 1)]
     lines += ['', 'Built by the GFLO factory in local mode; each step passed the repository\'s tests (no new failures) '
@@ -184,8 +184,9 @@ def build(args, *, run_request=None, opener=None):
         status(out, phase='pushing')
         head = deliver(out, base, model_head, branch, url, token, record.get('integration'))
         # known limit (QA 23c F5): a PR created by Forgejo whose answer was lost is reported as a failure
-        pr = open_pr(args.api, token, args.repo, args.issue, args.title, branch,
-                                         pr_body(args.issue, out), opener)
+        thread = getattr(args, 'thread', None)
+        asked = f'#{args.issue}' if not thread or thread == f'{args.repo}#{args.issue}' else thread
+        pr = open_pr(args.api, token, args.repo, asked, args.title, branch, pr_body(asked, out), opener)
         return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr, error=None)
     except Exception as error:  # recorded for the issue loop; never the token (git and the API do not echo it)
         detail = getattr(error, 'stderr', '') or str(error)
@@ -202,6 +203,7 @@ def main(argv=None):
     r.add_argument('--environment-store', default=str(Path.home() / 'gflo-bench' / 'envs'))
     r.add_argument('--api', default='https://git.ts.vpn.lmgx.site/api/v1')
     r.add_argument('--token-file', default='~/.local/state/forgejo/factory-token')
+    r.add_argument('--thread', help='OWNER/REPO#N where it was asked, when that is another repository (a new project)')
     r.add_argument('--ledger', default=LEDGER, help='where finished runs are remembered')
     args = parser.parse_args(argv)
     result = run(args)
