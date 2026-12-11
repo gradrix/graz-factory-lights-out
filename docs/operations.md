@@ -152,6 +152,18 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   its checks succeeded (none after `GFLO_CI_GRACE_S`, default 600 s, means no CI); the thread gets "Done: built,
   tested and merged" and the ping "Done". Failed checks: stuck note and a "Needs you" ping, nothing merged. New
   project repositories get the topic; home-lab does not until its deploy has canary and rollback.
+- Deploying services (product decision 007): after the factory merges a pull request, a repository with
+  `deploy.json` at its top (`{"command": [...], "port": N, "health": "/path", "env": {...}}`, no secrets; the engine's
+  end-to-end step writes it for services and tests that exact command) is deployed on the rig by
+  `ops/apps/serve.py deploy NAME --repo OWNER/REPO --out RUNDIR/deploy` (started by the issue loop, CPU only): fixed
+  build recipe (python:3.12-slim, `pip install .`, user nobody; the repository's Dockerfile is ignored), staging on an
+  internal network with production limits (health below 500 with `Host: NAME.ts.vpn.lmgx.site`), switch of container
+  `gflo-svc-NAME` (read-only, no capabilities, 1 GB, 256 processes, published only on the rig's mesh address
+  `100.64.0.5:PORT`, ports from 18100 in `~/gflo-apps/services.json`), health check through the mesh, automatic
+  rollback to the previous image (or stop) on failure. Log `~/gflo-apps/services.jsonl`; `serve.py status` lists the
+  live services. The thread gets "Done: built, tested, merged and live at URL" (ping "Live") or a stuck note with the
+  deploy log. Verified live 2026-12-11 with a throwaway service: deployed, reachable from acer over the mesh; a
+  broken release was stopped at staging and the live one kept serving. Not yet: https names through Caddy on node-1.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

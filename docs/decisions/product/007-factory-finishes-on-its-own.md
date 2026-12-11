@@ -20,6 +20,12 @@ all of these hold, checked by the issue loop on the trusted controller (acer), n
 Failed checks are reported once ("stuck", phone ping); nothing is merged. Repositories the factory creates for new
 projects get the topic. Without the topic the pull request waits for the owner as before.
 
+## Deploy
+
+A merged repository with `deploy.json` is deployed by `ops/apps/serve.py` on the rig: fixed build recipe, staging
+without backing systems, a locked-down container on the rig's mesh address only, health check, automatic rollback.
+The rig is the canary tier: factory-built services never run on node-1 (Forgejo, Caddy) or azure-vm.
+
 ## Boundaries
 
 - home-lab (production infrastructure) does not get the topic yet: a bad merge there can break the network,

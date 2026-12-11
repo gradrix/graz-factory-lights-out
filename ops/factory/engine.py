@@ -144,7 +144,10 @@ E2E = ('Add or extend an end-to-end test (tests/test_end_to_end.py) that uses th
        'script), with no backing systems available unless the project documents fakes for them, and exercise every '
        'acceptance criterion that a running program can show (for a web app: request every page and API route and '
        'require no server error). Do not mock or patch the project\'s own code. When the test finds a failure, fix the '
-       'code, not the test. Acceptance criteria:\n{}')
+       'code, not the test. When the program is a long-running service (a web app or API), also add deploy.json at the '
+       'top of the repository, {{"command": [how to start it], "port": the port it listens on, "health": a path that '
+       'answers when it is up, "env": {{plain non-secret settings it needs}}}}, and start it in the test with exactly '
+       'that command and env. Acceptance criteria:\n{}')
 PACKAGE_MIN_DAYS = 90  # a package the factory adds must have been on PyPI this long (typosquats, fresh malicious uploads)
 
 

@@ -178,14 +178,32 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
 
 AUTOMERGE_TOPIC=gflo-automerge
 CI_GRACE_S=${GFLO_CI_GRACE_S:-600}  # a pull request with no status after this long has no CI to wait for
-finish() {  # REPO N TITLE LINK PR SUMMARY: merge a factory pull request on its own (owner 2026-12-11) when the target
-  # repository carries the topic gflo-automerge and the pull request's checks passed; prints merged|waiting|ci-failed|review
-  local repo=$1 n=$2 pr=$5 target idx info head state count age
+deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is deployed on the rig (ops/apps/serve.py);
+  # prints merged (nothing to deploy) | waiting (deploy running or just started) | live URL | deploy-failed
+  local target=$1 dir=$2 out phase sha
+  api "$API/repos/$target/contents/deploy.json?ref=main" >/dev/null 2>&1 || { echo merged; return 0; }
+  out=$(rig "jq -c . $dir/deploy/status.json 2>/dev/null || echo '{}'; kill -0 \$(cat $dir/deploy/pid 2>/dev/null) 2>/dev/null && echo alive || echo dead") || { echo waiting; return 0; }
+  phase=$(sed -n 1p <<<"$out" | jq -r '.phase // ""')
+  case $phase in
+    live) echo "live $(sed -n 1p <<<"$out" | jq -r .url)"; return 0 ;;
+    failed) echo deploy-failed; return 0 ;;
+    deploying) [ "$(sed -n 2p <<<"$out")" = alive ] && { echo waiting; return 0; }; echo deploy-failed; return 0 ;;
+  esac
+  sha=$(code_on_rig) || { echo waiting; return 0; }
+  rig "mkdir -p $dir/deploy && cd ~/gflo-mm/$sha && { nohup python3 ops/apps/serve.py deploy ${target##*/} --repo $target --out $dir/deploy > $dir/deploy/log 2>&1 < /dev/null & echo \$! > $dir/deploy/pid; }" \
+    && log "$target deploying" >&2 || log "$target could not start its deploy" >&2
+  echo waiting
+}
+
+finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its own (owner 2026-12-11) when the target
+  # repository carries the topic gflo-automerge and the pull request's checks passed, then deploy it when it has deploy.json;
+  # prints merged | live URL | deploy-failed | waiting | ci-failed | review
+  local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age
   target=$(sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pulls/[0-9]+$#\1#' <<<"$pr"); idx=${pr##*/}
   [[ $target =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $idx =~ ^[0-9]+$ ]] || { echo review; return 0; }
   api "$API/repos/$target/topics" | jq -e --arg t "$AUTOMERGE_TOPIC" '.topics | index($t)' >/dev/null || { echo review; return 0; }
   info=$(api "$API/repos/$target/pulls/$idx") || { echo waiting; return 0; }
-  [ "$(jq -r .merged <<<"$info")" = true ] && { echo merged; return 0; }
+  [ "$(jq -r .merged <<<"$info")" = true ] && { deployed "$target" "$dir"; return 0; }
   [ "$(jq -r '.user.login' <<<"$info")" = "$BOT" ] && [ "$(jq -r .state <<<"$info")" = open ] || { echo review; return 0; }
   head=$(jq -r .head.sha <<<"$info")
   state=$(api "$API/repos/$target/commits/$head/status") || { echo waiting; return 0; }
@@ -197,7 +215,7 @@ finish() {  # REPO N TITLE LINK PR SUMMARY: merge a factory pull request on its 
   esac
   api -X POST "$API/repos/$target/pulls/$idx/merge" -d "$(jq -n --arg t "$(jq -r .title <<<"$info")" \
     '{Do: "merge", MergeTitleField: $t, force_merge: true, delete_branch_after_merge: true}')" >/dev/null || { echo waiting; return 0; }
-  echo merged
+  deployed "$target" "$dir"
 }
 
 change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
@@ -243,7 +261,16 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   case $outcome in
     delivered)
       pr=$(jq -r .pr <<<"$status")
-      case $(finish "$repo" "$n" "$title" "$link" "$pr") in
+      local done; done=$(finish "$repo" "$n" "$title" "$link" "$pr" "$dir")
+      case $done in
+        live\ *)
+          comment "$repo" "$n" reply "Done: built, tested, merged and live at ${done#live }"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. Reply here if something should change." &&
+            notify default "Live: $title" "The factory built, merged and deployed $repo#$n." "${done#live }"
+          log "$repo#$n live ${done#live }"; return 0 ;;
+        deploy-failed)
+          comment "$repo" "$n" stuck "I built and merged $pr, but deploying it failed, so the previous version (if any) stays live. Reply here to have the factory try again."$'\n\n<details><summary>Technical details</summary>\n\n```\n'"$(rig "tail -c 1200 $dir/deploy/log" 2>/dev/null)"$'\n```\n</details>' && {
+            add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Deploying the factory's change for $repo#$n failed." "$link"; }
+          log "$repo#$n deploy failed"; return 0 ;;
         waiting) log "$repo#$n $pr waiting for its checks"; return 0 ;;
         merged)
           comment "$repo" "$n" reply "Done: built, tested and merged $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Its checks passed, so the factory merged it (this repository has the topic \`$AUTOMERGE_TOPIC\`). Reply here if something should change." &&

@@ -67,6 +67,7 @@ case "$last" in
   *"ledger.jsonl && echo ledger"*) [ -f "$FAKE/ledger" ] && echo ledger ;;
   *nohup*) ;;
   *request.txt*) cat > "$FAKE/request.txt" ;;
+  *deploy/status.json*) cat "$FAKE/deploy" 2>/dev/null || printf '{}\ndead\n' ;;
   *status.json*) cat "$FAKE/change" 2>/dev/null || printf '{}\nalive\n{}\n' ;;
   *request.log*) echo "Traceback: boom" ;;
   *) case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac ;;
@@ -246,6 +247,35 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Done: Control plane')])
         self.routes['repos/o/lab/pulls/9'] = dict(pull, merged=True, state='closed')
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
+
+    def test_a_merged_service_is_deployed_and_said_live_once_or_reported_when_its_deploy_fails(self):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
+        self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'state': 'closed', 'user': {'login': 'factory'}, 'head': {'sha': 'abc'},
+                                              'title': 't', 'created_at': old}
+        self.routes['repos/o/lab/contents/deploy.json'] = {'name': 'deploy.json'}
+        calls = self.run_loop()  # merged, deploy.json: the deploy starts, nothing said yet
+        self.assertEqual(self.kinds(calls, 1), [])
+        starts = [l for l in self.rig_log().splitlines() if 'serve.py deploy' in l]
+        self.assertEqual(len(starts), 1)
+        self.assertIn('python3 ops/apps/serve.py deploy lab --repo o/lab --out', starts[0])
+        (self.fake / 'deploy').write_text('{"phase": "deploying"}\nalive\n')
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])
+        self.assertEqual(sum('serve.py deploy' in l for l in self.rig_log().splitlines()), 1)  # one deploy at a time
+        (self.fake / 'deploy').write_text('{"phase": "live", "url": "http://100.64.0.5:18100/"}\ndead\n')
+        calls = self.run_loop()
+        self.assertIn('Done: built, tested, merged and live at http://100.64.0.5:18100/', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Live: Control plane')])
+        self.issue(2, 'Other', 'x', ['factory', 'app'])
+        self.run_loop()
+        (self.fake / 'deploy').write_text('{"phase": "deploying"}\ndead\n')  # the deploy died midway
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 2), ['stuck'])
+        self.assertIn('deploying it failed', self.posted(calls, 2)[0])
 
     def test_failed_checks_or_someone_elses_pull_request_are_never_merged(self):
         import datetime

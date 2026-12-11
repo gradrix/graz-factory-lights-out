@@ -95,6 +95,7 @@ class Engine(unittest.TestCase):
         self.assertEqual([s['id'] for s in record['plan']['steps']], ['parse', 'store', 'show', 'end-to-end'])
         self.assertIn('start the program exactly as the README', self.objectives[-1])
         self.assertIn('- notes.txt names parse, store and show', self.objectives[-1])  # the criteria it exercises
+        self.assertIn('deploy.json at the top of the repository, {"command": [how to start it]', self.objectives[-1])
         clone = self.root / 'out' / 'queue' / 'integration'
         self.assertTrue((clone / 'notes.txt').read_text().startswith('base\nadd parse\nadd store\nadd show\n'))
         self.assertIn('+add show', (self.root / 'out' / 'queue' / 'feature.patch').read_text())
