@@ -197,6 +197,12 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   repository of the owner (default: `.forgejo/`, `.github/`, `.githooks/`, secrets files) and lets a Forgejo workflow
   written by the factory pass when every job runs on `untrusted` and it references no secret, no job token and no
   `pull_request_target` (decision 007); tests `tests/test_pathguard.py`.
+- A failed deploy is fixed by the factory once on its own (2026-12-11): the loop posts a `retry` note with the deploy
+  error (no page) and starts a new build whose request carries that note; a second failed deploy since the owner last
+  wrote goes to the owner (stuck, ping "Needs you"). `serve.py` refuses a deploy.json that listens on loopback
+  (127.0.0.1, localhost, ::1 in an env value or command argument) before building, and the engine's end-to-end step
+  tells the builder a service runs in its own container and must listen on 0.0.0.0 (control-plane#1: the factory set
+  `CONTROL_PLANE_BIND=127.0.0.1`; staging caught it, nothing live changed).
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

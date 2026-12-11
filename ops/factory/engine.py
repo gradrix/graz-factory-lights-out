@@ -147,7 +147,8 @@ E2E = ('Add or extend an end-to-end test (tests/test_end_to_end.py) that uses th
        'code, not the test. When the program is a long-running service (a web app or API), also add deploy.json at the '
        'top of the repository, {{"command": [how to start it], "port": the port it listens on, "health": a path that '
        'answers when it is up, "env": {{plain non-secret settings it needs}}}}, and start it in the test with exactly '
-       'that command and env. Acceptance criteria:\n{}')
+       'that command and env. It runs in its own container and is reached from outside it: it must listen on 0.0.0.0 '
+       '(all interfaces), never 127.0.0.1 or localhost. Acceptance criteria:\n{}')
 PACKAGE_MIN_DAYS = 90  # a package the factory adds must have been on PyPI this long (typosquats, fresh malicious uploads)
 
 

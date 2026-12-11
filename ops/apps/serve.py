@@ -40,6 +40,7 @@ RESERVED = {'git', 'grafana', 'prometheus', 'homeassistant', 'zigbee2mqtt', 'imm
             'floorsucker', 'node-1', 'node-2', 'acer', 'leds', 'azure-vm', 'monster-gaming-pc', 'ntfy', 'api', 'www'}
 ENV_KEY = re.compile(r'^[A-Z][A-Z0-9_]{0,40}$')
 SECRET = re.compile(r'(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL)', re.I)
+LOOPBACK = re.compile(r'(127(\.\d{1,3}){3}|localhost|::1|\[::1\])(:\d+)?', re.I)  # a listen address nobody outside the container reaches
 LIMITS = ['--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--cap-drop', 'ALL', '--security-opt',
           'no-new-privileges', '--memory', '1g', '--memory-swap', '1g', '--pids-limit', '256', '--user', '65534:65534']
 DOCKERFILE = f'''FROM {BASE_IMAGE}
@@ -80,6 +81,10 @@ def manifest(src, name):
             raise ServeError(f'deploy.json env {key!r}: upper-case name and a one-line value of at most 200 characters')
         if SECRET.search(key):
             raise ServeError(f'deploy.json env {key!r} looks like a secret; secrets never go in a repository')
+    for where, value in [(f'command {c!r}', c) for c in command] + [(f'env {k!r}', v) for k, v in env.items()]:
+        if LOOPBACK.fullmatch(value) or LOOPBACK.fullmatch(value.split('=', 1)[-1]):
+            raise ServeError(f'deploy.json {where} is {value!r}: the service runs in its own container and is reached from '
+                             f'outside it, so it must listen on 0.0.0.0 (all interfaces), not on loopback')
     return {'command': command, 'port': port, 'health': health, 'env': env}
 
 

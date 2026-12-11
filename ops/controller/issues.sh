@@ -269,11 +269,11 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 target=${7:-$1} id dir sha text out status alive record outcome pr where=""
   # The latest build still without an outcome (no reply or stuck after its note), whatever the owner said since: a
   # comment during a build must not start a second one (QA 23c F1).
-  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck")] | length) > 0
+  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck" or .kind == "retry")] | length) > 0
     then empty else (.[$b].body | capture("run `(?<id>[^`]+)`").id // empty) end' <<<"$comments")
   # a reply to a "checks" note (CI failed or never ran on the factory's pull request) checks that pull request again before
   # building anew: the cause is often outside the change (a runner, a guard), and the build itself was accepted
-  [ -n "$id" ] || id=$(jq -r '([.[] | select(.kind == "stuck" or .kind == "reply" or .kind == "building")] | last | select(.kind == "stuck")
+  [ -n "$id" ] || id=$(jq -r '([.[] | select(.kind == "stuck" or .kind == "reply" or .kind == "building" or .kind == "retry")] | last | select(.kind == "stuck")
     | .body | select(test("gflo:checks")) | (try capture("run `(?<id>[^`]+)`").id catch null)) as $r | select($r)
     | if ([.[] | select(.kind == "stuck" and (.body | contains("gflo:checks · run `" + $r + "`")))] | length) < 2 then $r else empty end' <<<"$comments") || true
   # the id comes from a comment, which collaborators can edit: only this shape ever reaches a rig command (QA 23c F2)
@@ -284,7 +284,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   if [ -z "$id" ]; then
     id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
     sha=$(code_on_rig)
-    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
+    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply" or .kind == "retry") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
     rig "mkdir -p $dir && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
     ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
@@ -334,8 +334,15 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
             notify default "Ready to review: $title" "The factory opened a pull request for $repo#$n." "$pr"
           log "$repo#$n needs review: ${done#review }"; return 0 ;;
         deploy-failed)
-          comment "$repo" "$n" stuck "I built and merged $pr, but deploying it failed, so the previous version (if any) stays live. Reply here to have the factory try again."$'\n\n<details><summary>Technical details</summary>\n\n```\n'"$(rig "tail -c 1200 $dir/deploy/log" 2>/dev/null)"$'\n```\n</details>' && {
-            add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Deploying the factory's change for $repo#$n failed." "$link"; }
+          local why; why=$(rig "jq -r '.error // empty' $dir/deploy/status.json 2>/dev/null | tail -c 1500" 2>/dev/null) || why=""
+          [ -n "$why" ] || why=$(rig "tail -c 1200 $dir/deploy/log" 2>/dev/null) || why=""
+          if [ "$(jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$comments")" = 0 ]; then
+            # the first failed deploy since the owner last spoke: the factory fixes it on its own, with the error in hand
+            comment "$repo" "$n" retry "I built and merged $pr, but deploying it failed (the previous version, if any, stays live). I'm fixing that on my own now; the error:"$'\n\n```\n'"$why"$'\n```' &&
+              log "$repo#$n deploy failed, fixing it"; return 0
+          fi
+          comment "$repo" "$n" stuck "I built and merged $pr, but deploying it failed again after my own fix, so the previous version (if any) stays live. Reply here to have the factory try again."$'\n\n<details><summary>Technical details</summary>\n\n```\n'"$why"$'\n```\n</details>' && {
+            add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Deploying the factory's change for $repo#$n failed twice." "$link"; }
           log "$repo#$n deploy failed"; return 0 ;;
         waiting) log "$repo#$n $pr waiting for its checks"; return 0 ;;
         merged)

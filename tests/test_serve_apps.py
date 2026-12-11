@@ -83,7 +83,9 @@ class Serve(unittest.TestCase):
     def test_the_manifest_is_checked_before_anything_runs(self):
         cases = {'no command': dict(SPEC, command=[]), 'low port': dict(SPEC, port=80),
                  'health url': dict(SPEC, health='http://x/'), 'secret': dict(SPEC, env={'FORGEJO_TOKEN': 'x'}),
-                 'multiline': dict(SPEC, env={'A': 'x\ny'})}
+                 'multiline': dict(SPEC, env={'A': 'x\ny'}), 'loopback env': dict(SPEC, env={'APP_BIND': '127.0.0.1'}),
+                 'loopback arg': dict(SPEC, command=['uvicorn', 'app:app', '--host', 'localhost']),
+                 'loopback flag': dict(SPEC, command=['app', '--bind=127.0.0.1:8000'])}
         for label, spec in cases.items():
             with self.subTest(label):
                 (self.src / 'deploy.json').write_text(json.dumps(spec))
@@ -91,6 +93,11 @@ class Serve(unittest.TestCase):
                 with self.assertRaises(serve.ServeError):
                     self.deploy(docker)
                 self.assertEqual(docker.events, [])
+        (self.src / 'deploy.json').write_text(json.dumps(dict(SPEC, env={'APP_BIND': '127.0.0.1'})))
+        with self.assertRaisesRegex(serve.ServeError, 'must listen on 0.0.0.0'):
+            self.deploy(FakeDocker())
+        (self.src / 'deploy.json').write_text(json.dumps(dict(SPEC, env={'APP_HOST': 'control.example.org', 'APP_BIND': '0.0.0.0'})))
+        self.deploy(FakeDocker())  # a public host name and 0.0.0.0 are fine
         (self.src / 'deploy.json').write_text(json.dumps(SPEC))
         for name in ('git', 'Control', 'a_b'):
             with self.subTest(name), self.assertRaises(serve.ServeError):

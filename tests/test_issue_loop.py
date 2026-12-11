@@ -294,9 +294,18 @@ class IssueLoop(unittest.TestCase):
         self.issue(2, 'Other', 'x', ['factory', 'app'])
         self.run_loop()
         (self.fake / 'deploy').write_text('{"phase": "deploying"}\ndead\n')  # the deploy died midway
-        calls = self.run_loop()
-        self.assertEqual(self.kinds(calls, 2), ['stuck'])
+        builds = lambda: sum('request.py run' in l for l in self.rig_log().splitlines())
+        before = builds()
+        calls = self.run_loop()  # the first failed deploy: the factory fixes it on its own, nobody paged
+        self.assertEqual((self.kinds(calls, 2), self.pings(calls)), (['retry'], []))
         self.assertIn('deploying it failed', self.posted(calls, 2)[0])
+        calls = self.run_loop()  # the fix build starts, with the failure in its request
+        self.assertEqual((self.kinds(calls, 2), builds()), (['building'], before + 1))
+        self.assertIn('deploying it failed', (self.fake / 'request.txt').read_text())
+        calls = self.run_loop()  # that build delivers and its deploy fails again: now the owner is asked
+        self.assertEqual(self.kinds(calls, 2), ['stuck'])
+        self.assertIn('failed again after my own fix', self.posted(calls, 2)[0])
+        self.assertEqual(len(self.pings(calls)), 1)
 
     def test_a_service_whose_route_fails_is_still_reported_live_on_its_mesh_address(self):
         import datetime
