@@ -284,7 +284,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   if [ -z "$id" ]; then
     id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
     sha=$(code_on_rig)
-    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply" or .kind == "retry") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
+    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply" or .kind == "retry" or .kind == "stuck") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
     rig "mkdir -p $dir && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
     ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }

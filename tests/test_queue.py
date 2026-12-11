@@ -18,8 +18,11 @@ with tempfile.TemporaryDirectory() as directory:
     copy = pathlib.Path(directory) / "copy"
     subprocess.run(["git", "clone", "-q", task["repo"], str(copy)], check=True)
     name = "pyproject.toml" if "manifest" in task["objective"] else "notes.txt"
-    with (copy / name).open("a") as notes:
-        notes.write(task["objective"] + "\\n")
+    if task["objective"].startswith("deploy:"):  # a step that writes the service manifest
+        (copy / "deploy.json").write_text(task["objective"][len("deploy:"):])
+    else:
+        with (copy / name).open("a") as notes:
+            notes.write(task["objective"] + "\\n")
     subprocess.run(["git", "-C", str(copy), "add", "-A"], check=True)
     patch = subprocess.run(["git", "-C", str(copy), "diff", "--cached", "--binary"], check=True, capture_output=True).stdout
 (state / run / "change.patch").write_bytes(b"garbage\\n" if "garbage" in task["objective"] else patch)

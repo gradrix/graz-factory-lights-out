@@ -202,7 +202,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   wrote goes to the owner (stuck, ping "Needs you"). `serve.py` refuses a deploy.json that listens on loopback
   (127.0.0.1, localhost, ::1 in an env value or command argument) before building, and the engine's end-to-end step
   tells the builder a service runs in its own container and must listen on 0.0.0.0 (control-plane#1: the factory set
-  `CONTROL_PLANE_BIND=127.0.0.1`; staging caught it, nothing live changed).
+  `CONTROL_PLANE_BIND=127.0.0.1`; staging caught it, nothing live changed). The engine runs the deploy's own deploy.json
+  check (`engine.deploy_problem`, serve.py `manifest`) before its final check; a refusal is repaired like a final
+  rejection (control-plane PR 8 sent `health` as an object). A rebuild's request carries the factory's stuck notes too.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

@@ -251,6 +251,28 @@ class Engine(unittest.TestCase):
         brief = json.loads(next(b for s, b in self.bodies if s == 'final')['messages'][1]['content'])
         self.assertEqual(brief['omitted_files'], [])  # the check is told what it was not shown
 
+    def test_a_deploy_json_the_deploy_would_refuse_is_repaired_before_the_final_check(self):
+        bad = '{"command": ["python", "-m", "app"], "port": 8000, "health": {"path": "/healthz"}}'
+        good = '{"command": ["python", "-m", "app"], "port": 8000, "health": "/healthz"}'
+        self.answers['plan'] = {'steps': PLAN['steps'] + [{'id': 'manifest-file', 'objective': 'deploy:' + bad}]}
+        self.answers['repair'] = {'diagnosis': 'health must be a path', 'action': 'replan',
+                                  'steps': [{'id': 'fix-health', 'objective': 'deploy:' + good}]}
+        record = self.request()
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'repair', 'final'])  # no model judged the bad one
+        evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
+        self.assertIn('"health" must be a path', evidence['final_check']['unmet'][0]['evidence'])
+        self.assertEqual(json.loads((Path(record['integration']) / 'deploy.json').read_text())['health'], '/healthz')
+
+    def test_the_deploy_check_is_the_deploys_own(self):
+        self.assertIsNone(engine.deploy_problem(self.repo))  # no deploy.json: nothing to check
+        for spec, why in [({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '127.0.0.1'}}, 'must listen on 0.0.0.0'),
+                          ({'command': ['app'], 'port': 80}, 'port'), ({'command': ['app'], 'port': 8000, 'env': {'API_TOKEN': 'x'}}, 'secret')]:
+            (self.repo / 'deploy.json').write_text(json.dumps(spec))
+            self.assertIn(why, engine.deploy_problem(self.repo))
+        (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '0.0.0.0'}}))
+        self.assertIsNone(engine.deploy_problem(self.repo))
+
     def test_the_final_check_sees_the_code_before_assets_and_is_told_what_did_not_fit(self):
         (self.repo / 'z.py').write_text('')
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)

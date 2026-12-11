@@ -306,6 +306,9 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.kinds(calls, 2), ['stuck'])
         self.assertIn('failed again after my own fix', self.posted(calls, 2)[0])
         self.assertEqual(len(self.pings(calls)), 1)
+        self.routes['repos/o/lab/issues/2/comments'].append({'user': {'login': 'o'}, 'body': 'try again'})
+        self.run_loop()  # the owner's rebuild sees why the last deploy failed
+        self.assertIn('failed again after my own fix', (self.fake / 'request.txt').read_text())
 
     def test_a_service_whose_route_fails_is_still_reported_live_on_its_mesh_address(self):
         import datetime

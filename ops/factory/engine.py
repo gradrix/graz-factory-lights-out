@@ -38,6 +38,23 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 import modes  # noqa: E402
 
+
+def deploy_problem(root):
+    """Why the deploy would refuse ROOT's deploy.json (None when there is none or it is fine): the same check ops/apps/serve.py
+    runs before building, so a manifest the deploy refuses never leaves the factory (control-plane#1 sent its health
+    path as an object, and listened on 127.0.0.1)."""
+    if not (Path(root) / 'deploy.json').is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('gflo_apps_serve', HERE.parent / 'apps' / 'serve.py')
+    serve = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(serve)
+    try:
+        serve.manifest(root, 'service')
+    except serve.ServeError as error:
+        return str(error)
+    return None
+
 REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
 MAX_STEPS = 6
 MAX_DEPENDENCIES = 8
@@ -145,7 +162,7 @@ E2E = ('Add or extend an end-to-end test (tests/test_end_to_end.py) that uses th
        'acceptance criterion that a running program can show (for a web app: request every page and API route and '
        'require no server error). Do not mock or patch the project\'s own code. When the test finds a failure, fix the '
        'code, not the test. When the program is a long-running service (a web app or API), also add deploy.json at the '
-       'top of the repository, {{"command": [how to start it], "port": the port it listens on, "health": a path that '
+       'top of the repository, {{"command": [how to start it], "port": the port it listens on, "health": a path string (such as "/health") that '
        'answers when it is up, "env": {{plain non-secret settings it needs}}}}, and start it in the test with exactly '
        'that command and env. It runs in its own container and is reached from outside it: it must listen on 0.0.0.0 '
        '(all interfaces), never 127.0.0.1 or localhost. Acceptance criteria:\n{}')
@@ -420,6 +437,11 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
         if last['committed'] >= last['steps']:
             if record.data.get('integration') != str(integration):
                 record.save('integration', str(integration))
+            problem = deploy_problem(integration)
+            if problem and not record.data.get('final'):  # the deploy would refuse it: repaired like a rejection
+                record.save('final', {'decision': 'reject', 'summary': 'deploy.json would be refused by the deploy: ' + problem,
+                                     'criteria': [{'criterion': 'deploy.json is what the deploy accepts', 'met': False,
+                                                   'evidence': problem}]})
             if not record.data.get('final'):
                 client, local = role('qa')
                 limit = patch_limit(registry, local['model'])
