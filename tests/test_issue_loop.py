@@ -332,6 +332,29 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['stuck'], []))
         self.assertIn('did not run within an hour', self.posted(calls, 1)[0])
 
+    def test_a_reply_to_a_checks_note_checks_the_same_pull_request_again_once_then_builds_anew(self):
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'failure', 'total_count': 1}
+        self.assertEqual(self.kinds(self.run_loop(), 1), ['stuck'])
+        starts = lambda: sum('request.py run' in l for l in self.rig_log().splitlines())
+        self.assertEqual(starts(), 1)
+        self.routes['repos/o/lab/issues/1/comments'].append({'user': {'login': 'o'}, 'body': 'runner fixed, check again'})
+        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'success', 'total_count': 1}
+        calls = self.run_loop()  # the same pull request, now green: merged, no new build
+        self.assertEqual((len(self.merges(calls)), starts()), (1, 1))
+        self.assertIn('Done: built, tested and merged', self.posted(calls, 1)[0])
+
+    def test_a_second_checks_failure_for_the_same_run_builds_anew_on_the_next_reply(self):
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'failure', 'total_count': 1}
+        self.run_loop()
+        for _ in range(2):
+            self.routes['repos/o/lab/issues/1/comments'].append({'user': {'login': 'o'}, 'body': 'again'})
+            self.run_loop()
+        self.assertEqual(sum('request.py run' in l for l in self.rig_log().splitlines()), 2)
+
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()
         calls = self.run_loop()

@@ -188,7 +188,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
 - CI for factory repositories (2026-12-11): the untrusted runner VM on acer serves all of the owner's repositories
   (home-lab `runner_scope: gradrix`, labels `docker` and `untrusted`); before, control-plane and the factory's projects
   had no runner and their CI never ran. Checks still pending an hour after a pull request opened
-  (`GFLO_CI_WAIT_S`) are reported as stuck instead of waited for. `pathguard.sh` guards every `gflo-factory`
+  (`GFLO_CI_WAIT_S`) are reported as stuck instead of waited for. A reply to that note checks the same pull request
+  again first (the cause is often outside the change: a runner, an image, a guard); a second checks failure of the same
+  run makes the next reply build anew. `pathguard.sh` guards every `gflo-factory`
   repository of the owner (default: `.forgejo/`, `.github/`, `.githooks/`, secrets files) and lets a Forgejo workflow
   written by the factory pass when every job runs on `untrusted` and it references no secret, no job token and no
   `pull_request_target` (decision 007); tests `tests/test_pathguard.py`.

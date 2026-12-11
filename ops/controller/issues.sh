@@ -262,6 +262,11 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   # comment during a build must not start a second one (QA 23c F1).
   id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck")] | length) > 0
     then empty else (.[$b].body | capture("run `(?<id>[^`]+)`").id // empty) end' <<<"$comments")
+  # a reply to a "checks" note (CI failed or never ran on the factory's pull request) checks that pull request again before
+  # building anew: the cause is often outside the change (a runner, a guard), and the build itself was accepted
+  [ -n "$id" ] || id=$(jq -r '([.[] | select(.kind == "stuck" or .kind == "reply" or .kind == "building")] | last | select(.kind == "stuck")
+    | .body | select(test("gflo:checks")) | (try capture("run `(?<id>[^`]+)`").id catch null)) as $r | select($r)
+    | if ([.[] | select(.kind == "stuck" and (.body | contains("gflo:checks · run `" + $r + "`")))] | length) < 2 then $r else empty end' <<<"$comments") || true
   # the id comes from a comment, which collaborators can edit: only this shape ever reaches a rig command (QA 23c F2)
   if [ -n "$id" ] && ! [[ $id =~ ^[A-Za-z0-9._-]+/[0-9]+$ ]]; then  # said once (stuck ends the wait), never silently
     comment "$repo" "$n" stuck "The build note in this thread was edited, so I cannot follow that build. Reply here to start a new one." && add_label "$repo" "$n" stuck
@@ -329,7 +334,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
             notify default "Done: $title" "The factory built and merged $repo#$n." "$pr"
           log "$repo#$n merged $pr"; return 0 ;;
         ci-failed)
-          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed or did not run within an hour, so I did not merge it. Reply here to have the factory try again." && {
+          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed or did not run within an hour, so I did not merge it. Reply here and I'll check it again (and build anew if it still fails)."$'\n\n'"<sub>gflo:checks · run \`$id\`</sub>" && {
             add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Checks failed on the factory's pull request for $repo#$n." "$pr"; }
           log "$repo#$n checks failed on $pr"; return 0 ;;
       esac
