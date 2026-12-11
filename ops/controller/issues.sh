@@ -55,7 +55,8 @@ INFRA=${GFLO_INFRA_SNAPSHOT:-$GFLO/ops/controller/infra_snapshot.sh}  # read-onl
 CHANGE_CHOICE='Something changed or built'
 LEASE=$RIG_HOME/.local/bin/gpu-lease  # GPU lease (unit 28); without it the old yield file and skip-while-busy apply
 LEASED=$(rig "test -x $LEASE && echo 1" 2>/dev/null || true)
-LEASE_WAIT_S=${GFLO_LEASE_WAIT_S:-1500}  # then give up this round (exit 75) and retry on the next one; the lock is not held for hours
+LEASE_WAIT_S=${GFLO_LEASE_WAIT_S:-3000}  # longer than one benchmark task (features tasks run up to ~40 min), so the handover
+# is not missed between rounds; then give up this round (exit 75) and retry on the next one; the lock is not held for hours
 
 repos() { api "$API/repos/search?q=$TOPIC&topic=true&limit=50" | jq -r '.data[].full_name'; }
 
@@ -156,7 +157,7 @@ handle() {  # REPO ISSUE_JSON
   if [ "${busy%% *}" = lease ]; then
     # GPU lease (unit 28): the answer below waits for a factory lease, which the benchmark hands over at its next
     # checkpoint (between items); say so once, then wait instead of skipping
-    grep -qx queued <<<"$since" || comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now; it hands over between steps, usually within minutes. I'll answer here then." || true
+    grep -qx queued <<<"$since" || comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now; it hands the GPU over when its current task ends (usually minutes, up to about 40 minutes for the longest tasks). I'll answer here then." || true
     log "$repo#$n waiting for the GPU lease"
   elif [ -n "$busy" ]; then
     busy=${busy#unleased }
