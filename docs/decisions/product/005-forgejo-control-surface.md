@@ -57,3 +57,22 @@ Scope (agent default, 2026-12-09): the factory may analyse, change and remove an
 own, always through a PR. A PR that removes a service or anything holding data (volumes, databases, media paths,
 backup jobs) is labelled `destructive`, states what data goes and where its last backup is, and needs an explicit
 owner approval; it never merges on a standing rule. Analysis is read-only and reports as issues.
+
+## Owner experience (2026-12-11)
+
+User: "would it be not very intuitive to control it via Forgejo issues? ... will I need to do a special training?" Choice
+(agent proposal, under the user's "Sure, do it" for the factory building its own overview): Forgejo is the backbone
+(record, permissions, review and merge), not the place the owner has to work. The owner does three things, in plain
+language, with no commands or labels to learn:
+
+| Action | Where |
+|---|---|
+| **Ask** for something | the control plane's form (control-plane#1), until then Forgejo's "New issue" with one template that sets the labels |
+| **Answer** a question from the factory | a reply in the thread (web, phone or email) |
+| **Approve** a result | the pull request's merge button, after a preview link and a short plain summary |
+
+The factory reports in the thread in plain words at each milestone (understood the request; plan of N steps; step k
+done; ready for review with preview; deployed or rolled back) and pings the phone (ntfy) only when it needs the owner
+(a question, an approval) or is done. Labels stay for machines and boards. The first thing the factory builds through
+this path is control-plane#1 itself (services, factory and board in one window, with the request form), which replaces
+Forgejo's UI for everyday use.
