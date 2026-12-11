@@ -173,8 +173,10 @@ class IssueLoop(unittest.TestCase):
             import datetime
             status = dict(status, head=status.get('head', 'abc1234'))
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            for sha in ('abc', 'abc1234'):
-                self.routes.setdefault(f'repos/o/lab/git/commits/{sha}', {'commit': {'tree': {'sha': 'T1'}, 'committer': {'date': now}}})
+            for sha in ('abc', 'abc1234'):  # Forgejo gives the commit's own id as its tree id: never compared
+                self.routes.setdefault(f'repos/o/lab/git/commits/{sha}', {'commit': {'tree': {'sha': sha}, 'committer': {'date': now}}})
+            self.routes.setdefault('repos/o/lab/compare/abc1234...abc', {'total_commits': 1, 'files': []})  # abc: a CI-only commit on it
+            self.routes.setdefault('repos/o/lab/compare/abc...abc1234', {'total_commits': 0, 'files': []})
         (self.fake / 'change').write_text(json.dumps(status) + f'\n{alive}\n' + json.dumps(record or {}) + '\n')
 
     def test_a_change_request_starts_one_build_under_a_factory_lease_and_says_so_once(self):
@@ -364,8 +366,8 @@ class IssueLoop(unittest.TestCase):
     def test_only_the_files_the_final_check_accepted_merge_on_their_own(self):
         self.lab_change()
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
-        self.routes['repos/o/lab/git/commits/abc1234']['commit']['tree']['sha'] = 'T2'  # pushed to after the check
-        self.routes['repos/o/lab/git/commits/accepted'] = {'commit': {'tree': {'sha': 'T1'}, 'committer': {'date': '2026-01-01T00:00:00Z'}}}
+        self.routes['repos/o/lab/compare/accepted...abc1234'] = {'total_commits': 1, 'files': [{'filename': 'app.py'}]}  # pushed to after the check
+        self.routes['repos/o/lab/compare/abc1234...accepted'] = {'total_commits': 0, 'files': []}
         self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9', 'head': 'accepted'}, record={'summary': 'Dimmer.'})
         calls = self.run_loop()
         self.assertEqual((self.merges(calls), self.kinds(calls, 1)), ([], ['reply']))
@@ -377,6 +379,15 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/lab/pulls/9']['head']['sha'] = 'abc'  # new head, same tree as the accepted abc1234
         self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
         self.assertEqual(len(self.merges(self.run_loop())), 1)
+
+    def test_a_head_forced_back_before_the_accepted_commit_goes_to_the_owner(self):
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/pulls/9']['head']['sha'] = 'abc'
+        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/compare/abc1234...abc'] = {'total_commits': 0, 'files': []}  # abc is an ancestor
+        self.routes['repos/o/lab/compare/abc...abc1234'] = {'total_commits': 2, 'files': [{'filename': 'app.py'}]}
+        self.assertEqual(self.merges(self.run_loop()), [])
 
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()

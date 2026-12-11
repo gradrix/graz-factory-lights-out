@@ -213,7 +213,7 @@ deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is
 finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its own (owner 2026-12-11) when the target
   # repository carries the topic gflo-automerge and the pull request's checks passed, then deploy it when it has deploy.json;
   # prints merged | live URL | deploy-failed | waiting | ci-failed | review
-  local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age accepted=${7:-} tree since
+  local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age accepted=${7:-} since
   target=$(sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pulls/[0-9]+$#\1#' <<<"$pr"); idx=${pr##*/}
   [[ $target =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $idx =~ ^[0-9]+$ ]] || { echo review; return 0; }
   local topics mode result=$LABAPPLY_RESULTS/${target/\//-}-$idx check out rc=0 sha
@@ -228,10 +228,12 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   fi
   [ "$(jq -r '.user.login' <<<"$info")" = "$BOT" ] && [ "$(jq -r .state <<<"$info")" = open ] || { echo review; return 0; }
   head=$(jq -r .head.sha <<<"$info")
-  # only what the final check accepted merges on its own: the same files (a commit that only re-runs CI keeps them)
-  tree=$(api "$API/repos/$target/git/commits/$head" | jq -r '.commit.tree.sha // empty') || tree=""
-  [ -n "$accepted" ] && [ -n "$tree" ] && { [ "$head" = "$accepted" ] ||
-    [ "$tree" = "$(api "$API/repos/$target/git/commits/$accepted" | jq -r '.commit.tree.sha // empty')" ]; } ||
+  # only what the final check accepted merges on its own: that commit, or one built on it without file changes (a commit
+  # that only re-runs CI). Forgejo reports no real tree ids, so: accepted...head changes no file, head...accepted adds no
+  # commit (the accepted commit is in the head's history; a force-push to an older state would also show no files)
+  [ -n "$accepted" ] && { [ "$head" = "$accepted" ] || {
+    [ "$(api "$API/repos/$target/compare/$accepted...$head" | jq -r '.files | length')" = 0 ] &&
+    [ "$(api "$API/repos/$target/compare/$head...$accepted" | jq -r '.total_commits')" = 0 ]; }; } ||
     { echo "review its files changed after the final check"; return 0; }
   state=$(api "$API/repos/$target/commits/$head/status") || { echo waiting; return 0; }
   since=$(api "$API/repos/$target/git/commits/$head" | jq -r '.commit.committer.date // empty') || since=""  # new commits restart the clock
