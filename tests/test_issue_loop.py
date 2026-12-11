@@ -296,6 +296,8 @@ class LabView(unittest.TestCase):
             'prom:probe_success{job="services"}': [
                 {'metric': {'instance': 'node-1', 'service': 'grafana'}, 'value': [0, '0']},
                 {'metric': {'instance': 'node-1', 'service': 'git'}, 'value': [0, '1']}],
+            'prom:gflo_queue_job_eta_minutes{state="running"}': [{'metric': {'name': '146-features-repeats', 'state': 'running'}, 'value': [0, '231.4']}],
+            'prom:gflo_job': [{'metric': {'kind': 'gflo', 'name': 'gflo'}, 'value': [0, '1']}],
             'prom:gflo_gpu_lease': [{'metric': {'name': 'queue:146', 'class': 'batch', 'role': 'holder'}, 'value': [0, '1']},
                                     {'metric': {'name': 'issue:o-lab-5', 'class': 'factory', 'role': 'waiting'}, 'value': [0, '1']}],
             'repos/search': {'data': [{'full_name': 'o/lab'}]},
@@ -307,6 +309,8 @@ class LabView(unittest.TestCase):
         self.assertIn('- node-1 · git · up', files['services.md'])
         self.assertIn('queue:146 · class batch · holds the GPU', files['factory.md'])
         self.assertIn('issue:o-lab-5 · class factory · waiting, place 1', files['factory.md'])
+        self.assertIn('- running job: 146-features-repeats, about 231 minutes left', files['factory.md'])
+        self.assertIn('- GPU process type: gflo\n', files['factory.md'])
         self.assertIn('- #4 Disk? [factory]', files['forgejo.md'])
         self.assertIn('Checks on main: success (trusted/paths: success)', files['forgejo.md'])
         self.assertEqual(files['alerts.md'].splitlines()[-1], 'None.')

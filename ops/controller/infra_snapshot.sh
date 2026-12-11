@@ -79,7 +79,8 @@ up_word() { jq -r 'if .value[1] == "1" then "up" else "**DOWN**" end'; }
   q 'gflo_queue_up' | jq -r '"- queue runner: \(if .value[1] == "1" then "running" else "stopped" end)"'
   q 'gflo_queue_remaining_minutes' | jq -r '"- queued work: about \(.value[1] | tonumber | floor) minutes"'
   q 'gflo_queue_finished' | jq -r '"- jobs \(.metric.state): \(.value[1])"'
-  q 'gflo_job' | jq -r '"- running: \(.metric.kind) \(.metric.name)"'
+  q 'gflo_queue_job_eta_minutes{state="running"}' | jq -r '"- running job: \(.metric.name), about \(.value[1] | tonumber | floor) minutes left"'
+  q 'gflo_job' | jq -r '"- GPU process type: \(.metric.kind)\(if .metric.name != .metric.kind then " (\(.metric.name))" else "" end)"'
 } > "$DIR/factory.md"
 
 {
@@ -103,7 +104,8 @@ up_word() { jq -r 'if .value[1] == "1" then "up" else "**DOWN**" end'; }
 cat > "$DIR/README.md" <<EOF
 # Lab view ($now)
 
-A read-only picture of the owner's home lab, taken just before this question was answered. Files:
+A read-only picture of the owner's home lab, taken just before this question was answered (before it joined the GPU
+queue, so its own GPU request is not in factory.md). Files:
 services.md (every probed service, up or down), alerts.md (alerts firing now), hosts.md (CPU, memory, disk per host),
 factory.md (the GPU rig: GPU, lease, loaded model, benchmark queue), forgejo.md (open issues, pull requests and checks in
 the factory repositories). For how a service is configured, read the home-lab snapshot.
