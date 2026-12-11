@@ -62,11 +62,13 @@ class Reviewer:
                 result = validate(response, files)
                 break
             except (ValueError, MalformedVerdict) as error:
+                self.client.observe('review_invalid', error=str(error)[:500], answer=json.dumps(response)[:2000])
                 if attempt == 2:
                     raise
-                self.client.observe('review_invalid', error=str(error)[:500], answer=json.dumps(response)[:2000])
                 system = (SYSTEM + ' Your previous answer was rejected by the controller: ' + str(error)[:500] +
-                          '. Paths must be keys of the files object and lines must exist in that file. Return one complete, valid object.')
+                          '. Paths must be keys of the files object and lines must exist in that file. '
+                          'For a problem in a file that is not among the files shown, cite line 1 of the closest shown file and name '
+                          'the missing file in evidence. Return one complete, valid object.')
         self.client.observe('review_result', decision=result['decision'], findings=len(result['findings']))
         return result
 

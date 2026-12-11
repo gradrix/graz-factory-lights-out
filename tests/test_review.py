@@ -172,12 +172,19 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(Reviewer(client).review_files('Objective', {'app.py': 'x = 1\n'})['decision'], 'pass')
         self.assertNotIn('rejected', client.systems[0])
         self.assertIn('rejected by the controller: Review finding needs a valid source location', client.systems[1])
+        # A finding about a file the candidate should have changed but did not (so it is not shown) needs a legal way to
+        # be reported: job 145 lost a run to it (2026-12-11).
+        self.assertIn('not among the files shown', client.systems[1])
+        self.assertNotIn('not among the files shown', client.systems[0])
         invalid = [fields for phase, fields in client.events if phase == 'review_invalid']
         self.assertIn('other.py', invalid[0]['answer'])
         client = Client(['not json', json.dumps(bad)])  # a malformed answer is retried too; a second failure stops
         with self.assertRaisesRegex(ValueError, 'valid source location'):
             Reviewer(client).review_files('Objective', {'app.py': 'x = 1\n'})
         self.assertEqual(len(client.systems), 2)
+        invalid = [fields for phase, fields in client.events if phase == 'review_invalid']
+        self.assertEqual(len(invalid), 2)  # the answer that stopped the run is on record too
+        self.assertIn('other.py', invalid[1]['answer'])
 
     def test_empty_assessment_response_has_a_useful_failure(self):
         from gflo.review import assess_question

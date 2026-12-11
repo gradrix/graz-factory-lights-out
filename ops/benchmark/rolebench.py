@@ -53,7 +53,7 @@ SUBSETS = HERE / 'rolebench.json'
 ROLES = ('coder', 'qa', 'researcher', 'orchestrator')
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO))
-from gate import code_revision, drive as gate_drive, rows  # noqa: E402
+from gate import checkpoint, code_revision, drive as gate_drive, rows  # noqa: E402
 import qa_items  # noqa: E402
 import research  # noqa: E402
 import plan  # noqa: E402
@@ -68,7 +68,13 @@ def cell_config(base, registry, model, role, arm):
     if arm not in arms:
         raise SystemExit(f'unknown skill arm {arm!r}; known: {", ".join(arms)}')
     level = registry['models'][model].get('reasoning', base.get('reasoning', 'medium'))
-    config = dict(base, model=model, reasoning=level, review_reasoning=level)
+    # A separate reviewer (base `review_model`) works at its own registry level, never at the coder's: job 145 ran
+    # flash-next-coder at the coder's level in the screen and at its own in the features gate (2026-12-11).
+    reviewer = base.get('review_model')
+    if reviewer and reviewer not in registry['models']:
+        raise SystemExit(f'unknown reviewer {reviewer!r}; registry has {", ".join(registry["models"])}')
+    review_level = registry['models'][reviewer].get('reasoning', base.get('review_reasoning', 'medium')) if reviewer else level
+    config = dict(base, model=model, reasoning=level, review_reasoning=review_level)
     # Sampling arm (unit 25): base `"sampling": "recommended"` sends the registry's publisher settings with every request;
     # otherwise each request keeps its own (greedy for QA and coder, server default for researcher and orchestrator).
     config.pop('sampling', None)
@@ -127,15 +133,6 @@ def preflight(config):
 
 def drive(bench, group, cell, config, commits):
     gate_drive(bench, group, cell, config, commits, 'single')
-
-
-def checkpoint():
-    """Between items: give the GPU to a stricter request if one waits (GPU lease, unit 28; resumes where it stopped).
-    A no-op outside a lease or where gpu-lease is not installed."""
-    lease = os.environ.get('GPU_LEASE_BIN') or str(Path.home() / '.local/bin/gpu-lease')
-    if os.environ.get('GPU_LEASE_ID') and os.access(lease, os.X_OK):
-        if subprocess.run([lease, 'checkpoint'], check=False).returncode == 75:
-            print('gpu-lease: this run lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
 
 
 def ready(out, role, model, config):

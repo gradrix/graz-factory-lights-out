@@ -26,6 +26,15 @@ class CellConfigTests(unittest.TestCase):
         config = rolebench.cell_config(BASE, REGISTRY, 'm2', 'coder', 'none')
         self.assertEqual((config['reasoning'], config['review_reasoning']), ('medium', 'medium'))
 
+    def test_a_separate_reviewer_keeps_its_own_level_not_the_coders(self):
+        mixed = dict(BASE, review_model='m2', review_reasoning='medium')
+        config = rolebench.cell_config(mixed, REGISTRY, 'm1', 'coder', 'none')
+        self.assertEqual((config['reasoning'], config['review_reasoning']), ('high', 'medium'))
+        config = rolebench.cell_config(dict(BASE, review_model='m1'), REGISTRY, 'm2', 'coder', 'none')
+        self.assertEqual((config['reasoning'], config['review_reasoning']), ('medium', 'high'))
+        with self.assertRaises(SystemExit):
+            rolebench.cell_config(dict(BASE, review_model='nope'), REGISTRY, 'm1', 'coder', 'none')
+
     def test_a_skill_arm_points_at_the_pinned_skill_for_the_role(self):
         config = rolebench.cell_config(BASE, REGISTRY, 'm1', 'coder', 'sflo')
         self.assertEqual(Path(config['skill_file']), rolebench.SKILLS / 'sflo/s-dev')

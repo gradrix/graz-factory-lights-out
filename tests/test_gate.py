@@ -23,6 +23,16 @@ class ModelGateTests(unittest.TestCase):
         (self.out / suite).mkdir(parents=True, exist_ok=True)
         (self.out / suite / 'results.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in found))
 
+    def test_each_task_is_preceded_by_a_gpu_checkpoint(self):
+        bench, events = self.out / 'bench', []
+        bench.mkdir()
+        (bench / 'manifest.json').write_text(json.dumps({'small': [{'commits': ['s1', 's2']}], 'features': [{'commits': ['a', 'b']}, {'commits': ['c']}]}))
+        with patch.object(gate, 'served_model', return_value={'id': 'm'}), patch.object(gate, 'checkpoint', side_effect=lambda: events.append('cp')), \
+                patch.object(gate, 'drive', side_effect=lambda b, group, out, config, commits, arm: events.append((out.name, commits))):
+            gate.run(bench, self.out / 'out', self.out / 'config.json', ['small', 'features'])
+        self.assertEqual(events, ['cp', ('small', ['s1']), 'cp', ('small', ['s2']), 'cp', ('features', ['a']),
+                                  'cp', ('features', ['b']), 'cp', ('features', ['c'])])
+
     def test_summary_counts_the_last_row_of_a_resumed_task(self):
         self.write('features', [row('a', False, scored=False), row('a', True, elapsed=300), row('b', False, True, elapsed=100)])
         found = gate.summarize(self.out)['features']

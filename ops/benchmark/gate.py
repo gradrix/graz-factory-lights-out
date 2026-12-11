@@ -69,6 +69,15 @@ def claim(out, model):
     path.write_text(json.dumps(current, indent=1) + '\n')
 
 
+def checkpoint():
+    """Between items: give the GPU to a stricter request if one waits (GPU lease, unit 28; resumes where it stopped).
+    A no-op outside a lease or where gpu-lease is not installed."""
+    lease = os.environ.get('GPU_LEASE_BIN') or str(Path.home() / '.local/bin/gpu-lease')
+    if os.environ.get('GPU_LEASE_ID') and os.access(lease, os.X_OK):
+        if subprocess.run([lease, 'checkpoint'], check=False).returncode == 75:
+            print('gpu-lease: this run lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
+
+
 def drive(bench, group, out, config, commits, arm, steps=None):
     command = [sys.executable, str(REPO / 'ops/delivery/drive.py'), str(bench / group['tasks']), str(bench / group['mined']),
                str(bench / 'envs'), str(out / 'runs'), str(config), str(out / 'results.jsonl'),
@@ -89,10 +98,14 @@ def run(bench, out, config, suites, smoke=False):
         return
     if 'small' in suites:
         for group in manifest['small']:
-            drive(bench, group, out / 'small', config, group['commits'], 'single')
+            for commit in group['commits']:  # one at a time, so the GPU can change hands between tasks (drive.py skips done ones)
+                checkpoint()
+                drive(bench, group, out / 'small', config, [commit], 'single')
     if 'features' in suites:
         for group in manifest['features']:  # direct arm: one task with the combined objective (decision 014)
-            drive(bench, group, out / 'features', config, group['commits'], 'single')
+            for commit in group['commits']:  # one at a time, so the GPU can change hands between tasks (drive.py skips done ones)
+                checkpoint()
+                drive(bench, group, out / 'features', config, [commit], 'single')
     if 'tests' in suites:
         spec = manifest['tests']
         command = [sys.executable, '-m', 'gflo', '--state', str(out / 'tests' / 'runs'), '--config', str(config),
