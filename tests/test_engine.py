@@ -302,6 +302,23 @@ class Engine(unittest.TestCase):
         evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
         self.assertEqual(evidence['earlier_attempts'], earlier)
 
+    def test_a_plan_from_the_master_is_used_when_it_passes_the_checks_and_refused_when_not(self):
+        earlier = [{'run': '1', 'outcome': 'rejected', 'plan': ['add parse', 'add store', 'add show']}]
+        given = {'steps': [{'id': 'all', 'objective': 'add parse store show'}], 'dependencies': [], 'different': 'one step'}
+        record = engine.run_request('List the parts in the notes.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(), earlier=earlier, plan=given)
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(([s['id'] for s in record['plan']['steps']], record['plan']['by']), (['all', 'end-to-end'], 'master'))
+        self.assertNotIn('plan', [s for s, *_ in self.log])  # the local planner was not asked
+        self.answers['plan'] = dict(PLAN, steps=[{'id': 'x', 'objective': 'add x'}], different='x first')
+        repeat = dict(PLAN, different='the same again')  # the master repeats the failed plan: the local planner plans
+        record = engine.run_request('List the parts in the notes.', self.repo, self.root / 'out2', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(), earlier=earlier, plan=repeat)
+        self.assertIn('repeats attempt 1', record['given_plan']['refused'])
+        self.assertEqual([s['id'] for s in record['plan']['steps']], ['x', 'end-to-end'])
+
     def test_the_final_check_sees_the_code_before_assets_and_is_told_what_did_not_fit(self):
         (self.repo / 'z.py').write_text('')
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)

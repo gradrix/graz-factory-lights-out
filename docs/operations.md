@@ -215,6 +215,15 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   one is refused (`engine.check_different`), and repairs see them too. An owner message gives a fresh budget. A run
   whose process vanished without an outcome (the rig's WSL restarted under two builds at 21:42) carries on in the same
   directory, up to `GFLO_RESUMES` (2) times, without spending an attempt.
+- The last attempt on its own is planned by the hybrid master (decision 006, 2026-12-11): before it, the loop runs
+  `ops/factory/master_plan.sh` on acer in its own transient unit (`systemd-run`): Codex CLI (`GFLO_MASTER_MODEL`,
+  default `gpt-6.1-sol`, medium) reads a read-only checkout of the repository (vault files emptied, secret-looking
+  files removed) with the request and the earlier attempts (`request.py earlier --out DIR`), through the
+  OpenAI-only egress proxy of the Codex baseline, and answers with a plan; the build gets it as `request.py --plan`.
+  The engine checks it like its own planner's (shape, packages, different from earlier attempts) and plans locally
+  when it fails them (`record.json` `given_plan.refused`); a master that fails or gives no answer within
+  `GFLO_MASTER_WAIT_MIN` (40) leaves the attempt to the local planner. Off with `GFLO_MASTER_ON=0`. First live plan
+  (control-plane#1, 83 s): it found that the earlier attempts' tests enforced the wrong `health` type.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

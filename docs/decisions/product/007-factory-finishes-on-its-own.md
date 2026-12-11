@@ -48,5 +48,6 @@ control-plane#1 (2026-12-11): 10 factory steps, final check accepted, 71 tests p
 Owner: the factory got stuck too easily; it should try again several times with different approaches, each knowing
 what was tried before and how it failed. Decision (Claude, under the owner's "do everything that is needed"): every
 failure of a change starts another attempt on its own, up to 2 more per owner message, each attempt handed the
-earlier runs and required to plan differently; the owner is paged once, when the budget is spent. Next: the last
-attempt goes to a stronger planner (the hybrid master), and repairs may search the web for an error (research zone).
+earlier runs and required to plan differently; the owner is paged once, when the budget is spent. The last attempt
+is planned by the hybrid master (Codex, `ops/factory/master_plan.sh`; done the same evening). Next: repairs may
+search the web for an error (research zone).

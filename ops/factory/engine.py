@@ -376,12 +376,14 @@ class Record:
             events.write(json.dumps({'at': round(time.time(), 3), 'stage': stage, **fields}) + '\n')
 
 
-def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=()):
+def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
     RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
     the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
     that needs them stops with a question for the owner. EARLIER: earlier attempts at the same request
-    (request.py earlier_attempts), shown to the planner and to repairs so a new attempt does not repeat a failed one."""
+    (request.py earlier_attempts), shown to the planner and to repairs so a new attempt does not repeat a failed one. PLAN:
+    a plan made elsewhere (the hybrid master for a last attempt, ops/factory/master_plan.sh): used when it passes the
+    planner's own checks, else the local planner plans and the record says why."""
     repo = Path(repo).resolve()
     record = Record(out)
     if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
@@ -412,7 +414,15 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
     if 'plan' not in record.data:
         client, local = role('planner')
         brief = {k: intent[k] for k in ('objective', 'acceptance', 'out_of_scope') if k in intent}
-        plan = ask_json(client, local, PLAN + (PLAN_AGAIN if earlier else ''),
+        given = None
+        if plan is not None:
+            problem = (check_plan(plan) if isinstance(plan, dict) else 'not a JSON object') or check_different(plan, earlier) or \
+                package_problems([d.strip() for d in plan.get('dependencies', [])])
+            if problem:
+                record.save('given_plan', {'refused': problem})
+            else:
+                given = dict(plan, by='master')
+        plan = given or ask_json(client, local, PLAN + (PLAN_AGAIN if earlier else ''),
                         json.dumps({'change': brief, 'files': tree(repo), **({'earlier_attempts': earlier} if earlier else {})}),
                         lambda a: check_plan(a) or check_different(a, earlier) or package_problems([d.strip() for d in a.get('dependencies', [])]), 'plan')
         # every change ends with a test that runs it as its user would (control-plane#1: the final check read the

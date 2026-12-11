@@ -68,6 +68,8 @@ case "$last" in
   *"/resumes 2>"*) cat "$FAKE/resumes" 2>/dev/null ;;
   *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
   *nohup*) ;;
+  *"request.py earlier"*) cat "$FAKE/earlier" 2>/dev/null || echo "[]" ;;
+  *plan.json*) cat > "$FAKE/plan.json" ;;
   *request.txt*) cat > "$FAKE/request.txt" ;;
   *deploy/status.json*) cat "$FAKE/deploy" 2>/dev/null || printf '{}\ndead\n' ;;
   *status.json*) cat "$FAKE/change" 2>/dev/null || printf '{}\nalive\n{}\n' ;;
@@ -80,6 +82,9 @@ exit 0
 
 # route.sh stand-in: logs its arguments to $FAKE/route.log, exits with $FAKE/route_rc (default 0).
 ROUTE_FAKE = '#!/bin/sh\necho "$*" >> "$FAKE/route.log"; exit $(cat "$FAKE/route_rc" 2>/dev/null || echo 0)\n'
+# master_plan.sh stand-in: logs its arguments and earlier attempts, writes $FAKE/master_answer as the plan (exit 0), or exits 1.
+MASTER_FAKE = ('#!/bin/sh\necho "$1 $(cat "$3")" >> "$FAKE/master.log"\n'
+               '[ -f "$FAKE/master_answer" ] || { echo "quota exhausted" >&2; exit 1; }\ncp "$FAKE/master_answer" "$4"\n')
 
 # labapply.sh stand-in: logs "ACTION SHA"; check prints $FAKE/la_check (default "leds.yml") and exits $FAKE/la_check_rc;
 # apply prints $FAKE/la_apply (default "leds.yml") and exits $FAKE/la_apply_rc (default 0).
@@ -99,8 +104,9 @@ class IssueLoop(unittest.TestCase):
         (self.bin / 'curl').write_text(f'#!{sys.executable}\n' + CURL)
         (self.bin / 'ssh').write_text(SSH)
         (self.bin / 'route').write_text(ROUTE_FAKE)
+        (self.bin / 'master').write_text(MASTER_FAKE)
         (self.bin / 'labapply').write_text(LABAPPLY_FAKE)
-        for stub in ('curl', 'ssh', 'route', 'labapply'):
+        for stub in ('curl', 'ssh', 'route', 'labapply', 'master'):
             (self.bin / stub).chmod(0o755)
         (self.fake / 'token').write_text('forgejo-secret')
         (self.fake / 'ntfy').write_text('ntfy-secret')
@@ -127,7 +133,9 @@ class IssueLoop(unittest.TestCase):
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
-                   GFLO_RESUMES=getattr(self, 'resumes', '0'))  # 0: what the owner hears once the budget is spent
+                   GFLO_RESUMES=getattr(self, 'resumes', '0'),
+                   GFLO_MASTER_ON=getattr(self, 'master', '0'), GFLO_MASTER=str(self.bin / 'master'), GFLO_MASTER_LAUNCH=getattr(self, 'master_launch', ''),
+                   GFLO_MASTER_DIR=str(self.fake / 'master'), GFLO_MASTER_WAIT_MIN=getattr(self, 'master_wait', '40'))  # 0: what the owner hears once the budget is spent
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.routes = json.loads((self.fake / 'routes.json').read_text())
@@ -455,6 +463,55 @@ class IssueLoop(unittest.TestCase):
             self.assertEqual(starts()[-1].split('--out ')[1].split()[0], starts()[0].split('--out ')[1].split()[0])
         calls = self.run_loop()  # it keeps vanishing: now it counts as a failed attempt
         self.assertEqual(self.kinds(calls, 1), ['retry'])
+
+    def test_the_last_attempt_on_its_own_is_planned_by_the_master_and_planned_locally_when_it_fails(self):
+        self.auto_attempts, self.master = '1', '1'
+        (self.fake / 'earlier').write_text('[{"run": "100", "outcome": "rejected"}]')
+        (self.fake / 'master_answer').write_text('{"steps": [{"id": "a", "objective": "do a"}], "dependencies": [], "different": "a"}')
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()  # attempt 1: the local planner, no master
+        self.assertFalse((self.fake / 'master.log').exists())
+        starts = lambda: [l for l in self.rig_log().splitlines() if 'request.py run' in l]
+        self.assertNotIn('--plan', starts()[0])
+        self.change({'phase': 'done', 'outcome': 'rejected'}, record={'summary': 'No dimmer.'})
+        self.assertEqual(self.kinds(self.run_loop(), 1), ['retry'])
+        calls = self.run_loop()  # the last attempt: the master is asked first (with the earlier attempts), nothing started
+        self.assertEqual((self.kinds(calls, 1), len(starts())), ([], 1))
+        self.assertEqual((self.fake / 'master.log').read_text(), 'o/lab [{"run": "100", "outcome": "rejected"}]\n')
+        calls = self.run_loop()  # its plan goes to the rig and the build uses it
+        self.assertEqual((self.kinds(calls, 1), len(starts())), (['building'], 2))
+        self.assertIn('--plan ', starts()[-1])
+        self.assertEqual(json.loads((self.fake / 'plan.json').read_text())['different'], 'a')
+        self.assertEqual((self.fake / 'master.log').read_text().count('\n'), 1)  # asked once
+
+    def test_a_master_that_fails_leaves_the_last_attempt_to_the_local_planner(self):
+        self.auto_attempts, self.master = '1', '1'
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'rejected'}, record={'summary': 'No dimmer.'})
+        self.run_loop()
+        self.run_loop()  # the master fails (no answer)
+        calls = self.run_loop()
+        starts = [l for l in self.rig_log().splitlines() if 'request.py run' in l]
+        self.assertEqual((self.kinds(calls, 1), len(starts)), (['building'], 2))
+        self.assertNotIn('--plan', starts[-1])
+
+    def test_a_slow_master_is_asked_once_waited_for_then_given_up_on(self):
+        self.auto_attempts, self.master = '1', '1'
+        (self.bin / 'launch').write_text('#!/bin/sh\necho launched >> "$FAKE/launch.log"\n')  # started, never finishes
+        (self.bin / 'launch').chmod(0o755)
+        self.master_launch = str(self.bin / 'launch')
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'rejected'}, record={'summary': 'No dimmer.'})
+        self.run_loop()
+        starts = lambda: [l for l in self.rig_log().splitlines() if 'request.py run' in l]
+        for _ in range(3):  # asked once, then waited for
+            self.assertEqual(self.kinds(self.run_loop(), 1), [])
+        self.assertEqual(((self.fake / 'launch.log').read_text(), len(starts())), ('launched\n', 1))
+        self.master_wait = '0'  # past the wait: the last attempt is planned locally
+        self.assertEqual(self.kinds(self.run_loop(), 1), ['building'])
+        self.assertNotIn('--plan', starts()[-1])
 
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()

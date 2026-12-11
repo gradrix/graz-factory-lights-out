@@ -139,6 +139,8 @@ def earlier_attempts(out, limit=4):
     it failed: the next attempt is told not to repeat them (owner 2026-12-11: retry with different tries, keeping what
     was tried and how it failed)."""
     out, attempts = Path(out), []
+    if not out.parent.is_dir():
+        return attempts
     runs = sorted((p for p in out.parent.iterdir() if p.is_dir() and p.name.isdigit() and p != out), key=lambda p: int(p.name))
     for run in runs[-limit:]:
         def read(*parts):
@@ -208,7 +210,7 @@ def build(args, *, run_request=None, opener=None):
             registry=json.loads(engine.REGISTRY.read_text()),
             client_for=lambda role, local: ModelWorker(local, None),
             run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True,
-            earlier=earlier_attempts(out))
+            earlier=earlier_attempts(out), plan=json.loads(Path(args.plan).read_text()) if getattr(args, 'plan', None) else None)
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'], error=None)
         status(out, phase='pushing')
@@ -236,7 +238,13 @@ def main(argv=None):
     r.add_argument('--token-file', default='~/.local/state/forgejo/factory-token')
     r.add_argument('--thread', help='OWNER/REPO#N where it was asked, when that is another repository (a new project)')
     r.add_argument('--ledger', default=LEDGER, help='where finished runs are remembered')
+    r.add_argument('--plan', help='a plan made elsewhere (the hybrid master, ops/factory/master_plan.sh), used if it passes the checks')
+    e = sub.add_parser('earlier', help='print the earlier attempts a new run in OUT would be shown (JSON)')
+    e.add_argument('--out', required=True)
     args = parser.parse_args(argv)
+    if args.command == 'earlier':
+        print(json.dumps(earlier_attempts(args.out)))
+        return 0
     result = run(args)
     print(json.dumps(result))
     return 0 if result.get('phase') == 'done' else 1

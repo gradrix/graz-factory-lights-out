@@ -263,11 +263,16 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   esac | tee "$result"
 }
 
-start_run() {  # REPO N TARGET DIR SHA: request.py in the background on the rig under a factory GPU lease (a new run, or a
+start_run() {  # REPO N TARGET DIR SHA [PLANNED]: request.py in the background on the rig under a factory GPU lease (a new run, or a
   # resumed one: request.py and the engine carry on from what DIR already holds)
   local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${1//\//-}-$2 --class factory --"
-  rig "cd ~/gflo-mm/$5 && { nohup $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
+  rig "cd ~/gflo-mm/$5 && { nohup $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json $([ "${6:-0}" = 1 ] && echo "--plan $4/plan.json") >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
 }
+MASTER_ON=${GFLO_MASTER_ON:-1}  # the last attempt on its own is planned by the hybrid master (decision 006)
+MASTER=${GFLO_MASTER:-$GFLO/ops/factory/master_plan.sh}
+MASTER_DIR=${GFLO_MASTER_DIR:-$HOME/.local/state/gflo-issues/master}
+MASTER_WAIT_MIN=${GFLO_MASTER_WAIT_MIN:-40}
+MASTER_LAUNCH=${GFLO_MASTER_LAUNCH-systemd-run --user --collect --quiet --}  # outside this oneshot unit, which kills its children on exit
 RESUMES=${GFLO_RESUMES:-2}  # a run whose process vanished without an outcome (the rig restarted) carries on, this often
 AUTO_ATTEMPTS=${GFLO_AUTO_ATTEMPTS:-2}  # further attempts the factory starts on its own per owner message, before asking
 retries() { jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$1"; }
@@ -302,16 +307,38 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
     id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
     sha=$(code_on_rig)
     text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply" or .kind == "retry" or .kind == "stuck") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
+    # the last attempt the factory makes on its own gets its plan from the hybrid master (Codex on acer, in the background:
+    # the master's plan is waited for, and a master that fails or times out leaves the plan to the local planner)
+    local planned=0 attempt; attempt=$(( $(retries "$comments") + 1 ))
+    if [ "$MASTER_ON" = 1 ] && [ "$AUTO_ATTEMPTS" -gt 0 ] && [ "$attempt" -eq $((AUTO_ATTEMPTS + 1)) ]; then
+      local mdir=$MASTER_DIR/${repo//\//-}-$n-$(jq -r '[.[] | select(.kind == "owner" or .kind == "retry")] | length' <<<"$comments")
+      if [ ! -e "$mdir/done" ]; then
+        if [ ! -e "$mdir/started" ]; then
+          mkdir -p "$mdir" && printf '%s\n' "$text" > "$mdir/request.txt" &&
+            rig "cd ~/gflo-mm/$sha && python3 ops/factory/request.py earlier --out $dir" > "$mdir/earlier.json" ||
+            { log "$repo#$n could not prepare the master's plan"; return 0; }
+          date +%s > "$mdir/started"
+          $MASTER_LAUNCH bash -c '"$0" "$1" "$2" "$3" "$4" 2> "$5/error"; touch "$5/done"' \
+            "$MASTER" "$target" "$mdir/request.txt" "$mdir/earlier.json" "$mdir/plan.json" "$mdir" ||
+            touch "$mdir/done"
+          log "$repo#$n asking the master for the last attempt's plan"; return 0
+        fi
+        [ $(( $(date +%s) - $(cat "$mdir/started") )) -lt $((MASTER_WAIT_MIN * 60)) ] && { log "$repo#$n waiting for the master"; return 0; }
+        echo "no answer within $MASTER_WAIT_MIN minutes" > "$mdir/error"; touch "$mdir/done"
+      fi
+      if [ -s "$mdir/plan.json" ]; then planned=1; else log "$repo#$n the master gave no plan ($(head -c 200 "$mdir/error" 2>/dev/null)), planning locally"; fi
+    fi
     rig "mkdir -p $dir && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
     ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
+    [ "$planned" = 0 ] || ssh -o BatchMode=yes "$RIG" "cat > $dir/plan.json" < "$mdir/plan.json" || { log "$repo#$n could not upload the master's plan"; return 0; }
     # the note first: a lost note must not let the next round start a second build (a lost start is reported as died)
     [ "$target" != "$repo" ] && where="I created the repository $WEB/$target for it; "
     local ending="then opens a pull request for you to approve"
     api "$API/repos/$target/topics" 2>/dev/null | jq -e --arg t "$AUTOMERGE_TOPIC" '.topics | index($t)' >/dev/null &&
       ending="then opens a pull request and merges it on its own once its checks pass (decision 007)"
     comment "$repo" "$n" building "Got it: ${where}building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, $ending. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the outcome here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
-    start_run "$repo" "$n" "$target" "$dir" "$sha" || { log "$repo#$n could not start a build"; return 0; }
+    start_run "$repo" "$n" "$target" "$dir" "$sha" "$planned" || { log "$repo#$n could not start a build"; return 0; }
     log "$repo#$n building $id"; return 0
   fi
   dir=$RIG_HOME/factory/changes/$id

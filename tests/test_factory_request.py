@@ -2,11 +2,13 @@
 real main, vault files reach the model empty but the pushed branch keeps them, nothing is pushed unless delivered,
 and the pull request is opened once."""
 import argparse
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -230,6 +232,24 @@ class IssueToPR(unittest.TestCase):
             return self.fake_engine()(text, repo, out, **kw)
         request.run(self.args(), run_request=engine_seeing, opener=self.pr)
         self.assertEqual(seen['earlier'], [{'run': '5', 'outcome': 'stopped', 'stopped_at': 'parse'}])
+
+    def test_a_plan_file_reaches_the_engine_and_earlier_prints_the_attempts(self):
+        (self.root / 'plan.json').write_text('{"steps": [{"id": "a", "objective": "b"}], "different": "c"}')
+        seen = {}
+
+        def engine_seeing(text, repo, out, **kw):
+            seen.update(kw)
+            return self.fake_engine()(text, repo, out, **kw)
+        args = self.args()
+        args.plan = str(self.root / 'plan.json')
+        request.run(args, run_request=engine_seeing, opener=self.pr)
+        self.assertEqual(seen['plan']['different'], 'c')
+        (self.root / 'out' / '5' / 'engine').mkdir(parents=True)
+        (self.root / 'out' / '5' / 'engine' / 'record.json').write_text('{"status": "stopped"}')
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as printed:
+            self.assertEqual(request.main(['earlier', '--out', str(self.root / 'out' / '6')]), 0)
+        self.assertEqual([a['run'] for a in json.loads(printed.getvalue())], ['5'])
+        self.assertEqual(request.earlier_attempts(self.root / 'nowhere' / '1'), [])
 
     def test_the_token_never_appears_in_a_command_line(self):
         argv, real = [], subprocess.run
