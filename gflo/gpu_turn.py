@@ -13,6 +13,7 @@ the lease's pause log, so a parent process can subtract what its children waited
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -42,43 +43,79 @@ def _clear(lid):
     return holder.get('id') == lid and not state.get('waiting')
 
 
+def _log(record):
+    try:
+        with (lease_dir() / 'pauses.jsonl').open('a') as log:
+            log.write(json.dumps(record) + '\n')
+    except OSError:
+        pass
+
+
 def safe_point():
     """Give the GPU away here if the lease asks for it; returns the seconds waited (0 outside a lease)."""
     global _paused
     lid = os.environ.get('GPU_LEASE_ID')
     if not lid or not os.access(lease_bin(), os.X_OK) or _clear(lid):
         return 0.0
-    start, wall = time.monotonic(), time.time()
-    subprocess.run([lease_bin(), 'checkpoint'], check=False)
+    start, wall = time.monotonic(), round(time.time(), 3)
+    # an open record first, so a parent measuring this job (drive.py) counts the pause while it lasts
+    _log({'lease': lid, 'pid': os.getpid(), 'from': wall})
+    code = subprocess.run([lease_bin(), 'checkpoint'], check=False).returncode
     waited = time.monotonic() - start
+    _log({'lease': lid, 'pid': os.getpid(), 'from': wall, 'to': round(wall + waited, 3)})
+    if code == 75:
+        print('gpu-lease: this job lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
     if waited < NOTICEABLE_S:
         return 0.0
     _paused += waited
-    try:
-        with (lease_dir() / 'pauses.jsonl').open('a') as log:
-            log.write(json.dumps({'lease': lid, 'from': round(wall, 3), 'to': round(wall + waited, 3)}) + '\n')
-    except OSError:
-        pass
     return waited
 
 
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def paused_between(start, end, lid=None):
-    """Seconds this lease spent paused within the wall-clock window [start, end] (any process of the job)."""
+    """Seconds this lease spent paused within the wall-clock window [start, end] (any process of the job). A pause
+    still in progress counts up to now; overlapping pauses of sibling processes count once."""
     lid = lid or os.environ.get('GPU_LEASE_ID')
     if not lid:
         return 0.0
-    total = 0.0
     try:
         lines = (lease_dir() / 'pauses.jsonl').read_text().splitlines()
     except OSError:
         return 0.0
+    spans = {}
     for line in lines:
         try:
             pause = json.loads(line)
         except ValueError:
             continue
         if pause.get('lease') == lid:
-            total += max(0.0, min(end, pause['to']) - max(start, pause['from']))
+            key = (pause.get('pid'), pause['from'])
+            if 'to' in pause or key not in spans:
+                spans[key] = pause.get('to')
+    now, intervals = time.time(), []
+    for (pid, begin), finish in spans.items():
+        if finish is None:  # open: still waiting if its process lives, else it was cut off (count nothing)
+            if pid is None or not _alive(pid):
+                continue
+            finish = now
+        if finish - begin >= NOTICEABLE_S:
+            intervals.append((max(start, begin), min(end, finish)))
+    total, reach = 0.0, None
+    for begin, finish in sorted(i for i in intervals if i[1] > i[0]):
+        if reach is not None and begin < reach:
+            begin = reach
+        if finish > begin:
+            total += finish - begin
+            reach = finish if reach is None else max(reach, finish)
     return total
 
 

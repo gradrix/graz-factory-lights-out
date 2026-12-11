@@ -3,6 +3,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 from gflo.mini_worker import SENTINEL, MiniSweWorker, SandboxEnvironment, model_kwargs
 
@@ -28,9 +29,12 @@ def fake_minisweagent(test, commands, error=None):
     class LitellmModel:
         def __init__(self, **kwargs):
             test.model = kwargs
+        def query(self, messages, **kwargs):
+            test.queries = getattr(test, 'queries', 0) + 1
+            return {}
     class DefaultAgent:
         def __init__(self, model, env, **kwargs):
-            self.env, self.config, self.n_calls = env, kwargs, 0
+            self.model, self.env, self.config, self.n_calls = model, env, kwargs, 0
             test.agent = self
         def run(self, task):
             test.task_text = task
@@ -38,6 +42,7 @@ def fake_minisweagent(test, commands, error=None):
                 raise error
             for command in commands:
                 self.n_calls += 1
+                self.model.query([])
                 try:
                     self.env.execute({'command': command})
                 except Submitted as done:
@@ -67,7 +72,10 @@ class MiniWorkerTests(unittest.TestCase):
     def test_commands_run_in_the_sandbox_and_the_sentinel_submits(self):
         sandbox = Sandbox([{'exit_code': 0, 'output': 'app.py\n'}, {'exit_code': 0, 'output': SENTINEL + '\n'}])
         fake_minisweagent(self, ['ls', 'echo ' + SENTINEL])
-        result = MiniSweWorker(self.config, sandbox)(self.workspace, self.task, {'passed': False, 'error': 'old'}, 2)
+        points = []
+        with mock.patch('gflo.gpu_turn.safe_point', lambda: points.append(getattr(self, 'queries', 0))):
+            result = MiniSweWorker(self.config, sandbox)(self.workspace, self.task, {'passed': False, 'error': 'old'}, 2)
+        self.assertEqual(points, [0, 1])  # a safe point before each model call (unit 28c)
         self.assertEqual(result['exit_status'], 'Submitted')
         self.assertFalse(result['limited'])
         self.assertEqual(result['turns'], 2)

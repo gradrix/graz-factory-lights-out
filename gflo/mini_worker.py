@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 
+from . import gpu_turn
 from .environment import command_seconds, runtime_context
 from .worker import MALFORMED_CALL, ModelWorker
 
@@ -115,6 +116,12 @@ class MiniSweWorker(ModelWorker):
             text += '\n\nPrevious attempt evidence. Repair the retained files:\n' + json.dumps(previous)
         model = LitellmModel(model_name='openai/' + self.config['model'], model_kwargs=model_kwargs(self.config),
                              cost_tracking='ignore_errors', observation_template=OBSERVATION)
+        query = model.query
+
+        def query_after_safe_point(*args, **kwargs):  # the GPU may change hands between model calls (unit 28c)
+            gpu_turn.safe_point()
+            return query(*args, **kwargs)
+        model.query = query_after_safe_point
         environment = SandboxEnvironment(self.sandbox, workspace, command_seconds(task), Submitted)
         agent = DefaultAgent(model, environment, system_template=SYSTEM, instance_template=INSTANCE,
                              step_limit=self.navigation['max_turns'] or task['max_turns'], cost_limit=0,

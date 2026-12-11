@@ -146,7 +146,8 @@ class Gpu:
                 state['holder']['nested'].append(mine)
             elif state['holder'] is None and min(state['waiting'], key=by_turn) is mine:
                 state['holder'] = mine
-                mine['granted'] = self.clock()
+                # a holder interrupted by a stricter request keeps the slice it had used (unit 28c review)
+                mine['granted'] = self.clock() - mine.pop('used', 0)
             else:
                 return False
             state['waiting'].remove(mine)
@@ -208,8 +209,11 @@ class Gpu:
             holder = state['holder']
             if not holder or holder['id'] != lid or holder['nested'] or not self._due(holder, state['waiting']):
                 return False
-            if not any(RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting']):
-                holder['ts'] = self.clock()  # a used-up slice: behind the equal waiters (strict yields keep their place)
+            if any(RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting']):  # strict: keeps its place and slice
+                holder['used'] = self.clock() - holder.get('granted', self.clock())
+            else:  # a used-up slice: behind the equal waiters, with a fresh slice next time
+                holder['ts'] = self.clock()
+                holder.pop('used', None)
             if holder['ttl']:
                 holder['pid'] = waiter_pid
                 holder['pstart'] = self.starts(waiter_pid) if waiter_pid is not None else None

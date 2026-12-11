@@ -90,6 +90,8 @@ def run(args, commit, arm):
                 exit_code = process.wait(timeout=min(left, 60))
             except subprocess.TimeoutExpired:
                 pass
+        # measured before any kill: a pause cut short by the limit still counts (its record is open until then)
+        ended, paused = time.monotonic(), round(gpu_turn.paused_between(wall, time.time()), 1)
         if exit_code is None:
             exit_code = 'timeout'
             try:
@@ -100,8 +102,7 @@ def run(args, commit, arm):
                 process.wait()
             except ProcessLookupError:  # it exited as the limit fired
                 process.wait()
-    paused = round(gpu_turn.paused_between(wall, time.time()), 1)
-    elapsed = round(time.monotonic() - started - paused, 1)
+    elapsed = round(ended - started - paused, 1)
     row = {'commit': commit, 'arm': arm, 'exit_code': exit_code, 'elapsed_s': elapsed, 'scored': False}
     if paused:
         row['paused_s'] = paused

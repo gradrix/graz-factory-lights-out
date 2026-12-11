@@ -75,7 +75,18 @@ What changed:
   orchestrator items, `drive.py` tasks); the coder's 30-minute attempt budget and `drive.py`'s task limit are extended
   by the pauses. Not subtracted: the rebuilt prompt cache after a pause (seconds); analyses can leave out rows with
   `paused_s`.
-- Not covered: Harbor (public suites) runs its own agent, so it still gives way only between tasks.
+- Covered model-call paths: everything through `ModelWorker.request`, the mini-swe-agent coder (its model's `query` is
+  wrapped), rolebench's preflight, the speed probe.
+- Not covered: Harbor (public suites) runs its own agent, so it still gives way only between tasks. A nested lease (a
+  `gpu-lease run` inside a leased job; none exists today) gives way only when it ends: its holder cannot yield while
+  it runs.
+- Review fixes (independent QA of 71dea77, FAIL → repaired): a pause is logged as open before the checkpoint and closed
+  after, so a parent (drive.py) counts it while it lasts and measures before any kill; overlapping pauses count once;
+  an open pause of a dead process counts nothing; a holder interrupted by a stricter request keeps the slice it had
+  used; a lost lease is reported. Known small biases: while someone waits but nothing is due, each model call costs a
+  checkpoint process (well under 0.5 s, counted as the job's time); the first call after a pause pays the model reload
+  and prompt rebuild (rows with `paused_s` can be left out; summaries do not yet). The pause log grows about 200 bytes
+  per handover.
 
 Expected wait for a factory question behind a benchmark: one model call plus a model reload (seconds to about two
 minutes), instead of up to a whole task.

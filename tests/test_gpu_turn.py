@@ -65,6 +65,40 @@ class TimeSlice(Base):
         self.assertFalse(self.gpu.should_yield(a))
 
 
+    def test_the_slice_counts_from_the_grant_not_from_the_request(self):
+        other = self.ask('queue:x', pid=200)
+        self.gpu.try_grant(other)
+        self.tick()
+        a = self.ask('queue:a', pid=201)
+        self.tick(5000)  # a waited a long time for its turn
+        self.gpu.release(other)
+        self.assertTrue(self.gpu.try_grant(a))
+        self.tick()
+        self.ask('queue:b', pid=202)
+        self.assertFalse(self.gpu.should_yield(a))
+
+    def test_a_stricter_interruption_does_not_reset_the_holders_slice(self):
+        a = self.ask('queue:a', pid=201)
+        self.gpu.try_grant(a)
+        self.tick(1000)
+        f = self.ask('issue:5', 'factory', pid=203)
+        self.assertTrue(self.gpu.yield_turn(a))
+        self.assertTrue(self.gpu.try_grant(f))
+        self.tick(60)
+        self.gpu.release(f)
+        self.assertTrue(self.gpu.try_grant(a))
+        self.tick()
+        self.ask('queue:b', pid=202)
+        self.tick(198)
+        self.assertFalse(self.gpu.should_yield(a))  # 1000 + 199 s of its own
+        self.tick(1)
+        self.assertTrue(self.gpu.should_yield(a))
+
+    def test_the_default_slice_is_20_minutes(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop('GPU_LEASE_SLICE', None)
+            self.assertEqual(lease.Gpu(Path(self.tmp.name)).slice_s, 1200)
+
 class Lease(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -132,6 +166,32 @@ class SafePoint(Lease):
             self.assertAlmostEqual(gpu_turn.paused_between(wall + 0.4, time.time() + 5), waited - 0.4, places=1)
             self.assertEqual(gpu_turn.paused_between(wall - 5, time.time() + 5, lid='other'), 0.0)
 
+
+    def test_a_pause_in_progress_already_counts_for_a_parent(self):
+        fake = Path(self.dir.name) / 'fake-lease'
+        fake.write_text('#!/bin/sh\nsleep 2\n')
+        fake.chmod(0o755)
+        env = dict(self.env, GPU_LEASE_BIN=str(fake), GPU_LEASE_ID='job1')
+        wall = time.time()
+        child = subprocess.Popen([sys.executable, '-c', 'from gflo import gpu_turn; gpu_turn.safe_point()'], env=env, cwd=ROOT)
+        time.sleep(1.2)
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name}):
+            during = gpu_turn.paused_between(wall, time.time(), lid='job1')
+            child.wait(timeout=10)
+            after = gpu_turn.paused_between(wall, time.time(), lid='job1')
+        self.assertGreater(during, 0.6)
+        self.assertGreaterEqual(after, 1.9)
+
+    def test_overlapping_pauses_count_once_and_a_dead_open_pause_not_at_all(self):
+        log = Path(self.dir.name) / 'pauses.jsonl'
+        log.write_text('\n'.join(json.dumps(r) for r in [
+            {'lease': 'j', 'pid': 1, 'from': 100.0}, {'lease': 'j', 'pid': 1, 'from': 100.0, 'to': 110.0},
+            {'lease': 'j', 'pid': 2, 'from': 105.0}, {'lease': 'j', 'pid': 2, 'from': 105.0, 'to': 115.0},
+            {'lease': 'j', 'pid': 999999999, 'from': 120.0},  # its process is gone: cut off, counts nothing
+            {'lease': 'k', 'pid': 3, 'from': 100.0, 'to': 200.0}]) + '\n')
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name}):
+            self.assertAlmostEqual(gpu_turn.paused_between(0, 1000, lid='j'), 15.0)
+            self.assertAlmostEqual(gpu_turn.paused_between(108, 112, lid='j'), 4.0)
     def test_a_model_call_takes_a_safe_point_and_a_get_does_not(self):
         worker = ModelWorker({'model': 'm', 'endpoint': 'http://127.0.0.1:9'}, None)
         with mock.patch.object(gpu_turn, 'safe_point') as point, mock.patch.object(worker, 'opener') as opener:
@@ -142,6 +202,120 @@ class SafePoint(Lease):
                 worker.request('/v1/chat/completions', {'messages': []})
                 self.assertEqual(point.call_count, 1)
 
+
+
+def pause_then_fail(*args, **kwargs):
+    """A model call during which the job gave the GPU away for 0.3 s, then failed (rows take the error path)."""
+    time.sleep(0.3)
+    gpu_turn._paused += 0.3
+    raise RuntimeError('model down')
+
+
+class TimingConsumers(unittest.TestCase):
+    """Every place that measures a job's own time leaves the pauses out (review of 71dea77: these were untested)."""
+
+    def assertPausedRow(self, row):
+        self.assertAlmostEqual(row['paused_s'], 0.3, places=1)
+        self.assertLess(row['elapsed_s'], 0.2)
+
+    def test_benchmark_item_rows(self):
+        sys.path.insert(0, str(ROOT / 'ops' / 'benchmark'))
+        import plan
+        import research
+        import rolebench
+        with mock.patch.object(rolebench, 'complete', pause_then_fail):
+            self.assertPausedRow(rolebench.qa_row(None, {}, 'i', {'objective': 'o', 'patch': 'p', 'files': {}, 'label': 'correct'}, skill=''))
+        with mock.patch.object(research, 'ask', pause_then_fail):
+            self.assertPausedRow(research.research_row(None, {}, {'id': 'i', 'kind': 'definition'}, None))
+        with mock.patch.object(plan.research, 'ask', pause_then_fail):
+            self.assertPausedRow(plan.plan_row(None, {}, {'id': 'i', 'gold_files': []}, '/nonexistent'))
+
+    def test_rolebench_preflight_takes_a_safe_point_before_its_request(self):
+        sys.path.insert(0, str(ROOT / 'ops' / 'benchmark'))
+        import rolebench
+        events = []
+        with tempfile.NamedTemporaryFile('w') as key:
+            key.write('k')
+            key.flush()
+            with mock.patch.object(rolebench.gpu_turn, 'safe_point', lambda: events.append('safe')), \
+                    mock.patch.object(rolebench.urllib.request, 'build_opener') as opener, \
+                    mock.patch.object(rolebench.json, 'load', lambda response: events.append('ask')):
+                rolebench.preflight({'model': 'm', 'reasoning': 'high', 'api_key_file': key.name, 'endpoint': 'http://x'})
+        self.assertEqual(events, ['safe', 'ask'])
+
+    def test_the_speed_probe_takes_its_safe_point_outside_the_load_and_the_timed_answer(self):
+        sys.path.insert(0, str(ROOT / 'ops' / 'benchmark'))
+        import serve_probe
+        events = []
+
+        def ask(body, timeout=None):
+            events.append('ask')
+            return {'timings': {'prompt_n': 1, 'prompt_ms': 1, 'predicted_n': 1, 'predicted_ms': 1}}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(serve_probe.gpu_turn, 'safe_point', lambda: events.append('safe')):
+            serve_probe.speed(Path(root) / 'kept', ['a', 'b'], ask=ask)
+        self.assertEqual(events, ['safe', 'ask', 'ask'] * 2)
+
+    def test_the_verdict_probe_times_only_its_request(self):
+        sys.path.insert(0, str(ROOT / 'ops' / 'benchmark'))
+        import serve_probe
+        items = [('t/a', {'objective': '', 'patch': '', 'files': {}, 'label': 'correct'})]
+        events = []
+
+        def ask(body, timeout=None):
+            events.append('ask')
+            return {'choices': [{'message': {'content': '{}'}, 'finish_reason': 'stop'}], 'usage': {'completion_tokens': 1}}
+
+        def slow_safe_point():
+            events.append('safe')
+            time.sleep(0.3)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(serve_probe, 'ask', ask), \
+                mock.patch.object(serve_probe.gpu_turn, 'safe_point', slow_safe_point), mock.patch('qa_items.load', return_value=items):
+            out = Path(root) / 'rows.jsonl'
+            serve_probe.verdicts('items', out, ['m'], count=2)
+            rows = [json.loads(line) for line in out.read_text().splitlines()]
+        self.assertEqual(events[:2], ['safe', 'ask'])
+        self.assertTrue(rows and all(r['seconds'] < 0.2 for r in rows))
+
+    def test_the_coders_attempt_budget_and_elapsed_leave_the_pause_out(self):
+        from tests.test_worker import FakeSandbox
+        offset, real = [0.0], time.monotonic
+        replies = iter([
+            {'choices': [{'message': {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'run', 'arguments': '{"command": "true"}'}}]}}]},
+            {'choices': [{'message': {'role': 'assistant', 'content': 'Done'}, 'finish_reason': 'stop'}]}])
+
+        def request(*args, **kwargs):  # the first call waited 2000 s for the GPU (a factory job ran meanwhile)
+            if offset[0] == 0:
+                offset[0] = 2000.0
+                gpu_turn._paused += 2000.0
+            return next(replies)
+        with tempfile.TemporaryDirectory() as directory, mock.patch('time.monotonic', lambda: real() + offset[0]):
+            workspace = Path(directory) / 'workspace'
+            workspace.mkdir()
+            worker = ModelWorker({'endpoint': 'http://127.0.0.1:18000', 'model': 'test'}, FakeSandbox())
+            worker.request = request
+            result = worker(workspace, {'objective': 'Fix', 'max_turns': 8, 'checks': []}, None, 1)
+        self.assertEqual(result['summary'], 'Done')  # not "30-minute attempt budget exhausted"
+        self.assertAlmostEqual(result['paused_s'], 2000.0)
+        self.assertLess(result['elapsed_s'], 60)
+
+    def test_drive_extends_the_task_limit_by_pauses_and_leaves_them_out_of_elapsed(self):
+        from argparse import Namespace
+        from ops.delivery import drive
+        popen = subprocess.Popen
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / 'tasks' / 'c1').mkdir(parents=True)
+            (root / 'tasks' / 'c1' / 'environment.txt').write_text('env\n')
+            (root / 'config.json').write_text('{}')
+            args = Namespace(config=str(root / 'config.json'), state=str(root / 'state'), tasks=str(root / 'tasks'),
+                             store='store', mined='mined', steps=None, timeout=1)
+            # the task runs 2 s, of which all but 0.2 s were pauses: within its 1 s limit of its own time
+            with mock.patch.object(drive.subprocess, 'Popen', lambda command, **kw: popen(['sleep', '2'], **kw)), \
+                    mock.patch.object(drive.gpu_turn, 'paused_between', lambda start, end, lid=None: max(0.0, end - start - 0.2)):
+                row = drive.run(args, 'c1', 'single')
+        self.assertEqual(row['exit_code'], 0)
+        self.assertGreater(row['paused_s'], 1.5)
+        self.assertLess(row['elapsed_s'], 0.5)
 
 class Handover(Lease):
     """Real processes: a batch job making model calls under `gpu-lease run` hands the GPU to a factory request at its
@@ -167,7 +341,7 @@ class Handover(Lease):
         self.assertGreaterEqual(stamp['paused_s'], 0.9)
         self.assertLess(stamp['elapsed_s'], 3.0 + 0.9)  # 30 calls of 0.1 s plus overhead, the pause left out
         pauses = [json.loads(line) for line in (Path(self.dir.name) / 'pauses.jsonl').read_text().splitlines()]
-        self.assertEqual(len(pauses), 1)
+        self.assertEqual(len([p for p in pauses if 'to' in p and p['to'] - p['from'] >= 0.5]), 1)  # one real pause (opened, closed)
 
 
 if __name__ == '__main__':
