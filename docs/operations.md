@@ -163,7 +163,14 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   rollback to the previous image (or stop) on failure. Log `~/gflo-apps/services.jsonl`; `serve.py status` lists the
   live services. The thread gets "Done: built, tested, merged and live at URL" (ping "Live") or a stuck note with the
   deploy log. Verified live 2026-12-11 with a throwaway service: deployed, reachable from acer over the mesh; a
-  broken release was stopped at staging and the live one kept serving. Not yet: https names through Caddy on node-1.
+  broken release was stopped at staging and the live one kept serving.
+  Once live, the issue loop gives the service its https name with `ops/controller/route.sh add NAME PORT HEALTH`
+  (trusted, acer): one line in home-lab `ansible/group_vars/all/factory_services.yml` (own clone
+  `~/.local/state/gflo/home-lab`, never the owner's working tree; joins `caddy_mesh_apps`), committed and pushed,
+  `site.yml --tags headscale --limit node-1` applied (the role validates the Caddyfile first), then the new name and
+  the core names (Forgejo, Grafana, Prometheus) must answer; otherwise the commit is reverted, applied again and the
+  core names checked (exit 2 pages the owner: the lab did not answer after the revert). `route.sh remove NAME` takes a
+  service off. Verified live 2026-12-11: a throwaway service routed in 2 min 19 s (https 200 from acer), then removed.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

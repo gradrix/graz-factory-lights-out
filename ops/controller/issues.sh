@@ -177,6 +177,7 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
 }
 
 AUTOMERGE_TOPIC=gflo-automerge
+ROUTE=${GFLO_ROUTE:-$GFLO/ops/controller/route.sh}  # https names for deployed services (trusted, acer)
 CI_GRACE_S=${GFLO_CI_GRACE_S:-600}  # a pull request with no status after this long has no CI to wait for
 deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is deployed on the rig (ops/apps/serve.py);
   # prints merged (nothing to deploy) | waiting (deploy running or just started) | live URL | deploy-failed
@@ -185,7 +186,17 @@ deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is
   out=$(rig "jq -c . $dir/deploy/status.json 2>/dev/null || echo '{}'; kill -0 \$(cat $dir/deploy/pid 2>/dev/null) 2>/dev/null && echo alive || echo dead") || { echo waiting; return 0; }
   phase=$(sed -n 1p <<<"$out" | jq -r '.phase // ""')
   case $phase in
-    live) echo "live $(sed -n 1p <<<"$out" | jq -r .url)"; return 0 ;;
+    live) local st rc=0 name=${target##*/}
+      st=$(sed -n 1p <<<"$out")
+      # the https name through Caddy on node-1 (route.sh: applied with checks, reverted when the lab stops answering)
+      "$ROUTE" add "$name" "$(jq -r .host_port <<<"$st")" "$(jq -r '.health // "/"' <<<"$st")" 2>>"$ERR" || rc=$?
+      case $rc in
+        0) echo "live https://$name.ts.vpn.lmgx.site/" ;;
+        2) notify high "Needs you: lab check failed" "Routing $name changed node-1 and the lab did not answer after the automatic revert." "$WEB" >&2
+           echo "live $(jq -r .url <<<"$st")" ;;
+        *) log "$target routing failed (rc $rc), reachable on the mesh address only" >&2; echo "live $(jq -r .url <<<"$st")" ;;
+      esac
+      return 0 ;;
     failed) echo deploy-failed; return 0 ;;
     deploying) [ "$(sed -n 2p <<<"$out")" = alive ] && { echo waiting; return 0; }; echo deploy-failed; return 0 ;;
   esac
