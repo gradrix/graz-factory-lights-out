@@ -13,6 +13,8 @@ import tempfile
 import time
 import xml.etree.ElementTree as ElementTree
 
+from . import gpu_turn
+
 RECIPE = Path(__file__).parent / 'recipes' / 'suite_acceptance.py'
 PYTEST = ['python', '-m', 'pytest', '-q', '-p', 'no:cacheprovider']
 CHECK_SECONDS = 900  # sandbox.verify's per-check limit for python-project; the base run must leave room for changes
@@ -59,6 +61,7 @@ def build(repo, objective, out, sandbox, *, pytest_args='tests', env=(), max_att
         raise ValueError('Repository must be clean; commit the intended base first')
     prefix = ['env', *env] if env else []
     arguments = shlex.split(pytest_args)
+    gpu_turn.step_aside()  # the base suite runs on the CPU (unit 28f)
     outcomes, seconds = base_outcomes(sandbox, repo, [*prefix, *PYTEST, *arguments], clock)
     if 'passed' not in outcomes.values():
         raise ValueError(f'No test passes on the base commit ({len(outcomes)} collected); acceptance needs a working suite')

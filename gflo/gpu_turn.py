@@ -40,7 +40,7 @@ def _clear(lid):
     except (OSError, ValueError):
         return False
     holder = state.get('holder') or {}
-    return holder.get('id') == lid and not state.get('waiting')
+    return holder.get('id') == lid and not state.get('waiting') and not holder.get('idle')
 
 
 def _log(record):
@@ -148,3 +148,15 @@ class Timer:
         if pause:
             out['paused_s'] = round(pause, 1)
         return out
+
+
+def step_aside():
+    """Before CPU-only work (test runs, setup): mark the lease idle (unit 28f), so a stricter request arriving while the
+    work runs takes the GPU at once; the job keeps working, and its next safe point clears the mark or waits for the turn."""
+    global _lost
+    lid = os.environ.get('GPU_LEASE_ID')
+    if not lid or _lost or not os.access(lease_bin(), os.X_OK):
+        return  # (marked even when nobody waits now: a request may arrive while the CPU work runs)
+    if subprocess.run([lease_bin(), 'checkpoint', '--no-wait'], check=False).returncode == 75:
+        _lost = True
+        print('gpu-lease: this job lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)

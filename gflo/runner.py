@@ -15,6 +15,7 @@ import subprocess
 import tarfile
 import uuid
 
+from . import gpu_turn
 from .environment import binding, resolve_binding
 from .observe import Execution, event, identity, redact, schema
 from .review import CandidateContentError, review_scope, validate
@@ -350,6 +351,7 @@ class Factory:
                     return self.status(run_id)
                 logging.info("Attempt %s: verifying candidate", number)
                 self.report('verifying', attempt=number)
+                gpu_turn.step_aside()  # acceptance runs the tests on the CPU (unit 28f)
                 verdict = self.verifier(workspace, task, root / 'acceptance')
                 if verdict.get('passed') is True and task.get('review_required'):
                     self.report('reviewing', attempt=number)

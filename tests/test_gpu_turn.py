@@ -235,6 +235,89 @@ class SafePoint(Lease):
 
 
 
+class Idle(Lease):
+    """Unit 28f: a holder working on the CPU (tests, setup) marks its lease idle; a stricter request arriving at any time
+    during that work takes the GPU at once, and the holder waits for its turn at its next model call."""
+
+    def gpu(self):
+        return lease.Gpu(Path(self.dir.name), alive=lambda pid, start=None: True)
+
+    def test_a_stricter_request_takes_an_idle_holders_gpu_and_the_holder_keeps_its_place(self):
+        gpu = self.gpu()
+        job = gpu.request('queue:a', 'batch', pid=1)
+        gpu.try_grant(job)
+        self.assertTrue(gpu.idle(job))
+        factory = gpu.request('issue:5', 'factory', pid=2)
+        self.assertTrue(gpu.try_grant(factory))
+        state = gpu.status()
+        self.assertEqual((state['holder']['id'], [w['id'] for w in state['waiting']]), (factory, [job]))
+        self.assertNotIn('idle', state['waiting'][0])
+        self.assertFalse(gpu.try_grant(job))
+        gpu.release(factory)
+        self.assertTrue(gpu.try_grant(job))
+
+    def test_a_busy_holder_or_an_equal_request_within_the_slice_is_not_interrupted(self):
+        gpu = self.gpu()
+        job = gpu.request('queue:a', 'batch', pid=1)
+        gpu.try_grant(job)
+        factory = gpu.request('issue:5', 'factory', pid=2)
+        self.assertFalse(gpu.try_grant(factory))  # not idle: it waits for a safe point as before
+        gpu.release(factory)
+        gpu.idle(job)
+        other = gpu.request('queue:b', 'batch', pid=3)
+        self.assertFalse(gpu.try_grant(other))  # equal class, slice not used up
+        gpu.idle(job, on=False)
+        self.assertNotIn('idle', gpu.status()['holder'])
+
+    def test_the_fast_path_is_not_taken_while_idle_so_the_next_model_call_clears_the_mark(self):
+        gpu = self.gpu()
+        job = gpu.request('queue:a', 'batch', pid=os.getpid())
+        gpu.try_grant(job)
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name}, clear=False):
+            self.assertTrue(gpu_turn._clear(job))
+            gpu.idle(job)
+            self.assertFalse(gpu_turn._clear(job))
+        done = subprocess.run([sys.executable, str(LEASE), 'checkpoint'], env=dict(self.env, GPU_LEASE_ID=job),
+                              capture_output=True, text=True, timeout=10)  # the safe point before a model call
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('idle', self.status()['holder'])  # in use again: a later request waits for a safe point
+
+    def test_a_request_arriving_during_cpu_work_gets_the_gpu_at_once_not_after_it(self):
+        out = Path(self.dir.name) / 'job.json'
+        job = (f'import json, sys, time\nsys.path.insert(0, {str(ROOT)!r})\nfrom gflo import gpu_turn\n'
+               'gpu_turn.step_aside()\ntime.sleep(3)  # the tests run on the CPU\n'
+               'waited = gpu_turn.safe_point()  # the next model call\n'
+               f'json.dump({{"waited": waited}}, open({str(out)!r}, "w"))\n')
+        batch = subprocess.Popen([sys.executable, str(LEASE), 'run', '--name', 'queue:a', '--class', 'batch', '--',
+                                  sys.executable, '-c', job], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 10
+        while not (self.status()['holder'] or {}).get('idle') and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)  # well into the CPU work
+        asked = time.time()
+        factory = subprocess.run([sys.executable, str(LEASE), 'run', '--name', 'issue:5', '--class', 'factory', '--',
+                                  'sleep', '4'], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(factory.returncode, 0, factory.stderr)
+        self.assertLess(time.time() - asked, 4 + 1.0, 'granted at once, not after the 3 s of CPU work')
+        self.assertEqual(batch.wait(timeout=30), 0, batch.stderr.read())
+        self.assertGreater(json.loads(out.read_text())['waited'], 0.5)  # its model call waited for the factory
+
+
+class CpuPhases(unittest.TestCase):
+    """Every CPU-only phase of a coding task marks the lease idle on the line before it."""
+
+    def before(self, path, call):
+        lines = (ROOT / path).read_text().splitlines()
+        return lines[next(i for i, line in enumerate(lines) if call in line) - 1]
+
+    def test_commands_checks_acceptance_and_the_base_suite_mark_idle_first(self):
+        for path, call in (('gflo/worker.py', "self.sandbox.execute(workspace, ['sh', '-lc', args['command']]"),
+                           ('gflo/worker.py', 'self.sandbox.verify(workspace, task'),
+                           ('gflo/runner.py', 'verdict = self.verifier('),
+                           ('gflo/taskinit.py', 'outcomes, seconds = base_outcomes(')):
+            self.assertIn('gpu_turn.step_aside()', self.before(path, call), f'{path}: {call}')
+
+
 def pause_then_fail(*args, **kwargs):
     """A model call during which the job gave the GPU away for 0.3 s, then failed (rows take the error path)."""
     time.sleep(0.3)

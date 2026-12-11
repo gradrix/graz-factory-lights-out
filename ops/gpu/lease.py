@@ -11,7 +11,7 @@ when it stops renewing. A failing hook keeps the grant: `run` and `acquire` then
 
   gpu-lease run --name NAME [--class batch] [--kind llm|media] [--wait-max S] -- COMMAND...   hold while COMMAND runs; exit = its code
   gpu-lease acquire --name NAME --class factory --ttl S [--kind K]          wait, print an id (renew within S seconds)
-  gpu-lease renew ID | release ID | checkpoint | status
+  gpu-lease renew ID | release ID | checkpoint [--no-wait] | status
 
 State: $GPU_LEASE_DIR (default ~/.local/state/gpu-lease), one JSON file under a flock; nothing runs between requests.
 On each grant the hook $GPU_LEASE_HOOK runs with the lease kind as its argument (slice 28c: unload the router's model
@@ -144,6 +144,21 @@ class Gpu:
                 mine['expires'] = self.clock() + mine['ttl']
             if self._held(state, mine['parent']):
                 state['holder']['nested'].append(mine)
+            elif (state['holder'] and state['holder'].get('idle') and not state['holder']['nested']
+                  and min(state['waiting'], key=by_turn) is mine and self._due(state['holder'], [mine])):
+                # the holder works on the CPU (unit 28f): the GPU goes to this stricter (or slice-due) request now; the
+                # holder keeps its place and its used slice, and waits for the turn at its next safe point
+                holder = state['holder']
+                if RANK[mine['cls']] < RANK[holder['cls']]:
+                    holder['used'] = self.clock() - holder.get('granted', self.clock())
+                else:
+                    holder['ts'] = self.clock()
+                    holder.pop('used', None)
+                holder.pop('idle')
+                holder['seen'] = self.clock()
+                state['waiting'].append(holder)
+                state['holder'] = mine
+                mine['granted'] = self.clock() - mine.pop('used', 0)
             elif state['holder'] is None and min(state['waiting'], key=by_turn) is mine:
                 state['holder'] = mine
                 # a holder interrupted by a stricter request keeps the slice it had used (unit 28c review)
@@ -157,6 +172,18 @@ class Gpu:
             except Exception as error:
                 raise HookFailed(f'{mine["kind"]} hook failed: {error}') from error
         return True
+
+    def idle(self, lid, on=True):
+        """Mark the holder LID as working on the CPU (any stricter waiter may take the GPU) or as using it again."""
+        with self._state() as state:
+            holder = state['holder']
+            if holder and holder['id'] == lid:
+                if on:
+                    holder['idle'] = self.clock()
+                else:
+                    holder.pop('idle', None)
+                return True
+            return False
 
     def known(self, lid):
         with self._state() as state:
@@ -263,7 +290,8 @@ def main(argv=None):
             s.add_argument('command', nargs=argparse.REMAINDER)
     for name in ('renew', 'release'):
         sub.add_parser(name).add_argument('id')
-    sub.add_parser('checkpoint')
+    sub.add_parser('checkpoint').add_argument('--no-wait', action='store_true', help='give way when due but return at once: '
+                                              'for CPU-only work (tests, setup); the next safe point waits for the turn')
     sub.add_parser('status')
     args = p.parse_args(argv)
 
@@ -287,6 +315,12 @@ def main(argv=None):
         # if this process dies while waiting, the `run` that holds the lease takes its turn back for it
         # gives way when due, or waits too when another process of this job already gave the GPU away (safe points
         # before every model call, unit 28c, can run in several processes of one job)
+        if parent and args.no_wait:  # CPU-only work ahead (unit 28f): while it lasts a stricter request may take the GPU;
+            # the job keeps working, its `run` takes the turn back when it comes, and its next safe point waits until then
+            gpu.idle(parent)
+            return 0
+        if parent:
+            gpu.idle(parent, on=False)  # a model call follows: the GPU is in use again
         if parent and (gpu.yield_turn(parent, waiter_pid=os.getpid()) or gpu.waiting(parent)):
             say('giving way to another request')
             try:

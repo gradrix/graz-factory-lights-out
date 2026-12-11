@@ -219,8 +219,10 @@ class ModelWorker:
                             return {'question':args['question'].strip(), 'question_review':assessment, 'turns':turn, 'tool_calls':calls_total}
                         result = {'question_needed':False, **assessment, 'action':'Continue the task using its existing requirements.'}
                     elif name == 'run' and set(args) == {'command'} and isinstance(args['command'], str):
+                        gpu_turn.step_aside()  # a command (often the tests) needs no GPU: a stricter waiter may have it
                         result = self.sandbox.execute(workspace, ['sh', '-lc', args['command']], timeout=command_seconds(task))
                     elif name == 'check' and args == {}:
+                        gpu_turn.step_aside()
                         result = self.sandbox.verify(workspace, task, root / 'acceptance')
                     elif name == 'map' and tools is not TOOLS and isinstance(args, dict) and set(args) <= {'query'} and isinstance(args.get('query', ''), str):
                         result = self.sandbox.execute(workspace, ['python', '-I', '-c', MAP_SOURCE, '/workspace', args.get('query', '')], timeout=120, readonly=True)

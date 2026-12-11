@@ -95,3 +95,14 @@ What changed:
 
 Expected wait for a factory question behind a benchmark: one model call plus a model reload (seconds to about two
 minutes), instead of up to a whole task.
+
+## Update 2026-12-11 (later): idle during CPU-only work (unit 28f)
+
+Seen live: a factory build waited behind job 160, which held the batch lease for 8+ minutes while running a test suite
+(no GPU use, no model call, so no safe point). Now a job marks its lease idle before CPU-only work (the model's shell
+commands, acceptance runs, the base suite at task setup): a request with a stronger claim (stricter class, or equal
+class with the holder's slice used up) is granted the GPU by its own poll while the holder is idle; the holder keeps its
+place in line (and its used slice), keeps working on the CPU, and waits at its next safe point, which otherwise clears
+the mark before the model call. Its `run` wrapper takes the turn back when it comes. A one-off "give way at the start of
+CPU work" was rejected: the request usually arrives during the work, not before it. Not covered: environment
+preparation (`gflo/prepare.py`) and Harbor jobs.
