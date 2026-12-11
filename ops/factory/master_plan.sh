@@ -66,7 +66,10 @@ $DOCKER network connect gflo-codex "$egress"
 mkdir -m 700 "$work/codex-home"
 install -m 600 ~/.codex/auth.json "$work/codex-home/auth.json"
 printf 'model = "%s"\nmodel_reasoning_effort = "%s"\napproval_policy = "never"\n' "$MODEL" "$EFFORT" > "$work/codex-home/config.toml"
-codex_bin=$(dirname "$(readlink -f "$(command -v codex)")")
+codex=$(command -v codex || true)  # the loop's systemd PATH has no ~/.local/bin (2026-12-11: "codex" not found)
+[ -n "$codex" ] || codex=$HOME/.local/bin/codex
+[ -x "$codex" ] || { echo "codex not found" >&2; exit 1; }
+codex_bin=$(dirname "$(readlink -f "$codex")")
 rc=0
 timeout --kill-after=60 "$((TIMEOUT_MIN * 60))" $DOCKER run --rm -i --name "gflo-master-$$" \
   --user "$(id -u):$(id -g)" --memory 4g --cpus 2 --pids-limit 512 --network gflo-codex \

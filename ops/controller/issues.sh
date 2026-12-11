@@ -274,13 +274,20 @@ MASTER_DIR=${GFLO_MASTER_DIR:-$HOME/.local/state/gflo-issues/master}
 MASTER_WAIT_MIN=${GFLO_MASTER_WAIT_MIN:-40}
 MASTER_LAUNCH=${GFLO_MASTER_LAUNCH-systemd-run --user --collect --quiet --}  # outside this oneshot unit, which kills its children on exit
 RESUMES=${GFLO_RESUMES:-2}  # a run whose process vanished without an outcome (the rig restarted) carries on, this often
+FORGE_HOST=${GFLO_FORGE_HOST:-node-1}  # where Forgejo keeps CI logs (its API has no log endpoint; its web one needs a session)
+ci_log() {  # TARGET SINCE_EPOCH: the failing lines of TARGET's CI logs written since SINCE (newest two jobs)
+  [[ $1 =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $2 =~ ^[0-9]+$ ]] || return 0
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$FORGE_HOST" "sudo find /data/forgejo/data/actions_log/$1 -type f -name '*.log.zst' -newermt @$2 -printf '%T@ %p\\n' | sort -rn | head -2 | cut -d' ' -f2 |
+    while read -r f; do sudo cat \"\$f\" | sudo docker run --rm -i alpine sh -c 'apk add -q zstd >/dev/null 2>&1; zstd -dc'; done" 2>/dev/null |
+    sed -E 's/^[0-9T:.-]+Z //' | grep -E 'FAILED|ERROR|Error|error:|assert|Traceback| failed| passed' | awk '!seen[$0]++' | tail -30 || true
+}
 AUTO_ATTEMPTS=${GFLO_AUTO_ATTEMPTS:-2}  # further attempts the factory starts on its own per owner message, before asking
 retries() { jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$1"; }
 autoretry() {  # REPO N COMMENTS WHAT DETAILS: another attempt on its own (owner 2026-12-11: fewer stops, different
   # tries, each knowing what failed before; request.py hands the earlier runs to the planner). 1 when the budget is spent.
   local used; used=$(retries "$3")
   [ "$used" -lt "$AUTO_ATTEMPTS" ] || return 1
-  comment "$1" "$2" retry "$4 I'm trying again on my own with a different approach (attempt $((used + 2)) of $((AUTO_ATTEMPTS + 1))). What failed:"$'\n\n```\n'"$(tail -c 1500 <<<"$5")"$'\n```' || return 0
+  comment "$1" "$2" retry "$4 I'm trying again on my own with a different approach (attempt $((used + 2)) of $((AUTO_ATTEMPTS + 1))). What failed:"$'\n\n```\n'"$(tail -c 3000 <<<"$5")"$'\n```' || return 0
   log "$1#$2 trying again on its own ($((used + 2)) of $((AUTO_ATTEMPTS + 1)))"
 }
 tried() { local used; used=$(retries "$1"); [ "$used" -gt 0 ] && echo " I tried $((used + 1)) times on my own; what each attempt ran into is above." || true; }
@@ -398,6 +405,10 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
           local where_pr=${pr#*//*/} checks; where_pr=${where_pr%/pulls/*}
           checks=$(api "$API/repos/$where_pr/pulls/${pr##*/}" | jq -r .head.sha | { read -r sha; api "$API/repos/$where_pr/commits/$sha/status"; } |
             jq -r '.statuses[]? | select(.status != "success") | "\(.context): \(.status) \(.description // "")"') || checks=""
+          local head_sha since; head_sha=$(api "$API/repos/$where_pr/pulls/${pr##*/}" | jq -r .head.sha) || head_sha=""
+          since=$(api "$API/repos/$where_pr/git/commits/$head_sha" | jq -r '.commit.committer.date // empty') || since=""
+          [ -z "$since" ] || since=$(date -d "$since" +%s 2>/dev/null) || since=""  # (date -d "" would be midnight)
+          [ -z "$since" ] || checks="$checks"$'\n\n'"$(ci_log "$where_pr" "$since")"  # what failed, for the next attempt
           if autoretry "$repo" "$n" "$comments" "I built this and opened $pr, but its checks failed or did not run within an hour, so I closed it unmerged." "${checks:-no checks reported}"; then
             as_bot -X PATCH "$API/repos/$where_pr/pulls/${pr##*/}" -d '{"state": "closed"}' >/dev/null || log "$repo#$n could not close $pr"
             return 0

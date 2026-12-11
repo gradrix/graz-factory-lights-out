@@ -78,6 +78,18 @@ class MasterPlan(unittest.TestCase):
         self.assertIn('--network gflo-codex ', (self.fake / 'docker.log').read_text())  # only the OpenAI egress proxy out
         self.assertEqual(list(self.root.glob('gflo-master.*')), [])  # the checkout is removed
 
+    def test_codex_is_found_in_the_users_bin_when_the_path_lacks_it(self):  # the loop's systemd PATH, 2026-12-11
+        local = Path(self.env['HOME']) / '.local' / 'bin'
+        local.mkdir(parents=True)
+        (self.root / 'bin' / 'codex').rename(local / 'codex')
+        done, plan = self.plan('{"steps": [{"id": "a", "objective": "do a"}], "different": "x"}')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'{local}:/opt/codex/bin:ro', (self.fake / 'docker.log').read_text())
+        (local / 'codex').unlink()
+        done, plan = self.plan('{"steps": [{"id": "a", "objective": "do a"}], "different": "x"}')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('codex not found', done.stderr)
+
     def test_an_answer_that_is_not_a_plan_is_refused(self):
         for answer in ('I could not decide.', '{"steps": []}', '{"steps": [{"id": "a", "objective": "b"}]}'):
             with self.subTest(answer):

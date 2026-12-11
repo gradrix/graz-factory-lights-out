@@ -208,7 +208,8 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
 - Fewer stops (owner 2026-12-11: "retry a few times with different tries, keeping what was tried and how it failed"):
   every failure of a change (build stopped, rejected or died, checks failed, deploy failed) starts another attempt on
   its own, up to `GFLO_AUTO_ATTEMPTS` (2) more per owner message: a quiet `retry` note in the thread carries the
-  failure (no page), a failed pull request is closed first; only when the budget is spent is the issue stuck, with
+  failure (no page; for failed checks, the failing lines of the CI log, read from Forgejo's log store on node-1 since
+  its API serves no logs), a failed pull request is closed first; only when the budget is spent is the issue stuck, with
   one page saying how many attempts were made. Each new build gets the earlier runs of the same request
   (`request.py earlier_attempts`: plan, repair diagnoses, failed steps, unmet criteria, deploy error, last 4 runs)
   as `earlier_attempts`: the planner must say in `different` what it does differently, a plan equal to an earlier

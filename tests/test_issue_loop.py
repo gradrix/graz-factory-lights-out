@@ -65,6 +65,7 @@ case "$last" in
   *gflo.prom*) cat "$FAKE/unleased" 2>/dev/null ;;
   *answer.py*) cat "$FAKE/answer" ;;
   *"ledger.jsonl && echo ledger"*) [ -f "$FAKE/ledger" ] && echo ledger ;;
+  *actions_log*) cat "$FAKE/cilog" 2>/dev/null ;;
   *"/resumes 2>"*) cat "$FAKE/resumes" 2>/dev/null ;;
   *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
   *nohup*) ;;
@@ -440,6 +441,7 @@ class IssueLoop(unittest.TestCase):
 
     def test_a_failed_check_closes_the_pull_request_and_tries_again_with_the_failing_checks(self):
         self.auto_attempts = '1'
+        (self.fake / 'cilog').write_text('2026-12-11T21:14:46.3Z collected 3 items\n2026-12-11T21:14:46.3Z FAILED tests/test_app.py::test_home - assert 403 == 200\n')
         self.lab_change()
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
         self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'failure', 'total_count': 1,
@@ -447,6 +449,8 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()
         self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['retry'], []))
         self.assertIn('CI / test: failure pytest failed', self.posted(calls, 1)[0])
+        self.assertIn('FAILED tests/test_app.py::test_home - assert 403 == 200', self.posted(calls, 1)[0])  # the log, from node-1
+        self.assertNotIn('2026-12-11T21:14:46', self.posted(calls, 1)[0])
         closed = [json.loads(c['data']) for c in calls if c['method'] == 'PATCH' and c['url'].endswith('/repos/o/lab/pulls/9')]
         self.assertEqual(closed, [{'state': 'closed'}])
 
