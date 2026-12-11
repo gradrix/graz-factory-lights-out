@@ -142,6 +142,16 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).
   The loop runs this checkout's working tree: stop `gflo-issues.timer` while editing it (an unfinished edit went live
   on 2026-12-11 and started a build with code the rig did not have).
+- Self-improvement (owner 2026-12-11: "factory has to be autonomous"): every finished build appends one line to the
+  rig's ledger `~/factory/ledger.jsonl` (outcome, failed steps with their acceptance messages, repair diagnoses, unmet
+  criteria, error; `request.py remember`). At most every 6 hours (`GFLO_IMPROVE_EVERY_S`, stamp
+  `~/.local/state/gflo-issues/improve.stamp`) the issue loop starts `ops/factory/improve.py run` on the rig under a
+  batch GPU lease (`~/factory/improve/TIME/`): the planner looks for one problem in the factory itself that recurs in at
+  least two troubled runs and files it as an "Ask the factory" change request on `gradrix/gflo` (Forgejo, private copy
+  of the public GitHub repository, topic `gflo-factory`, label `self-improvement`). The loop builds it into a pull request
+  like any other change; merging stays with the owner. Bounds: at most 2 proposals open, a problem (`key`) is proposed
+  once (`~/factory/proposals.jsonl`), `--dry-run` files nothing. `git push` from this checkout goes to GitHub and Forgejo;
+  after merging a factory pull request on Forgejo, pull it here before the next push.
 - Phone (ntfy, topic `GFLO_NTFY_TOPIC`, default `homelab-alerts`, token `~/.config/gflo/ntfy-token`): "Answered: TITLE"
   at default priority, "Needs you: TITLE" at high priority when a run failed; each opens the issue. No progress pings.
 - Robustness: threads are read page by page (Forgejo returns at most 50 comments a page); a comment or label that

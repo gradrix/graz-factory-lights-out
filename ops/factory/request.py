@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import shutil
+import time
 import os
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from gflo.prepare import manifest_names  # noqa: E402
 
 VAULT_MESSAGE = 'gflo: vault files emptied for the model (local only, never pushed)'
 START_MESSAGE = 'Start a Python project (GFLO factory: the repository had none to build and test the change in)'
+LEDGER = '~/factory/ledger.jsonl'  # one line per finished run (remember)
 
 
 def auth(token):
@@ -132,7 +134,33 @@ def pr_body(issue, out):
     return '\n'.join(lines)
 
 
+def remember(ledger, args, out, result):
+    """One line per finished run in LEDGER (the factory's memory across runs: what failed and why, what repairs found),
+    read by ops/factory/improve.py to propose fixes to the factory itself."""
+    path = Path(out) / 'engine' / 'record.json'
+    record = json.loads(path.read_text()) if path.exists() else {}
+    steps = (record.get('steps') or {}).get('done', {})
+    entry = {'at': round(time.time()), 'repo': args.repo, 'issue': str(args.issue), 'run': str(out),
+             'outcome': result.get('outcome') or result.get('phase'), 'error': result.get('error'),
+             'failed_steps': {k: {f: v.get(f) for f in ('status', 'detail', 'acceptance') if v.get(f)}
+                              for k, v in steps.items() if not v.get('commit')},
+             'repairs': [{k: r.get(k) for k in ('failed_step', 'diagnosis', 'action')} for r in record.get('repairs', [])],
+             'unmet': [c.get('criterion') for c in (record.get('final') or {}).get('criteria', []) if not c.get('met')],
+             'question': (record.get('outcome') or {}).get('question')}
+    Path(ledger).expanduser().parent.mkdir(parents=True, exist_ok=True)
+    with Path(ledger).expanduser().open('a') as f:
+        f.write(json.dumps(entry) + '\n')
+
+
 def run(args, *, run_request=None, opener=None):
+    result = build(args, run_request=run_request, opener=opener)
+    if result.get('phase') in ('done', 'failed') and not result.get('remembered'):
+        remember(getattr(args, 'ledger', None) or LEDGER, args, args.out, result)
+        result = status(args.out, remembered=True)
+    return result
+
+
+def build(args, *, run_request=None, opener=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     token = Path(args.token_file).expanduser().read_text().strip()
@@ -152,16 +180,16 @@ def run(args, *, run_request=None, opener=None):
             client_for=lambda role, local: ModelWorker(local, None),
             run_steps=engine.queue_runner(args.state, args.environment_store), add_dependencies=True)
         if record['status'] != 'delivered':
-            return status(out, phase='done', outcome=record['status'])
+            return status(out, phase='done', outcome=record['status'], error=None)
         status(out, phase='pushing')
         head = deliver(out, base, model_head, branch, url, token, record.get('integration'))
         # known limit (QA 23c F5): a PR created by Forgejo whose answer was lost is reported as a failure
         pr = open_pr(args.api, token, args.repo, args.issue, args.title, branch,
                                          pr_body(args.issue, out), opener)
-        return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr)
+        return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr, error=None)
     except Exception as error:  # recorded for the issue loop; never the token (git and the API do not echo it)
         detail = getattr(error, 'stderr', '') or str(error)
-        return status(out, phase='failed', error=f'{type(error).__name__}: {detail}'[-800:])
+        return status(out, phase='failed', remembered=False, error=f'{type(error).__name__}: {detail}'[-800:])
 
 
 def main(argv=None):
@@ -174,6 +202,7 @@ def main(argv=None):
     r.add_argument('--environment-store', default=str(Path.home() / 'gflo-bench' / 'envs'))
     r.add_argument('--api', default='https://git.ts.vpn.lmgx.site/api/v1')
     r.add_argument('--token-file', default='~/.local/state/forgejo/factory-token')
+    r.add_argument('--ledger', default=LEDGER, help='where finished runs are remembered')
     args = parser.parse_args(argv)
     result = run(args)
     print(json.dumps(result))

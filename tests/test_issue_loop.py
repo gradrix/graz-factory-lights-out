@@ -64,6 +64,7 @@ case "$last" in
   *"gpu-lease status"*) cat "$FAKE/holder" 2>/dev/null || echo '{"holder": null}' ;;
   *gflo.prom*) cat "$FAKE/unleased" 2>/dev/null ;;
   *answer.py*) cat "$FAKE/answer" ;;
+  *"ledger.jsonl && echo ledger"*) [ -f "$FAKE/ledger" ] && echo ledger ;;
   *nohup*) ;;
   *request.txt*) cat > "$FAKE/request.txt" ;;
   *status.json*) cat "$FAKE/change" 2>/dev/null || printf '{}\nalive\n{}\n' ;;
@@ -109,7 +110,7 @@ class IssueLoop(unittest.TestCase):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake),
                    FORGEJO_API='https://git.example/api/v1', FORGEJO_TOKEN_FILE=str(self.fake / 'token'),
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
-                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake))
+                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'))
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.routes = json.loads((self.fake / 'routes.json').read_text())
@@ -331,6 +332,18 @@ class IssueLoop(unittest.TestCase):
             {'user': {'login': 'factory'}, 'body': '<!-- gflo:stuck -->\nfailed'},
             {'user': {'login': 'owner'}, 'body': 'retry'}])
         self.assertEqual(self.kinds(self.run_loop(), 5), ['ack', 'reply'])
+
+    def test_self_improvement_starts_once_a_ledger_exists_and_then_rests(self):
+        self.run_loop()
+        self.assertNotIn('improve.py', self.rig_log())  # no finished builds yet: nothing to learn from
+        (self.fake / 'ledger').touch()
+        (self.fake / 'leased').touch()
+        self.run_loop()
+        starts = [l for l in self.rig_log().splitlines() if 'improve.py' in l]
+        self.assertEqual(len(starts), 1)
+        self.assertIn('gpu-lease run --name factory-improve --class batch -- python3 ops/factory/improve.py run', starts[0])
+        self.run_loop()
+        self.assertEqual(len([l for l in self.rig_log().splitlines() if 'improve.py' in l]), 1)  # rests until the stamp ages
 
     def test_the_factorys_own_proposals_wait_for_the_owner(self):
         self.issue(6, 'Proposal', 'Should I?', ['factory', 'factory-proposed'])

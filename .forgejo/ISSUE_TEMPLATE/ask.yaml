@@ -1,0 +1,21 @@
+name: Ask the factory
+about: A question about the lab, or something to change or build. Plain words are enough.
+labels:
+  - factory
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What do you need?
+      options:
+        - An answer to a question
+        - Something changed or built
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Your request
+      description: Say it the way you would to a colleague. The factory replies in this thread, and your phone only buzzes when it is done or needs you.
+    validations:
+      required: true

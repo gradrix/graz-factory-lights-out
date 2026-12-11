@@ -65,7 +65,8 @@ class IssueToPR(unittest.TestCase):
         return argparse.Namespace(repo='o/r', issue='7', title='Line two', request=str(self.root / 'req.txt'),
                                   out=str(self.root / 'out' / 'run1'), config=str(self.root / 'cfg.json'),
                                   state=str(self.root / 'st'), environment_store=str(self.root / 'envs'),
-                                  api='https://forge/api/v1', token_file=str(self.root / 'token'), remote=str(self.remote))
+                                  api='https://forge/api/v1', token_file=str(self.root / 'token'), remote=str(self.remote),
+                                  ledger=str(self.root / 'ledger.jsonl'))
 
     def fake_engine(self, status='delivered'):
         def run_request(text, repo, out, **kwargs):
@@ -136,6 +137,35 @@ class IssueToPR(unittest.TestCase):
         args = self.args()
         (Path(args.out) / 'repo' / '.git').mkdir(parents=True)  # a clone that died half way: no model_head mark
         self.assertEqual(request.run(args, run_request=self.fake_engine(), opener=self.pr)['phase'], 'done')
+
+    def ledger(self):
+        path = self.root / 'ledger.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_every_finished_run_is_remembered_once_with_what_failed_and_never_the_token(self):
+        request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
+        request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)  # done already: no second line
+        args = self.args()
+        args.out = str(self.root / 'out' / 'stopped')
+
+        def stopped(text, repo, out, **kw):
+            record = self.fake_engine('stopped')(text, repo, out, **kw)
+            record.update(steps={'done': {'parse': {'status': 'accepted', 'commit': 'c1'},
+                                          'store': {'status': 'exhausted', 'acceptance': 'Frozen environment manifest changed'}}},
+                          repairs=[{'failed_step': 'store', 'diagnosis': 'edited the manifest', 'action': 'retry'}])
+            (Path(out) / 'record.json').write_text(json.dumps(record))
+            return record
+        request.run(args, run_request=stopped, opener=self.pr)
+        args = self.args()
+        args.out, args.remote = str(self.root / 'out' / 'failed'), str(self.root / 'missing.git')
+        request.run(args, run_request=self.fake_engine(), opener=self.pr)
+        lines = self.ledger()
+        self.assertEqual([l['outcome'] for l in lines], ['delivered', 'stopped', 'failed'])
+        self.assertEqual(lines[1]['failed_steps'], {'store': {'status': 'exhausted', 'acceptance': 'Frozen environment manifest changed'}})
+        self.assertEqual(lines[1]['repairs'][0]['diagnosis'], 'edited the manifest')
+        self.assertIn('missing.git', lines[2]['error'])
+        self.assertNotIn('secret-token', (self.root / 'ledger.jsonl').read_text())
+        self.assertIsNone(json.loads((self.root / 'out' / 'run1' / 'status.json').read_text()).get('error'))
 
     def test_nothing_is_pushed_unless_delivered(self):
         for status in ('stopped', 'rejected', 'needs owner'):

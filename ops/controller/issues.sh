@@ -257,6 +257,25 @@ YIELD=0
 while read -r repo; do
   while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory&limit=50" | jq -c '.[]')
 done < <(repos)
+# Self-improvement (owner 2026-12-11: "factory has to be autonomous"): at most every GFLO_IMPROVE_EVERY_S, once the rig
+# has a ledger of finished builds, ops/factory/improve.py looks for a problem in the factory itself that recurs across
+# them and may file one change request on the factory's own repository (label self-improvement); the loop above then
+# builds it into a pull request like any other change. Merging stays with the owner.
+IMPROVE_EVERY_S=${GFLO_IMPROVE_EVERY_S:-21600}
+IMPROVE_STAMP=${GFLO_IMPROVE_STAMP:-$HOME/.local/state/gflo-issues/improve.stamp}
+improve() {
+  local sha dir hold=""
+  if [ -f "$IMPROVE_STAMP" ] && [ $(( $(date +%s) - $(stat -c %Y "$IMPROVE_STAMP") )) -lt "$IMPROVE_EVERY_S" ]; then return 0; fi
+  [ "$(rig 'test -s ~/factory/ledger.jsonl && echo ledger' 2>/dev/null || true)" = ledger ] || return 0
+  mkdir -p "$(dirname "$IMPROVE_STAMP")" && touch "$IMPROVE_STAMP"
+  sha=$(code_on_rig) || { log "self-improvement: code not on the rig"; return 0; }
+  dir="~/factory/improve/$(date +%s)"
+  [ "$LEASED" = 1 ] && hold="$LEASE run --name factory-improve --class batch --"
+  if rig "mkdir -p $dir && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $dir/config.json && cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/improve.py run --config $dir/config.json > $dir/result.json 2> $dir/improve.log < /dev/null & }"; then
+    log "self-improvement started ($dir)"
+  else log "self-improvement could not start"; fi
+}
+improve || true
 # Yield flag for the rig queue: present while a question waits behind a benchmark, removed once none does.
 if [ "$YIELD" = 1 ]; then rig "mkdir -p ~/rolebench/queue && touch ~/rolebench/queue/yield" || true
 else rig "rm -f ~/rolebench/queue/yield" || true; fi
