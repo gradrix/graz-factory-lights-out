@@ -222,7 +222,10 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
     # the note first: a lost note must not let the next round start a second build (a lost start is reported as died)
     [ "$target" != "$repo" ] && where="I created the repository $WEB/$target for it; "
-    comment "$repo" "$n" building "Got it: ${where}building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, then opens a pull request for you to approve. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the pull request here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
+    local ending="then opens a pull request for you to approve"
+    api "$API/repos/$target/topics" 2>/dev/null | jq -e --arg t "$AUTOMERGE_TOPIC" '.topics | index($t)' >/dev/null &&
+      ending="then opens a pull request and merges it on its own once its checks pass (decision 007)"
+    comment "$repo" "$n" building "Got it: ${where}building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, $ending. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the outcome here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
     local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${repo//\//-}-$n --class factory --"
     rig "cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/request.py run --repo $target --thread $repo#$n --issue $n --title=\"\$(cat $dir/title.txt)\" --request $dir/request.txt --out $dir --config $dir/config.json > $dir/request.log 2>&1 < /dev/null & echo \$! > $dir/pid; }" \
       || { log "$repo#$n could not start a build"; return 0; }

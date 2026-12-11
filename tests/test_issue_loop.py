@@ -193,6 +193,7 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual((protection['push_whitelist_usernames'], protection['required_approvals']), (['o'], 1))
         self.assertFalse(any(c['method'] != 'GET' and '/repos/o/recipe-box/' in c['url'] + '/' for c in calls))
         self.assertIn('created the repository https://git.example/o/recipe-box-2', self.posted(calls, 8)[0])
+        self.routes['repos/o/recipe-box-2/topics'] = {'topics': ['gflo-factory', 'gflo-automerge']}
         start = next(l for l in self.rig_log().splitlines() if 'request.py run' in l)
         self.assertIn('--repo o/recipe-box-2 --thread o/lab#8 --issue 8', start)
         self.assertNotIn('forgejo-secret', self.rig_log())  # the owner's token never reaches the rig
@@ -203,6 +204,13 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()
         self.assertFalse(any(c['url'].endswith('/user/repos') for c in calls))
         self.assertIn('--repo o/recipe-box-2 --thread o/lab#8', [l for l in self.rig_log().splitlines() if 'request.py run' in l][-1])
+
+    def test_the_building_note_says_who_merges(self):
+        self.issue(7, 'Add a dashboard', '### What do you need?\n\nSomething changed or built\n\n### Your request\n\nA page.', ['factory'])
+        self.assertIn('for you to approve', self.posted(self.run_loop(), 7)[0])
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.issue(9, 'Add a log', '### What do you need?\n\nSomething changed or built\n\n### Your request\n\nA log.', ['factory'])
+        self.assertIn('merges it on its own once its checks pass', self.posted(self.run_loop(), 9)[0])
 
     def test_a_delivered_build_posts_the_pull_request_and_pings_once(self):
         self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
