@@ -24,7 +24,9 @@ from gflo.worker import ModelWorker  # noqa: E402
 MAX_CALLS = 30
 LAB = """You are the GFLO factory's researcher, answering a question the owner filed as an issue in their home lab's
 Forgejo. Use the tools to find evidence in the repository snapshots (read-only: list, read, grep); do not guess.
-Snapshots: {snapshots}. When you know the answer, call answer once with the full reply to post in the issue thread:
+Snapshots: {snapshots}. A snapshot named lab-now, when present, is a live read-only view of the lab taken just now
+(services up or down, alerts, host load, the GPU rig, open issues and pull requests): use it for questions about the
+current state, the other snapshots for how things are configured. When you know the answer, call answer once with the full reply to post in the issue thread:
 Markdown, direct answer first, then the evidence as file paths with line numbers. Say plainly what you could not
 find or verify. Never quote secrets, keys, passwords or tokens, even if a file contains them."""
 WEB = """You are the GFLO factory's researcher, answering a question the owner filed as an issue. Use the web tools

@@ -13,13 +13,16 @@ and require the status `trusted/paths` on `main` (with patterns in `ops/controll
 
 ## Requests
 
-An open issue with the label `factory` plus one kind label:
+An open issue with the label `factory` plus one kind label. The owner normally files it with the issue template "Ask
+the factory" (`.forgejo/ISSUE_TEMPLATE/ask.yaml`): one dropdown and one text box; the template sets `factory`, and the
+controller adds `question` or `change` from the dropdown answer ("An answer to a question" / "Something changed or
+built") when no kind label is set:
 
 | Label | Meaning | Status |
 |---|---|---|
 | `question` | Answer in the thread; reads the factory repositories' `main` (vault emptied) | live (v1) |
 | `question` + `web` | Answer from the web (research zone), without lab access | live (v1) |
-| `change` | Change existing code or infra: plan, branch, PR linked in the thread | next (v2) |
+| `change` | Change existing code or infra: plan, branch, PR linked in the thread | next (unit 23c); until then one `later` note |
 | `app` | New app or service, same path as `change` | next (v2) |
 | `factory-proposed` | Opened by the factory itself (goal tree); waits for the owner to accept | planned |
 
@@ -41,8 +44,10 @@ rendering):
 | KIND | Meaning |
 |---|---|
 | `reply` | an answer or result; the request is waiting for the owner |
+| `ack` | accepted, work starting now ("Got it") |
 | `queued` | accepted but waiting (for example the GPU is busy with a benchmark) |
-| `stuck` | failed, with the error tail |
+| `later` | a change or app request the factory cannot build yet; it stays open |
+| `stuck` | failed: a plain sentence, the error tail folded under "Technical details" |
 | `note` | anything else (also assumed for factory comments without a marker) |
 
 An issue waits for the factory when the latest owner message (the body, or a later comment) is newer than the latest
@@ -56,3 +61,16 @@ An issue waits for the factory when the latest owner message (the body, or a lat
 - The controller holds a lock: one run at a time; a `working` label left by a crash is cleared on the next pass.
 - Polling every 2 minutes (systemd user timer `gflo-issues`); a Forgejo webhook can replace the timer without changing
   the protocol.
+
+## Owner notifications
+
+Decision 005, "Owner experience": every milestone is a comment in the thread, said once per owner message. The phone
+(ntfy) gets only two kinds of message, each opening the issue: "Answered: TITLE" (default priority) and "Needs you:
+TITLE" (high, a run failed; a reply retries). No progress pings.
+
+## Live lab view
+
+For questions answered from the lab, the controller writes `lab-now`, a read-only snapshot of the lab's live state
+(`ops/controller/infra_snapshot.sh`: services, alerts, hosts, certificates, the GPU rig, open issues, pull requests,
+checks), next to the repository snapshots. Its queries are fixed in the script; the model reads files and cannot ask
+Prometheus or Forgejo anything itself.

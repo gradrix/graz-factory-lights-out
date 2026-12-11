@@ -110,16 +110,33 @@ The factory's home-lab patches are treated as arbitrary code. The guards rest on
 
 **L1 and L2 are open since 2026-12-09** (user review of `docs/lab-guard-review.md`). L1 targets Linux hosts with the check account (node-2; not the rig, where WSL interop lets any account start Windows programs). **L2, branches only**: home-lab lives on Forgejo (decision 005), `main` protected; the `factory` account has write access for branches and pull requests (token `~/.local/state/forgejo/factory-token` on the rig) and was proven unable to push to `main` or merge its own PR. Earlier design, still in `ops/lab/`: the factory holds no GitHub credentials. It pushes to a bare mirror made by `ops/lab/mirror.sh MIRROR UPSTREAM`, whose hook accepts only `gflo/<name>` branches, and reaches it only through git transport. `ops/lab/sync.sh MIRROR UPSTREAM` publishes only `refs/heads/gflo/*` to the URL it is given (the mirror's remote config and hooks are ignored) and refuses branches that change `.github/`, `.gitlab-ci*` or `.githooks/` (home-lab sets core.hooksPath to it). GitHub branch protection is not available for private repositories on the free plan; Actions is disabled on home-lab (re-enable: `gh api -X PUT repos/gradrix/home-lab/actions/permissions -F enabled=true`).
 
-### Issue loop v1: question issues (2026-12-09)
+### Issue loop: asking the factory (v1 2026-12-09; owner experience and lab view, unit 23a-b, 2026-12-11)
 
-File an issue in `gradrix/home-lab` or `gradrix/control-plane` with the labels `factory` and `question`. Every 2 minutes
-`ops/controller/issues.sh` (user timer `gflo-issues` on acer) picks up issues whose thread waits for the factory, runs
-`ops/factory/answer.py` on the rig (the researcher role's loop from `ops/benchmark/research.py`) and posts the reply as
-`factory`. Comment again for a follow-up. By default the researcher reads snapshots of both repositories' `main`
-(vault files emptied); with the label `web` it gets only web search and fetch through the research zone, never both
-(decision 005). Labels: `working` while it runs, `stuck` on failure (reason in the thread). While a benchmark holds the
-GPU it posts one "Queued" note and answers once the GPU is free. Model: `GFLO_FACTORY_MODEL` (default qwen4-35b until
-the role comparison picks one). Runs: `~/factory/runs/` on the rig. Manual test: `GFLO_IGNORE_BUSY=1 ops/controller/issues.sh`.
+In `gradrix/home-lab` or `gradrix/control-plane`, click "New issue" and pick **Ask the factory**
+(`.forgejo/ISSUE_TEMPLATE/ask.yaml` in each repository): one dropdown (a question, or something changed or built) and
+one text box; it sets the `factory` label, and the loop adds `question` or `change` from the dropdown. Labels set by
+hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes `ops/controller/issues.sh` (user timer
+`gflo-issues` on acer) picks up issues whose thread waits for the factory.
+
+- Questions: one "Got it" note (or one "Queued" note while a benchmark holds the GPU), then `ops/factory/answer.py` on
+  the rig (the researcher role's loop from `ops/benchmark/research.py`) posts the reply as `factory`. Comment again for
+  a follow-up. By default the researcher reads snapshots of the factory repositories' `main` (vault files emptied) and
+  `lab-now`, a live read-only view of the lab written on acer just before the run by `ops/controller/infra_snapshot.sh`
+  (services up or down, firing alerts, host CPU/memory/disk, certificates, the rig's GPU, lease, model and queue, open
+  issues, pull requests and checks): a fixed set of Prometheus queries (`PROMETHEUS_URL`, default node-1:9090) and
+  read-only Forgejo listings, so the model cannot choose a query and nothing in it is secret. With the label `web` it
+  gets only web search and fetch through the research zone, never both (decision 005).
+- Change and app requests: one plain note that building changes is coming (unit 23c) and the request stays open; no
+  run, no ping.
+- Phone (ntfy, topic `GFLO_NTFY_TOPIC`, default `homelab-alerts`, token `~/.config/gflo/ntfy-token`): "Answered: TITLE"
+  at default priority, "Needs you: TITLE" at high priority when a run failed; each opens the issue. No progress pings.
+- Failures: a plain "I couldn't finish this one. Reply here and I'll try again" with the technical tail folded under
+  "Technical details", label `stuck`.
+
+Labels: `working` while it runs. Model: `GFLO_FACTORY_MODEL` (default qwen4-35b until the role comparison picks one).
+Runs: `~/factory/runs/` on the rig. Manual test: `GFLO_IGNORE_BUSY=1 ops/controller/issues.sh`; the lab view alone:
+`ops/controller/infra_snapshot.sh DIR`. Tests: `tests/test_issue_loop.py` (fake Forgejo, ntfy, Prometheus and rig;
+needs jq, so it skips in `make check`'s image and runs on the rig or in a container with jq).
 
 ### Trusted path check (lab guard item 9, 2026-12-09)
 
