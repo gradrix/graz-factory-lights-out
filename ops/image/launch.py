@@ -122,7 +122,8 @@ def up():
        '--security-opt', 'no-new-privileges', '--memory', '32g', '--memory-swap', '32g',
        '--env-file', str(env_file), '-e', f'IMAGE_BIND={MESH_IP}', '-e', f'IMAGE_PORT={PORT}', '-e', 'IMAGE_DATA=/data',
        '-e', 'GPU_LEASE_DIR=/lease', '-e', 'GPU_LEASE_CMD=python3 /opt/gpu/lease.py',
-       '-e', 'GPU_LEASE_HOOK=python3 /opt/gpu/router_unload.py', '-e', 'GFLO_ROUTER_KEY_FILE=/run/router-key', '-e', 'HF_HOME=/tmp/hf',
+       '-e', 'GPU_LEASE_HOOK=python3 /opt/gpu/router_unload.py', '-e', 'GFLO_ROUTER_KEY_FILE=/run/router-key', '-e', 'HF_HOME=/tmp/hf', '-e', 'HOME=/tmp',
+       '-v', '/etc/passwd:/etc/passwd:ro', '-v', '/etc/group:/etc/group:ro',  # the rig user's uid must resolve (torch, getpass)
        '-v', f'{MODELS}:/models:ro', '-v', f'{STATE / "data"}:/data', '-v', f'{LEASE_DIR}:/lease', '-v', f'{ROUTER_KEY}:/run/router-key:ro',
        f'{NAME}:{tag()}')
     print(f'{NAME} up on http://{MESH_IP}:{PORT}')
