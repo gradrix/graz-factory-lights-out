@@ -2,7 +2,7 @@
 # Route a factory-built service at https://NAME.ts.vpn.lmgx.site (product decision 007). Trusted side: runs on acer,
 # called by the issue loop after ops/apps/serve.py put the service live on the rig's mesh address.
 #
-#   route.sh add NAME PORT HEALTH     e.g. route.sh add control-plane 18100 /health
+#   route.sh add NAME PORT HEALTH SMOKE_JSON
 #   route.sh remove NAME              the line goes, applied and checked the same way (exit 0 also when not listed)
 #
 # Adds one line to home-lab ansible/group_vars/all/factory_services.yml (a separate clone, never the owner's working
@@ -25,10 +25,17 @@ FILE=ansible/group_vars/all/factory_services.yml
 RESERVED=" git grafana prometheus homeassistant zigbee2mqtt immich coach remoteterm lights floorsucker node-1 node-2 acer leds azure-vm monster-gaming-pc ntfy api www headscale "
 log() { echo "$(date -Is) route: $*" >&2; }
 
-if [ "${1:-}" = remove ] && [ $# -eq 2 ]; then set -- remove "$2" 18100 /; elif ! { [ "${1:-}" = add ] && [ $# -eq 4 ]; }; then
-  echo "usage: route.sh add NAME PORT HEALTH | route.sh remove NAME" >&2; exit 64
+if [ "${1:-}" = remove ] && [ $# -eq 2 ]; then set -- remove "$2" 18100 /; elif ! { [ "${1:-}" = add ] && [ $# -eq 5 ]; }; then
+  echo "usage: route.sh add NAME PORT HEALTH SMOKE_JSON | route.sh remove NAME" >&2; exit 64
 fi
 action=$1 name=$2 port=$3 health=$4
+smoke=${5:-null}
+if [ "$action" = add ]; then
+  jq -e 'type == "object" and (.path | type == "string" and test("^/[A-Za-z0-9._~/-]{0,100}$")) and
+    (.status | type == "number" and floor == . and . >= 200 and . < 300) and
+    (.contains | type == "string" and length > 0 and length <= 200)' <<<"$smoke" >/dev/null ||
+    { log 'a valid smoke operation contract is required'; exit 64; }
+fi
 [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$ ]] && [[ $RESERVED != *" $name "* ]] || { log "name $name refused"; exit 64; }
 [[ $port =~ ^[0-9]{4,5}$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || { log "port $port refused"; exit 64; }
 [[ $health =~ ^/[A-Za-z0-9._~/-]{0,100}$ ]] || { log "health path refused"; exit 64; }
@@ -44,6 +51,13 @@ answers() {  # URL: readiness requires HTTP 200 (the first request waits for DNS
   done
 }
 core_ok() { local url; for url in $CORE; do answers "$url" || return 1; done; }
+operation_ok() {
+  local path expected contains response code body
+  path=$(jq -r .path <<<"$smoke"); expected=$(jq -r .status <<<"$smoke"); contains=$(jq -r .contains <<<"$smoke")
+  response=$(curl -s -m 15 --max-filesize 65536 -w $'\n%{http_code}' "https://$name.$DOMAIN$path") || return 1
+  code=${response##*$'\n'}; body=${response%$'\n'*}
+  [ "$code" = "$expected" ] && jq -eRs --arg text "$contains" 'contains($text)' <<<"$body" >/dev/null
+}
 apply() { (cd "$CLONE/ansible" && timeout 1800 $ANSIBLE site.yml --tags headscale --limit node-1 --vault-password-file "$VAULT") >&2; }
 
 exec 8>"${XDG_RUNTIME_DIR:-/tmp}/gflo-route.lock"; flock 8
@@ -66,7 +80,7 @@ if [ "$action" = remove ]; then
 fi
 committed=0
 if grep -qxF "$line" "$CLONE/$FILE"; then
-  answers "https://$name.$DOMAIN$health" && { log "$name already routed"; exit 0; }
+  answers "https://$name.$DOMAIN$health" && operation_ok && { log "$name already routed and operation verified"; exit 0; }
   log "$name is listed but does not answer: applying again"
 else
   core_ok || { log "the lab does not answer before the change: not touching it"; exit 1; }
@@ -75,7 +89,7 @@ else
   git -C "$CLONE" push -q origin HEAD:main
   committed=1
 fi
-if apply && answers "https://$name.$DOMAIN$health" && core_ok; then log "$name routed"; exit 0; fi
+if apply && answers "https://$name.$DOMAIN$health" && operation_ok && core_ok; then log "$name routed and operation verified"; exit 0; fi
 log "$name failed"
 if [ "$committed" = 1 ]; then  # only the commit this run made is undone
   git -C "$CLONE" -c user.name=gflo-route -c user.email=factory@gflo.local revert --no-edit HEAD >/dev/null

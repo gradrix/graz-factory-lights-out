@@ -193,12 +193,15 @@ deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is
     live) local st rc=0 name=${target##*/}
       st=$(sed -n 1p <<<"$out")
       # the https name through Caddy on node-1 (route.sh: applied with checks, reverted when the lab stops answering)
-      "$ROUTE" add "$name" "$(jq -r .host_port <<<"$st")" "$(jq -r '.health // "/"' <<<"$st")" 2>>"$ERR" || rc=$?
+      "$ROUTE" add "$name" "$(jq -r .host_port <<<"$st")" "$(jq -r '.health // "/"' <<<"$st")" \
+        "$(jq -c '.smoke // null' <<<"$st")" 2>>"$ERR" || rc=$?
       case $rc in
         0) echo "live https://$name.ts.vpn.lmgx.site/" ;;
         2) notify high "Needs you: lab check failed" "Routing $name changed node-1 and the lab did not answer after the automatic revert." "$WEB" >&2
-           echo "live $(jq -r .url <<<"$st")" ;;
-        *) log "$target routing failed (rc $rc), reachable on the mesh address only" >&2; echo "live $(jq -r .url <<<"$st")" ;;
+           echo deploy-failed ;;
+        *) log "$target routing or operation verification failed (rc $rc); not a completed release" >&2
+           rig "jq '.phase = \"failed\" | .error = \"HTTPS routing or user-operation verification failed\"' $dir/deploy/status.json > $dir/deploy/status.new && mv $dir/deploy/status.new $dir/deploy/status.json" >/dev/null || true
+           echo deploy-failed ;;
       esac
       return 0 ;;
     failed) echo deploy-failed; return 0 ;;

@@ -223,7 +223,7 @@ def _deploy(name, src, docker, *, state, release):
     known = services.get(name, {})
     host_port = known.get('host_port') or max([FIRST_PORT - 1] + [s['host_port'] for s in services.values()]) + 1
     previous, previous_spec = docker.live_image(name), known.get('spec')
-    entry.update(previous=previous, host_port=host_port, health=spec['health'])
+    entry.update(previous=previous, host_port=host_port, health=spec['health'], smoke=spec['smoke'])
     if previous and (not previous_spec or known.get('image') != previous):
         record('refused', output='live image has no matching retained rollback configuration')
         raise ServeError('live image has no matching retained rollback configuration; reconcile it before replacing')

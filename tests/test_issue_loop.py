@@ -307,10 +307,10 @@ class IssueLoop(unittest.TestCase):
         (self.fake / 'deploy').write_text('{"phase": "deploying"}\nalive\n')
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
         self.assertEqual(sum('serve.py deploy' in l for l in self.rig_log().splitlines()), 1)  # one deploy at a time
-        (self.fake / 'deploy').write_text('{"phase": "live", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/health"}\ndead\n')
+        (self.fake / 'deploy').write_text('{"phase": "live", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/health", "smoke": {"path":"/","status":200,"contains":"demo"}}\ndead\n')
         calls = self.run_loop()
         self.assertIn('Done: built, tested, merged and live at https://lab.ts.vpn.lmgx.site/', self.posted(calls, 1)[0])
-        self.assertEqual((self.fake / 'route.log').read_text(), 'add lab 18100 /health\n')
+        self.assertEqual((self.fake / 'route.log').read_text(), 'add lab 18100 /health {"path":"/","status":200,"contains":"demo"}\n')
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Live: Control plane')])
         self.issue(2, 'Other', 'x', ['factory', 'app'])
         self.run_loop()
@@ -331,7 +331,7 @@ class IssueLoop(unittest.TestCase):
         self.run_loop()  # the owner's rebuild sees why the last deploy failed
         self.assertIn('I tried 2 times on my own', (self.fake / 'request.txt').read_text())
 
-    def test_a_service_whose_route_fails_is_still_reported_live_on_its_mesh_address(self):
+    def test_a_service_whose_intended_route_fails_is_not_reported_as_a_completed_release(self):
         import datetime
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
         self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
@@ -344,7 +344,8 @@ class IssueLoop(unittest.TestCase):
         (self.fake / 'deploy').write_text('{"phase": "live", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/"}\ndead\n')
         (self.fake / 'route_rc').write_text('2')  # the lab did not answer after the revert
         calls = self.run_loop()
-        self.assertIn('live at http://100.64.0.5:18100/', self.posted(calls, 1)[0])
+        self.assertIn('deploying it failed', self.posted(calls, 1)[0])
+        self.assertNotIn('live at ', self.posted(calls, 1)[0])
         self.assertIn(('Priority: high', 'Title: Needs you: lab check failed'), self.pings(calls))
 
     def lab_change(self, n=1):

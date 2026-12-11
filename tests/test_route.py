@@ -10,13 +10,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = ROOT / 'ops' / 'controller' / 'route.sh'
 SEED = 'factory_services:\n  []\n'
+SMOKE = '{"path":"/operation","status":200,"contains":"demo"}'
 # curl: the HTTP code for a URL comes from $FAKE/codes ("URL-substring code" lines, first match; default 200)
 CURL = '''#!/bin/sh
 for a; do case "$a" in http*) url=$a ;; esac; done
 echo "$url" >> "$FAKE/curl.log"
 code=200
 while read -r k c; do case "$url" in *"$k"*) code=$c; break ;; esac; done < "$FAKE/codes" 2>/dev/null
-printf %s "$code"
+case " $* " in *"--max-filesize"*) printf 'demo\\n%s' "$code" ;; *) printf %s "$code" ;; esac
 '''
 ANSIBLE = '''#!/bin/sh
 echo "$* | $(grep -c 'name:' group_vars/all/factory_services.yml)" >> "$FAKE/ansible.log"
@@ -29,7 +30,7 @@ def git(*args, cwd=None):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-@unittest.skipUnless(shutil.which('bash') and shutil.which('flock') and shutil.which('git'), 'bash, flock and git needed')
+@unittest.skipUnless(shutil.which('bash') and shutil.which('flock') and shutil.which('git') and shutil.which('jq'), 'bash, flock, git and jq needed')
 class Route(unittest.TestCase):
     def setUp(self):
         self.fake = Path(tempfile.mkdtemp())
@@ -53,7 +54,7 @@ class Route(unittest.TestCase):
                         GIT_AUTHOR_NAME='T', GIT_AUTHOR_EMAIL='t@l', GIT_COMMITTER_NAME='T', GIT_COMMITTER_EMAIL='t@l')
 
     def route(self, *args):
-        return subprocess.run(['bash', str(ROUTE), 'add', *args], env=self.env, capture_output=True, text=True, timeout=120)
+        return subprocess.run(['bash', str(ROUTE), 'add', *args, SMOKE], env=self.env, capture_output=True, text=True, timeout=120)
 
     def listed(self):
         return git('show', 'main:ansible/group_vars/all/factory_services.yml', cwd=self.remote)
@@ -87,6 +88,16 @@ class Route(unittest.TestCase):
         done = self.route('control-plane', '18100', '/health')
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(self.listed(), SEED.strip())
+
+    def test_a_healthy_route_with_a_broken_user_operation_is_not_accepted(self):
+        (self.fake / 'codes').write_text('/operation 500\n')
+        self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 1)
+        self.assertEqual(self.listed(), SEED.strip())
+        self.assertIn('https://control-plane.ts.vpn.lmgx.site/operation', self.log('curl.log'))
+        (self.fake / 'codes').write_text('')
+        self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 0)
+        (self.fake / 'codes').write_text('/operation 500\n')
+        self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 1)  # existing-route fast path
 
     def test_nothing_changes_when_the_lab_is_already_down_or_the_input_is_bad(self):
         (self.fake / 'codes').write_text('grafana 503\n')

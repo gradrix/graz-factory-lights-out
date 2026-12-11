@@ -172,12 +172,14 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   live services. The thread gets "Done: built, tested, merged and live at URL" (ping "Live") or a stuck note with the
   deploy log. Verified live 2026-12-11 with a throwaway service: deployed, reachable from acer over the mesh; a
   broken release was stopped at staging and the live one kept serving.
-  Once live, the issue loop gives the service its https name with `ops/controller/route.sh add NAME PORT HEALTH`
+  Once live, the issue loop gives the service its https name with `ops/controller/route.sh add NAME PORT HEALTH SMOKE_JSON`
   (trusted, acer): one line in home-lab `ansible/group_vars/all/factory_services.yml` (own clone
   `~/.local/state/gflo/home-lab`, never the owner's working tree; joins `caddy_mesh_apps`), committed and pushed,
   `site.yml --tags headscale --limit node-1` applied (the role validates the Caddyfile first), then the new name and
   the core names (Forgejo, Grafana, Prometheus) must answer; otherwise the commit is reverted, applied again and the
-  core names checked (exit 2 pages the owner: the lab did not answer after the revert). `route.sh remove NAME` takes a
+  core names checked (exit 2 pages the owner: the lab did not answer after the revert). Both readiness and the declared
+  user operation must work through the HTTPS name, including when a route already exists; a failed intended route
+  is a failed release even if the mesh container answers. `route.sh remove NAME` takes a
   service off. Verified live 2026-12-11: a throwaway service routed in 2 min 19 s (https 200 from acer), then removed.
 - Changing the lab on its own (decision 007): in a repository with the topic `gflo-autoapply` (home-lab), a factory
   pull request whose checks passed goes through `ops/controller/labapply.sh` (trusted, acer, own clone): `check HEAD`
