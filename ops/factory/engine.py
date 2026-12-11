@@ -1,0 +1,264 @@
+"""Request → steps engine (unit 26b, product decision 006): turns one plain-language request into a delivered change.
+
+  engine.py run REQUEST_FILE --repo REPO --out OUT --config CONFIG [--environment-store DIR] [--state DIR]
+  engine.py show OUT
+
+Stages, each recorded in OUT/record.json (and appended to OUT/events.jsonl) before the next starts, so a rerun of the
+same command continues where it stopped and `show` replays what happened:
+
+1. intent (role slot `intent`): the request becomes an objective, acceptance criteria and out-of-scope notes, or one
+   question for the owner when the request cannot be built without an answer (the run stops: `needs owner`).
+2. plan (slot `planner`): ordered small steps, each a self-contained change objective (at most MAX_STEPS).
+3. steps (slot `coder`, its reviewer the `qa` slot): the change queue (gflo/queue.py) builds each step on an
+   integration branch in a controller-owned clone with `gflo task init` acceptance (no new test failures) and review;
+   a step that ends without acceptance stops the queue, and nothing later is integrated.
+4. final acceptance (slot `qa`): the whole feature patch is checked against the intent's acceptance criteria.
+
+Outcome (`record.json` "status"): delivered, rejected (final acceptance failed), stopped (a step failed), needs owner.
+The source repository is only read; the result is OUT/queue/feature.patch on branch gflo/queue of the clone.
+Role slots and modes: ops/factory/modes.py (unit 26a). A hosted master (hybrid mode) arrives with unit 26d.
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1]))
+
+import modes  # noqa: E402
+
+REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
+MAX_STEPS = 6
+PATCH_LIMIT = 60000  # characters of the feature patch shown to the final check
+
+INTENT = """You turn an owner's request for a change to a software repository into a precise brief. Answer with one
+JSON object: {"objective": one paragraph saying what must be true when done, "acceptance": a list of 1-6 observable,
+checkable criteria, "out_of_scope": a list (may be empty), "question": null, or one short question for the owner when
+the request cannot be built correctly without their answer (then the other fields may be empty)}. Do not invent
+requirements the request does not imply; prefer null over a question when a reasonable default exists."""
+
+PLAN = """You split a change into small ordered steps for a coding model that sees one step at a time on top of the
+previous steps' accepted work. Answer with one JSON object: {"steps": [{"id": short-name, "objective": a
+self-contained instruction for that step, naming files or functions when known}]}. Use 1 to %d steps; each step must
+leave the test suite passing and should change only a few files. Order them so each builds on the ones before.""" % MAX_STEPS
+
+FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
+criteria and the full patch. Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
+"evidence": file and line in the patch, or why it is missing}], "decision": "accept" when every criterion is met, else
+"reject", "summary": two sentences for the owner in plain words}."""
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+def ask_json(client, config, system, payload, check, phase):
+    """One JSON answer from the role's model; one corrective retry when it is malformed or fails CHECK."""
+    messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': payload}]
+    problem = None
+    for _ in range(2):
+        if problem:
+            messages.append({'role': 'user', 'content': f'Your answer was not usable: {problem}. Answer again with the JSON object only.'})
+        body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': 4096,
+                'reasoning_effort': config.get('reasoning', 'medium'), 'response_format': {'type': 'json_object'}}
+        content = client.request('/v1/chat/completions', body, timeout=900)['choices'][0]['message'].get('content') or ''
+        try:
+            answer = json.loads(content)
+            problem = check(answer)
+        except ValueError as error:
+            problem = f'not JSON ({error})'
+        if not problem:
+            return answer
+        messages.append({'role': 'assistant', 'content': content[:4000]})
+    raise EngineError(f'{phase}: the model gave no usable answer ({problem})')
+
+
+def check_intent(answer):
+    if not isinstance(answer, dict):
+        return 'not an object'
+    if answer.get('question'):
+        return None if isinstance(answer['question'], str) else 'question must be text or null'
+    if not str(answer.get('objective') or '').strip():
+        return 'objective is empty'
+    criteria = answer.get('acceptance')
+    if not isinstance(criteria, list) or not 1 <= len(criteria) <= 6 or not all(isinstance(c, str) and c.strip() for c in criteria):
+        return 'acceptance must be a list of 1-6 non-empty strings'
+    return None
+
+
+def check_plan(answer):
+    steps = answer.get('steps') if isinstance(answer, dict) else None
+    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+        return f'steps must be a list of 1-{MAX_STEPS} items'
+    ids = [str(s.get('id', '')) if isinstance(s, dict) else '' for s in steps]
+    if not all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,40}', i) for i in ids) or len(set(ids)) != len(ids):
+        return 'step ids must be unique short names (letters, digits, . _ -)'
+    if not all(str(s.get('objective', '')).strip() for s in steps):
+        return 'every step needs an objective'
+    return None
+
+
+def check_final(answer):
+    if not isinstance(answer, dict) or answer.get('decision') not in ('accept', 'reject'):
+        return 'decision must be "accept" or "reject"'
+    criteria = answer.get('criteria')
+    if not isinstance(criteria, list) or not all(isinstance(c, dict) and isinstance(c.get('met'), bool) for c in criteria):
+        return 'criteria must be a list of {criterion, met, evidence}'
+    if answer['decision'] == 'accept' and not all(c['met'] for c in criteria):
+        return 'decision is accept but a criterion is not met'
+    return None
+
+
+def tree(repo, limit=300):
+    files = subprocess.run(['git', '-C', str(repo), 'ls-files'], check=True, capture_output=True, text=True).stdout.split()
+    return '\n'.join(files[:limit]) + (f'\n... and {len(files) - limit} more files' if len(files) > limit else '')
+
+
+class Record:
+    """OUT/record.json (current state) plus OUT/events.jsonl (every stage as it finished)."""
+
+    def __init__(self, out):
+        self.out = Path(out)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.path = self.out / 'record.json'
+        self.data = json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    def save(self, stage, value, **fields):
+        self.data[stage] = value
+        self.data.update(fields)
+        self.path.write_text(json.dumps(self.data, indent=1) + '\n')
+        with (self.out / 'events.jsonl').open('a') as events:
+            events.write(json.dumps({'at': round(time.time(), 3), 'stage': stage, **fields}) + '\n')
+
+
+def run_request(text, repo, out, *, config, registry, client_for, run_steps):
+    """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
+    RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict."""
+    repo = Path(repo).resolve()
+    record = Record(out)
+    if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
+        raise EngineError(f'{record.path} belongs to another request; use a new --out directory')
+    if 'request' not in record.data:
+        record.save('request', text, repo=str(repo), status='started')
+    slots = modes.resolve(config, registry)
+    for role in ('intent', 'planner', 'coder', 'qa'):
+        if slots[role].kind == 'hosted':
+            raise EngineError(f'role {role} is a hosted master; hybrid mode arrives with unit 26d')
+
+    def role(name):
+        local = modes.role_config(config, registry, name)
+        return client_for(name, local), local
+
+    if 'intent' not in record.data:
+        client, local = role('intent')
+        record.save('intent', ask_json(client, local, INTENT, json.dumps({'request': text, 'files': tree(repo)}),
+                                       check_intent, 'intent'))
+    intent = record.data['intent']
+    if intent.get('question'):
+        record.save('outcome', {'question': intent['question']}, status='needs owner')
+        return record.data
+
+    if 'plan' not in record.data:
+        client, local = role('planner')
+        brief = {k: intent[k] for k in ('objective', 'acceptance', 'out_of_scope') if k in intent}
+        record.save('plan', ask_json(client, local, PLAN, json.dumps({'change': brief, 'files': tree(repo)}),
+                                     check_plan, 'plan'))
+    steps = record.data['plan']['steps']
+
+    if 'steps' not in record.data or record.data['steps']['committed'] < record.data['steps']['steps']:
+        spec = record.out / 'queue-spec.json'
+        spec.write_text(json.dumps({'repo': str(repo), 'pytest_args': config.get('pytest_args', 'tests'),
+                                    'env': config.get('env', []),
+                                    'steps': [{'id': s['id'], 'objective': s['objective']} for s in steps]}, indent=1) + '\n')
+        coder = record.out / 'coder-config.json'
+        coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
+        report = run_steps(spec, record.out / 'queue', coder)
+        state = record.out / 'queue' / 'queue.json'  # absent when the queue could not start (e.g. dirty repository)
+        queue = json.loads(state.read_text()) if state.exists() else {'done': {}}
+        record.save('steps', {'committed': report['committed'], 'steps': report['steps'], 'report': report['report'],
+                              'done': {k: {f: v.get(f) for f in ('status', 'run', 'commit', 'detail') if f in v}
+                                       for k, v in queue['done'].items()}})
+    if record.data['steps']['committed'] < record.data['steps']['steps']:
+        failed = next((k for k, v in record.data['steps']['done'].items() if not v.get('commit')), None) or 'queue did not start'
+        record.save('outcome', {'stopped_at': failed}, status='stopped')
+        return record.data
+
+    if 'final' not in record.data:
+        patch = (record.out / 'queue' / 'feature.patch').read_text()
+        client, local = role('qa')
+        brief = {'objective': intent['objective'], 'acceptance': intent['acceptance'],
+                 'patch': patch[:PATCH_LIMIT] + ('\n[patch cut at the limit]' if len(patch) > PATCH_LIMIT else '')}
+        record.save('final', ask_json(client, local, FINAL, json.dumps(brief), check_final, 'final acceptance'))
+    decision = record.data['final']['decision']
+    record.save('outcome', {'summary': record.data['final'].get('summary', '')},
+                status='delivered' if decision == 'accept' else 'rejected')
+    return record.data
+
+
+def show(out):
+    """The run, replayed from its record in plain Markdown."""
+    data = Record(out).data
+    if not data:
+        return f'No request recorded in {out}\n'
+    lines = [f'# Request: {data["status"]}', '', data['request'], '']
+    intent = data.get('intent')
+    if intent:
+        if intent.get('question'):
+            lines += ['## Question for the owner', '', intent['question'], '']
+        else:
+            lines += ['## Intent', '', intent['objective'], '', 'Acceptance:'] + [f'- {c}' for c in intent['acceptance']] + ['']
+    if data.get('plan'):
+        lines += ['## Plan', ''] + [f'{i}. `{s["id"]}`: {s["objective"]}' for i, s in enumerate(data['plan']['steps'], 1)] + ['']
+    if data.get('steps'):
+        lines += ['## Steps', '', f'{data["steps"]["committed"]} of {data["steps"]["steps"]} committed.', '']
+        lines += [f'- `{k}`: {v.get("status")}' + (f' (commit `{v["commit"][:12]}`)' if v.get('commit') else '')
+                  for k, v in data['steps']['done'].items()] + ['']
+    if data.get('final'):
+        lines += ['## Final acceptance', '', f'Decision: {data["final"]["decision"]}. {data["final"].get("summary", "")}', '']
+        lines += [f'- {"met" if c["met"] else "NOT met"}: {c.get("criterion", "")} ({c.get("evidence", "")})'
+                  for c in data['final']['criteria']] + ['']
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    run = sub.add_parser('run')
+    run.add_argument('request_file')
+    run.add_argument('--repo', required=True)
+    run.add_argument('--out', required=True)
+    run.add_argument('--config', required=True, help='factory config: model / roles / mode (ops/factory/modes.py)')
+    run.add_argument('--state', default='.gflo')
+    run.add_argument('--environment-store', default='.gflo/environments')
+    sub.add_parser('show').add_argument('out')
+    args = parser.parse_args(argv)
+    if args.command == 'show':
+        print(show(args.out), end='')
+        return 0
+    from gflo.worker import ModelWorker
+    config = json.loads(Path(args.config).read_text())
+
+    def run_steps(spec, queue_out, coder_config):
+        command = [sys.executable, '-m', 'gflo', '--state', str(Path(args.state).resolve()), '--config', str(coder_config),
+                   'queue', 'run', str(spec), '--out', str(queue_out), '--environment-store', str(Path(args.environment_store).resolve())]
+        subprocess.run(command, cwd=HERE.parents[1], check=False)
+        state = Path(queue_out) / 'queue.json'
+        report = json.loads(state.read_text()) if state.exists() else {'done': {}}
+        committed = sum(bool(v.get('commit')) for v in report['done'].values())
+        return {'committed': committed, 'steps': len(json.loads(Path(spec).read_text())['steps']),
+                'report': str(Path(queue_out) / 'report.md')}
+
+    data = run_request(Path(args.request_file).read_text(), args.repo, args.out, config=config,
+                       registry=json.loads(REGISTRY.read_text()),
+                       client_for=lambda role, local: ModelWorker(local, None), run_steps=run_steps)
+    print(show(args.out), end='')
+    return 0 if data['status'] == 'delivered' else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

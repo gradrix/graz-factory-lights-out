@@ -246,3 +246,14 @@ The current Python stdlib sandbox runs `python -B -m unittest discover -s tests`
 ## Idle state (maintenance mode)
 
 Since 2026-10-15 the `gflo-model` container is stopped so the GPU is free; start it with `docker start gflo-model` (current model) or `ops/model.py up` (any weights). Old experiment directories, trial images and stopped vLLM containers were removed from the rig. `local-vllm`, the rollback target, was removed by mistake that day and recreated stopped from the recorded definition (`.scratch/5090-model-study/inventory.json`: same image, command, volumes, port and restart policy); `~/.local/state/gflo-model/rollback.json` now names the new container id. Flags not captured in that inventory, if any, are not reproduced. Old branches are kept as `archive/*` tags on GitHub.
+
+### Request engine (unit 26b, 2026-12-11)
+
+`python3 ops/factory/engine.py run REQUEST_FILE --repo REPO --out OUT --config CONFIG` turns a plain-language request
+into a change: intent (objective, acceptance criteria, or one question for the owner), a plan of at most 6 small steps,
+the steps through the change queue (`gflo queue run`: each step built on an integration branch with no-new-failures
+acceptance and review), then a final check of the whole patch against the acceptance criteria. Each stage is recorded
+in `OUT/record.json` and `OUT/events.jsonl` before the next starts; rerunning the same command continues; `engine.py
+show OUT` replays the run. Outcomes: delivered, rejected, stopped (a step failed), needs owner. Roles come from the
+factory config (`ops/factory/modes.py`); hosted masters (hybrid) wait for unit 26d. The source repository is only read;
+the result is `OUT/queue/feature.patch`. On the rig run it under a factory lease (`gpu-lease run --class factory --`).
