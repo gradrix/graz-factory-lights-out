@@ -1,109 +1,223 @@
-"""Deploying a factory-built service (ops/apps/serve.py, product decision 007): build, stage, switch, check, roll back."""
+import configparser
 import json
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
+from unittest import mock
 
-from ops.apps import serve
-
-SPEC = {'command': ['python', '-m', 'app'], 'port': 8000, 'health': '/health', 'env': {'APP_MODE': 'demo'}}
+from ops import serve
 
 
-class FakeDocker:
-    def __init__(self, live=None, stage_ok=True, checks=(True,)):
-        self.live, self.stage_ok, self.checks, self.events = live, stage_ok, list(checks), []
-
-    def build(self, src, image):
-        self.events.append(('build', image))
-
-    def stage(self, name, image, spec):
-        self.events.append(('stage', image))
-        return self.stage_ok, 'stage log'
-
-    def live_image(self, name):
-        return self.live
-
-    def switch(self, name, image, spec, port):
-        self.events.append(('switch', image, port))
-        self.live = image
-
-    def check(self, name, spec, port):
-        self.events.append(('check', self.live))
-        return self.checks.pop(0), 'check log'
+REGISTRY = {
+    'image': 'sha256:' + 'a' * 64,
+    'defaults': {'n-gpu-layers': 99, 'flash-attn': 'on', 'load-mode': 'dio'},
+    'models': {
+        'big-moe': {'files': ['big/Big-00001-of-00002.gguf', 'big/Big-00002-of-00002.gguf'],
+                    'args': {'c': 262144, 'override-tensor': 'per_layer_token_embd=CPU'}},
+        'small': {'files': ['small/Small.gguf'], 'args': {}},
+        'absent': {'files': ['absent/Absent.gguf'], 'args': {'c': 4096}},
+    },
+}
 
 
-class Serve(unittest.TestCase):
+class PresetTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.src = self.root / 'src'
-        self.src.mkdir()
-        (self.src / 'deploy.json').write_text(json.dumps(SPEC))
+        for name in ('big/Big-00001-of-00002.gguf', 'big/Big-00002-of-00002.gguf', 'small/Small.gguf'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(b'GGUF')
 
-    def deploy(self, docker, release='r1', name='control'):
-        return serve.deploy(name, self.src, docker, state=self.root / 'state', release=release)
+    def parse(self, text):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string('[__top__]\n' + text)
+        return parser
 
-    def log(self):
-        return [json.loads(l)['status'] for l in (self.root / 'state' / 'services.jsonl').read_text().splitlines()]
+    def test_only_models_with_every_file_present_are_served(self):
+        text, missing = serve.render_preset(REGISTRY, self.root)
+        ini = self.parse(text)
+        self.assertEqual(sorted(s for s in ini.sections() if s not in ('__top__', '*')), ['big-moe', 'small'])
+        self.assertEqual(missing, {'absent': ['absent/Absent.gguf']})
 
-    def test_a_healthy_service_goes_live_on_the_mesh_address_and_keeps_its_port(self):
-        docker = FakeDocker()
-        entry = self.deploy(docker)
-        self.assertEqual(entry['status'], 'live')
-        self.assertEqual(docker.events, [('build', 'gflo-svc-control:r1'), ('stage', 'gflo-svc-control:r1'),
-                                         ('switch', 'gflo-svc-control:r1', 18100), ('check', 'gflo-svc-control:r1')])
-        self.assertEqual(entry['url'], 'http://100.64.0.5:18100/')
-        self.deploy(FakeDocker(live='gflo-svc-control:r1'), release='r2')
-        other = self.deploy(FakeDocker(), name='recipes')
-        services = json.loads((self.root / 'state' / 'services.json').read_text())
-        self.assertEqual((services['control']['host_port'], services['control']['image'], other['host_port']),
-                         (18100, 'gflo-svc-control:r2', 18101))
+    def test_a_split_model_is_loaded_from_its_first_part_under_the_container_mount(self):
+        ini = self.parse(serve.render_preset(REGISTRY, self.root)[0])
+        self.assertEqual(ini['big-moe']['model'], serve.MOUNT + '/big/Big-00001-of-00002.gguf')
+        self.assertEqual(ini['small']['model'], serve.MOUNT + '/small/Small.gguf')
 
-    def test_a_service_failing_on_staging_never_touches_the_live_one(self):
-        docker = FakeDocker(live='gflo-svc-control:r0', stage_ok=False)
-        with self.assertRaisesRegex(serve.ServeError, 'staging'):
-            self.deploy(docker)
-        self.assertFalse(any(e[0] == 'switch' for e in docker.events))
-        self.assertEqual(self.log(), ['stage_failed'])
+    def test_model_arguments_and_shared_defaults_are_written(self):
+        ini = self.parse(serve.render_preset(REGISTRY, self.root)[0])
+        self.assertEqual(ini['big-moe']['c'], '262144')
+        self.assertEqual(ini['big-moe']['override-tensor'], 'per_layer_token_embd=CPU')
+        self.assertEqual(ini['*']['load-mode'], 'dio')
+        self.assertEqual(ini['__top__']['version'], '1')
 
-    def test_a_failed_check_after_the_switch_rolls_back_and_checks_the_old_one(self):
-        docker = FakeDocker(live='gflo-svc-control:r0', checks=(False, True))
-        with self.assertRaisesRegex(serve.ServeError, 'rolled back to gflo-svc-control:r0'):
-            self.deploy(docker)
-        self.assertEqual(docker.events[-3:], [('check', 'gflo-svc-control:r1'), ('switch', 'gflo-svc-control:r0', 18100),
-                                              ('check', 'gflo-svc-control:r0')])
-        self.assertEqual(self.log(), ['rolled_back'])
-        self.assertFalse((self.root / 'state' / 'services.json').exists())  # nothing recorded as live
-        first = FakeDocker(checks=(False,))
-        with self.assertRaisesRegex(serve.ServeError, 'rolled back to stopped'):
-            self.deploy(first, name='fresh')
-        self.assertEqual(first.events[-1], ('switch', None, 18100))  # no previous: the service is stopped
+    def test_a_chat_template_override_is_mounted_and_named_in_the_preset(self):
+        registry = dict(REGISTRY, models=dict(REGISTRY['models'], small={'files': ['small/Small.gguf'], 'chat_template': 'devstral2-24b-relaxed.jinja'}))
+        ini = self.parse(serve.render_preset(registry, self.root)[0])
+        self.assertEqual(ini['small']['chat-template-file'], serve.TEMPLATE_MOUNT + '/devstral2-24b-relaxed.jinja')
+        args = serve.docker_args(registry, self.root, Path('/state'))
+        self.assertIn(f'{serve.TEMPLATES}:{serve.TEMPLATE_MOUNT}:ro', args)
 
-    def test_the_manifest_is_checked_before_anything_runs(self):
-        cases = {'no command': dict(SPEC, command=[]), 'low port': dict(SPEC, port=80),
-                 'health url': dict(SPEC, health='http://x/'), 'secret': dict(SPEC, env={'FORGEJO_TOKEN': 'x'}),
-                 'multiline': dict(SPEC, env={'A': 'x\ny'})}
-        for label, spec in cases.items():
-            with self.subTest(label):
-                (self.src / 'deploy.json').write_text(json.dumps(spec))
-                docker = FakeDocker()
-                with self.assertRaises(serve.ServeError):
-                    self.deploy(docker)
-                self.assertEqual(docker.events, [])
-        (self.src / 'deploy.json').write_text(json.dumps(SPEC))
-        for name in ('git', 'Control', 'a_b'):
-            with self.subTest(name), self.assertRaises(serve.ServeError):
-                self.deploy(FakeDocker(), name=name)
-        (self.src / 'deploy.json').unlink()
-        with self.assertRaisesRegex(serve.ServeError, 'no deploy.json'):
-            self.deploy(FakeDocker())
+    def test_a_chat_template_outside_the_template_folder_or_missing_is_refused(self):
+        for bad in ('../registry.json', 'no-such.jinja', '/etc/passwd'):
+            registry = dict(REGISTRY, models={'small': {'files': ['small/Small.gguf'], 'chat_template': bad}})
+            with self.assertRaises(ValueError, msg=bad):
+                serve.render_preset(registry, self.root)
 
-    def test_production_limits_and_mesh_only_publishing(self):
-        args = serve.LIMITS
-        for flag in ('--read-only', '--cap-drop', 'no-new-privileges', '--pids-limit', '65534:65534'):
-            self.assertIn(flag, args)
-        self.assertIn('USER 65534:65534', serve.DOCKERFILE)
+    def test_every_registered_template_exists(self):
+        registry = json.loads((Path(serve.__file__).parent / 'models' / 'registry.json').read_text())
+        for name, model in registry['models'].items():
+            if 'chat_template' in model:
+                self.assertTrue((serve.TEMPLATES / model['chat_template']).is_file(), name)
+
+    def test_a_file_still_downloading_is_missing_when_its_size_is_recorded(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry['models']['small']['sizes'] = [10]
+        text, missing = serve.render_preset(registry, self.root)
+        self.assertNotIn('[small]', text)
+        self.assertEqual(missing['small'], ['small/Small.gguf'])
+        registry['models']['small']['sizes'] = [4]
+        self.assertNotIn('small', serve.render_preset(registry, self.root)[1])
+
+    def test_a_partly_downloaded_split_model_is_missing(self):
+        (self.root / 'big/Big-00002-of-00002.gguf').unlink()
+        text, missing = serve.render_preset(REGISTRY, self.root)
+        self.assertNotIn('[big-moe]', text)
+        self.assertEqual(missing['big-moe'], ['big/Big-00002-of-00002.gguf'])
+
+    def test_arguments_the_router_controls_are_refused(self):
+        for key in ('host', 'port', 'api-key', 'api-key-file', 'model', 'alias'):
+            registry = json.loads(json.dumps(REGISTRY))
+            registry['models']['small']['args'] = {key: 'x'}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                serve.render_preset(registry, self.root)
+
+    def test_a_value_that_could_break_the_ini_is_refused(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry['models']['small']['args'] = {'chat-template': 'a\n[evil]\nmodel = /x'}
+        with self.assertRaises(ValueError):
+            serve.render_preset(registry, self.root)
+
+    def test_model_names_are_plain_identifiers(self):
+        registry = json.loads(json.dumps(REGISTRY))
+        registry['models']['bad name]'] = registry['models'].pop('small')
+        with self.assertRaises(ValueError):
+            serve.render_preset(registry, self.root)
+
+
+class VerifyTests(unittest.TestCase):
+    def test_verify_reports_each_file_against_its_recorded_sha256(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "m").mkdir()
+            (Path(root) / "m/a.gguf").write_bytes(b"GGUF-a")
+            (Path(root) / "m/b.gguf").write_bytes(b"GGUF-b")
+            model = {"files": ["m/a.gguf", "m/b.gguf", "m/c.gguf"],
+                     "sha256": [hashlib.sha256(b"GGUF-a").hexdigest(), "0" * 64, "1" * 64]}
+            self.assertEqual(serve.verify_files(model, Path(root)),
+                             {"m/a.gguf": "ok", "m/b.gguf": "mismatch", "m/c.gguf": "missing"})
+
+
+class ContainerTests(unittest.TestCase):
+    def test_router_is_loopback_only_authenticated_and_read_only_on_models(self):
+        args = serve.docker_args(REGISTRY, Path('/models-root'), Path('/state'))
+        published = args[args.index('-p') + 1]
+        self.assertTrue(published.startswith('127.0.0.1:'), published)
+        self.assertIn('/models-root:' + serve.MOUNT + ':ro', args)
+        self.assertIn('/state/api-key:/run/api-key:ro', args)
+        self.assertIn('/state/models.ini:/run/models.ini:ro', args)
+        self.assertEqual(args[args.index('--api-key-file') + 1], '/run/api-key')
+        self.assertEqual(args[args.index('--models-max') + 1], '1')
+        self.assertIn(REGISTRY['image'], args)
+        self.assertIn('--pull', args)
+        self.assertEqual(args[args.index('--pull') + 1], 'never')
+
+    def test_the_cuda_kernel_cache_persists_across_starts(self):
+        args = serve.docker_args(REGISTRY, Path('/models-root'), Path('/state'))
+        self.assertIn('/state/nvcache:/root/.nv', args)
+        self.assertIn("CUDA_CACHE_MAXSIZE=4294967296", args)  # default cap would evict kernels across a 13-model roster
+
+    def test_committed_registry_is_valid_and_pins_an_image_digest(self):
+        registry = json.loads(serve.REGISTRY.read_text())
+        self.assertRegex(registry['image'], r'^sha256:[0-9a-f]{64}$')
+        with tempfile.TemporaryDirectory() as root:
+            text, missing = serve.render_preset(registry, Path(root))
+        self.assertEqual(set(missing), set(registry['models']))
+        for name, model in registry['models'].items():
+            self.assertEqual(len(model['sizes']), len(model['files']), name)
+            self.assertEqual(len(model['sha256']), len(model['files']), name)
+            for digest in model['sha256']:
+                self.assertRegex(digest, r'^[0-9a-f]{64}$')
+
+
+class FitTests(unittest.TestCase):
+    """`fit` only adjusts options nobody set: with a layer count, llama.cpp gives up fitting and a model larger than the
+    VRAM spills into shared memory (gpt-oss-120b read prompts at 82 tokens/s and answered no QA item, 2026-12-10)."""
+
+    def render(self, args):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'm.gguf').write_bytes(b'GGUF')
+            return serve.render_preset({'defaults': {'n-gpu-layers': 99, 'fit': 'off'},
+                                        'models': {'m': {'files': ['m.gguf'], 'args': args}}}, root)[0]
+
+    def test_fit_with_an_inherited_or_own_layer_count_is_refused(self):
+        for args in ({'fit': 'on'}, {'fit': 'on', 'n-gpu-layers': 40}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.render(args)
+
+    def test_fit_with_automatic_layers_is_written(self):
+        self.assertIn('n-gpu-layers = auto', self.render({'fit': 'on', 'n-gpu-layers': 'auto'}))
+
+    def test_a_model_without_fit_keeps_the_shared_layer_count(self):
+        self.assertNotIn('auto', self.render({'c': 4096}))
+
+    def test_the_committed_registry_renders_with_every_model_present(self):
+        registry = json.loads(serve.REGISTRY.read_text())
+        for model in registry['models'].values():
+            model.pop('sizes')
+        with tempfile.TemporaryDirectory() as root:
+            for model in registry['models'].values():
+                for name in model['files']:
+                    (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(root) / name).write_bytes(b'GGUF')
+            text, missing = serve.render_preset(registry, root)
+        self.assertEqual(missing, {})
+        self.assertIn('[gpt-oss-120b]', text)
+
+
+class ReloadTests(unittest.TestCase):
+    def reload(self, current):
+        with tempfile.TemporaryDirectory() as state:
+            state = Path(state)
+            (state / 'models.ini').write_text('old')
+            inode = (state / 'models.ini').stat().st_ino
+            with mock.patch.object(serve, 'STATE', state), mock.patch.object(serve, 'ROOT', state), \
+                    mock.patch.object(serve, 'inspect', return_value=current), mock.patch.object(serve, 'docker') as docker, \
+                    mock.patch.object(serve, 'get'), mock.patch.object(serve, 'status'):
+                try:
+                    serve.reload()
+                finally:
+                    calls = [c.args for c in docker.call_args_list]
+                    text = (state / 'models.ini').read_text()
+                    same = (state / 'models.ini').stat().st_ino == inode
+        return calls, text, same
+
+    def container(self, **changes):
+        image = json.loads(serve.REGISTRY.read_text())['image']
+        return dict({'Image': image, 'Config': {'Image': image, 'Labels': {'gflo.owner': 'router'}}}, **changes)
+
+    def test_reload_rewrites_the_mounted_preset_and_restarts_without_removing(self):
+        calls, text, same = self.reload(self.container())
+        self.assertEqual(calls, [('restart', serve.NAME)])
+        self.assertTrue(text.startswith('version = 1'))
+        self.assertTrue(same)  # a single-file bind mount follows the inode: a replaced file would not be seen
+
+    def test_reload_refuses_a_missing_foreign_or_differently_imaged_container(self):
+        foreign = self.container(Config={'Image': 'x', 'Labels': {}})
+        for current in (None, foreign, self.container(Image='sha256:' + 'b' * 64)):
+            with self.subTest(current=current), self.assertRaises(RuntimeError):
+                self.reload(current)
 
 
 if __name__ == '__main__':
