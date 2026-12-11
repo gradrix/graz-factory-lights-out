@@ -30,11 +30,21 @@ comment() {  # REPO N KIND TEXT: a factory comment with its machine marker
   as_bot -X POST "$API/repos/$1/issues/$2/comments" -d "$(jq -n --arg b "<!-- gflo:$3 -->"$'\n'"$4" '{body: $b}')" >/dev/null
 }
 log() { echo "$(date -Is) $*"; }
+LEASE=$RIG_HOME/.local/bin/gpu-lease  # GPU lease (unit 28); without it the old yield file and skip-while-busy apply
+LEASED=$(rig "test -x $LEASE && echo 1" 2>/dev/null || true)
+LEASE_WAIT_S=${GFLO_LEASE_WAIT_S:-1500}  # then give up this round (exit 75) and retry on the next one; the lock is not held for hours
 
 repos() { api "$API/repos/search?q=$TOPIC&topic=true&limit=50" | jq -r '.data[].full_name'; }
 
-gpu_busy() {  # a benchmark, Harbor or gflo worker job on the rig (rig metrics, written every 30 s); gflo covers the model gate
-  rig "grep -E '^gflo_job\\{kind=\"(rolebench|harbor|skillsearch|gflo)\"' /var/lib/prometheus/node-exporter/gflo.prom" 2>/dev/null | head -1
+gpu_busy() {  # "lease NAME" (the gpu-lease holder, unit 28) or "unleased JOB" (a job in the rig metrics with no lease)
+  local holder="" job=""
+  [ "$LEASED" = 1 ] && holder=$(rig "$LEASE status" | jq -r '.holder.name // empty' || true)
+  if [ -n "$holder" ]; then echo "lease $holder"; return 0; fi
+  # a benchmark, Harbor or gflo worker job on the rig (rig metrics, written every 30 s); gflo covers the model gate.
+  # Seen with no lease holder, it is a GPU user outside the lease (a hand-started gate, an old queue): skip as before.
+  job=$(rig "grep -E '^gflo_job\\{kind=\"(rolebench|harbor|skillsearch|gflo)\"' /var/lib/prometheus/node-exporter/gflo.prom" 2>/dev/null | head -1 || true)
+  if [ -n "$job" ]; then echo "unleased $job"; fi
+  return 0
 }
 
 code_on_rig() {  # this checkout's committed code, once per commit, as the rig's other runs use it
@@ -62,7 +72,8 @@ answer() {  # REPO N ISSUE_JSON WEB(0|1) → "rc\n{result json}"
   else
     while read -r r; do snapshot "$r" "$run/snap/${r#*/}"; snaps+=(--snapshot "${r#*/}=$run/snap/${r#*/}"); done < <(repos)
   fi
-  rig "cd ~/gflo-mm/$sha && timeout 3600 python3 ops/factory/answer.py $run/issue.json --config $run/config.json ${snaps[*]:-} ${mode[*]:-} > $run/answer.json 2> $run/answer.log; echo \$?; cat $run/answer.json; tail -c 600 $run/answer.log >&2"
+  local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name issue:${repo//\//-}-$n --class factory --wait-max $LEASE_WAIT_S --"
+  rig "cd ~/gflo-mm/$sha && $hold timeout 3600 python3 ops/factory/answer.py $run/issue.json --config $run/config.json ${snaps[*]:-} ${mode[*]:-} > $run/answer.json 2> $run/answer.log; echo \$?; cat $run/answer.json; tail -c 600 $run/answer.log >&2"
 }
 
 handle() {  # REPO ISSUE_JSON
@@ -79,7 +90,14 @@ handle() {  # REPO ISSUE_JSON
   [ "$waiting" = true ] || return 0
   grep -qx stuck <<<"$labels" && drop_label "$repo" "$n" stuck
   busy=""; [ -z "${GFLO_IGNORE_BUSY:-}" ] && busy=$(gpu_busy || true)
-  if [ -n "$busy" ]; then
+  if [ "${busy%% *}" = lease ]; then
+    # GPU lease (unit 28): the answer below waits for a factory lease, which the benchmark hands over at its next
+    # checkpoint (between items); say so once, then wait instead of skipping
+    queued=$(jq -r '.[-1].kind // "" | . == "queued"' <<<"$comments")
+    [ "$queued" = true ] || comment "$repo" "$n" queued "Queued: the rig's GPU is busy (\`${busy#lease }\`). Benchmarks hand it over between items (usually minutes; a long item or an older job can take longer); I'll answer then."
+    log "$repo#$n waiting for the GPU lease"
+  elif [ -n "$busy" ]; then
+    busy=${busy#unleased }
     YIELD=1  # the rig queue (ops/rig_queue.sh) hands the GPU over between models while a question waits
     queued=$(jq -r '.[-1].kind // "" | . == "queued"' <<<"$comments")
     [ "$queued" = true ] && return 0
@@ -94,6 +112,9 @@ handle() {  # REPO ISSUE_JSON
   rc=$(head -1 <<<"$out"); result=$(tail -n +2 <<<"$out")
   text=$(jq -r '.answer // empty' <<<"$result" 2>/dev/null || true)
   drop_label "$repo" "$n" working
+  if [ "$rc" = 75 ] && [ "$LEASED" = 1 ]; then  # the GPU was not handed over in time: still queued, retry next round
+    log "$repo#$n no GPU lease within ${LEASE_WAIT_S}s, retrying later"; return 0
+  fi
   if [ "$rc" = 0 ] && [ -n "$text" ]; then
     meta=$(jq -r '"researcher · \(.mode) tools · \(.calls) tool calls · \(.seconds) s\(if .forced then " · answered at the tool budget" else "" end)"' <<<"$result")
     comment "$repo" "$n" reply "$text"$'\n\n'"<sub>GFLO factory · $MODEL · $meta</sub>"

@@ -9,7 +9,7 @@ its turn (keeping its place) and returns; a holder whose nested leases still run
 loses the lease when its process dies (pid and start time), a remote one (`acquire --ttl`) and any nested ttl lease
 when it stops renewing. A failing hook keeps the grant: `run` and `acquire` then give it back, `checkpoint` keeps it.
 
-  gpu-lease run --name NAME [--class batch] [--kind llm|media] -- COMMAND...   hold while COMMAND runs; exit = its code
+  gpu-lease run --name NAME [--class batch] [--kind llm|media] [--wait-max S] -- COMMAND...   hold while COMMAND runs; exit = its code
   gpu-lease acquire --name NAME --class factory --ttl S [--kind K]          wait, print an id (renew within S seconds)
   gpu-lease renew ID | release ID | checkpoint | status
 
@@ -76,12 +76,15 @@ class Gpu:
     def _state(self):
         with open(self.root / 'state.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            state = json.loads(self.file.read_text()) if self.file.exists() else {'holder': None, 'waiting': []}
+            before = self.file.read_text() if self.file.exists() else ''
+            state = json.loads(before) if before else {'holder': None, 'waiting': []}
             self._reap(state)
             yield state
-            tmp = self.file.with_suffix('.tmp')
-            tmp.write_text(json.dumps(state, indent=2))
-            tmp.replace(self.file)
+            after = json.dumps(state, indent=2)
+            if after != before:  # read-only calls (status, should_yield, known) write nothing
+                tmp = self.file.with_suffix('.tmp')
+                tmp.write_text(after)
+                tmp.replace(self.file)
 
     def _gone(self, entry, held):
         if held and entry.get('ttl'):
@@ -203,10 +206,15 @@ class Gpu:
             state['waiting'].append(holder)
             return True
 
-    def wait(self, lid, poll):
+    def wait(self, lid, poll, wait_max=None):
+        """Until granted; LeaseLost when the request vanished or WAIT_MAX seconds passed (the request is withdrawn)."""
+        until = None if wait_max is None else time.monotonic() + wait_max
         while not self.try_grant(lid):
             if not self.known(lid):
                 raise LeaseLost(lid)
+            if until is not None and time.monotonic() > until:
+                self.release(lid)
+                raise LeaseLost(f'{lid}: not granted within {wait_max:g} s')
             time.sleep(poll)
 
     def status(self):
@@ -232,6 +240,7 @@ def main(argv=None):
         s.add_argument('--name', required=True)
         s.add_argument('--class', dest='cls', default='batch', choices=CLASSES)
         s.add_argument('--kind', default='llm')
+        s.add_argument('--wait-max', type=float, help='give up (exit 75) if not granted within this many seconds')
         if name == 'acquire':
             s.add_argument('--ttl', type=float, required=True)
         else:
@@ -271,7 +280,7 @@ def main(argv=None):
         # waits as this process (dropped if it dies), then is held on the ttl alone: the caller renews or loses it
         lid = gpu.request(args.name, args.cls, args.kind, pid=os.getpid(), ttl=args.ttl, parent=parent)
         try:
-            gpu.wait(lid, poll)
+            gpu.wait(lid, poll, args.wait_max)
         except LeaseLost:
             return LOST
         except HookFailed as error:
@@ -300,7 +309,7 @@ def main(argv=None):
     for sig in signals:
         signal.signal(sig, forward)
     try:
-        gpu.wait(lid, poll)
+        gpu.wait(lid, poll, args.wait_max)
         signal.pthread_sigmask(signal.SIG_BLOCK, signals)  # no signal between starting the child and knowing it
         try:
             child = subprocess.Popen(command, env=dict(os.environ, GPU_LEASE_ID=lid),  # the child must not inherit the mask
@@ -317,7 +326,8 @@ def main(argv=None):
                         gpu.try_grant(lid)
                     except HookFailed as error:
                         say(f'{error}; keeping the lease')
-    except LeaseLost:
+    except LeaseLost as error:
+        say(f'no lease: {error}')
         return LOST
     except HookFailed as error:
         say(str(error))

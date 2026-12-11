@@ -1,5 +1,7 @@
 """GPU lease (ops/gpu/lease.py): one holder, strict classes first, nested grants, reaping, checkpoints at safe points."""
+import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -358,6 +360,101 @@ class Cli(unittest.TestCase):
         out, _ = run.communicate(timeout=30)
         self.assertEqual(run.returncode, 0)
         self.assertIn('REGAINED', out)
+
+
+class QueueUnderLease(unittest.TestCase):
+    """The rig queue runs each job under a batch lease when gpu-lease is installed; queue_lib checkpoints between models."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.bin = t / 'gpu-lease'
+        self.bin.write_text(f'#!/bin/sh\nexec {sys.executable} {ROOT / "ops" / "gpu" / "lease.py"} "$@"\n')
+        self.bin.chmod(0o755)
+        self.env = dict(os.environ, GPU_LEASE_DIR=str(t / 'lease'), GPU_LEASE_BIN=str(self.bin), GPU_LEASE_POLL='0.05',
+                        GFLO_QUEUE=str(t / 'q'), HOME=str(t))
+        self.env.pop('GPU_LEASE_ID', None)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_job_runs_holding_a_batch_lease_and_releases_it(self):
+        q = Path(self.env['GFLO_QUEUE'])
+        (q / 'jobs').mkdir(parents=True)
+        (q / 'jobs' / '100-probe.sh').write_text(
+            f'echo "$GPU_LEASE_ID" > {q}/id\n{self.bin} status > {q}/during\ntouch {q}/STOP\n')
+        subprocess.run(['bash', str(ROOT / 'ops' / 'rig_queue.sh')], env=self.env, timeout=60, check=True)
+        during = json.loads((q / 'during').read_text())
+        self.assertEqual(during['holder']['name'], 'queue:100-probe')
+        self.assertEqual(during['holder']['cls'], 'batch')
+        self.assertEqual(during['holder']['id'], (q / 'id').read_text().strip())
+        self.assertTrue((q / 'done' / '100-probe.sh').exists())
+        after = subprocess.run([str(self.bin), 'status'], env=self.env, capture_output=True, text=True).stdout
+        self.assertIsNone(json.loads(after)['holder'])
+
+    def test_wait_yield_gives_way_to_a_stricter_request_between_models(self):
+        gpu = lease.Gpu(Path(self.env['GPU_LEASE_DIR']))
+        bench = gpu.request('bench', 'batch', pid=os.getpid())
+        gpu.try_grant(bench)
+        factory = gpu.request('factory-q', 'factory', pid=os.getpid())
+        script = (f'source {ROOT / "ops" / "benchmark" / "queue_lib.sh"}; wait_yield; '
+                  f'{self.bin} status')
+        child = subprocess.Popen(['bash', '-c', script], env=dict(self.env, GPU_LEASE_ID=bench),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 20
+        while not gpu.try_grant(factory) and time.time() < deadline:  # granted only if wait_yield gave way
+            time.sleep(0.05)
+        self.assertEqual(gpu.status()['holder']['id'], factory)
+        gpu.release(factory)
+        out, err = child.communicate(timeout=30)
+        self.assertIn('giving way', err)
+        self.assertEqual(json.loads(out)['holder']['id'], bench)
+
+
+class IssueLoopBusy(unittest.TestCase):
+    """ops/controller/issues.sh gpu_busy: a lease holder waits for the handover; a job in the rig metrics with no lease
+    holder (hand-started gate, an old queue) still makes the loop skip as before (independent review of 28b)."""
+
+    def busy(self, leased, status, prom):
+        source = (ROOT / 'ops' / 'controller' / 'issues.sh').read_text()
+        start = source.index('gpu_busy() {')
+        function = source[start:source.index('\n}\n', start) + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            jq = Path(tmp) / 'jq'  # the test image has no jq: this answers the one query gpu_busy makes
+            jq.write_text(f'#!{sys.executable}\nimport json,sys\nh=json.load(sys.stdin)["holder"]\nprint(h["name"] if h else "")\n')
+            jq.chmod(0o755)
+            script = (f'set -euo pipefail\nLEASED={leased}\nLEASE=/x/gpu-lease\n'
+                      f'rig() {{ case "$*" in *status*) echo {shlex.quote(status)};; *gflo.prom*) printf %s {shlex.quote(prom)};; esac; }}\n'
+                      f'{function}\nbusy=$(gpu_busy || true)\necho "[$busy]"\n')
+            out = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30,
+                                 env=dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.strip()
+
+    def test_a_lease_holder_is_reported_as_a_lease(self):
+        self.assertEqual(self.busy(1, '{"holder": {"name": "queue:150-x"}}', 'gflo_job{kind="rolebench"} 1'),
+                         '[lease queue:150-x]')
+
+    def test_a_job_without_a_lease_holder_is_reported_as_unleased(self):
+        self.assertEqual(self.busy(1, '{"holder": null}', 'gflo_job{kind="gflo"} 1'), '[unleased gflo_job{kind="gflo"} 1]')
+
+    def test_without_gpu_lease_the_metrics_decide_as_before(self):
+        self.assertEqual(self.busy('', '{"holder": {"name": "ignored"}}', 'gflo_job{kind="harbor"} 1'),
+                         '[unleased gflo_job{kind="harbor"} 1]')
+
+    def test_an_idle_rig_is_not_busy(self):
+        self.assertEqual(self.busy(1, '{"holder": null}', ''), '[]')
+
+    def test_run_gives_up_after_wait_max_and_withdraws_its_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gpu = lease.Gpu(Path(tmp))
+            gpu.try_grant(gpu.request('bench', 'batch', pid=os.getpid()))
+            r = subprocess.run([sys.executable, str(ROOT / 'ops' / 'gpu' / 'lease.py'), 'run', '--name', 'q',
+                                '--class', 'factory', '--wait-max', '0.3', '--', 'echo', 'RAN'], capture_output=True,
+                               text=True, timeout=30, env=dict(os.environ, GPU_LEASE_DIR=tmp, GPU_LEASE_POLL='0.05'))
+            self.assertEqual(r.returncode, 75)
+            self.assertNotIn('RAN', r.stdout)
+            self.assertEqual(gpu.status()['waiting'], [])
 
 
 if __name__ == '__main__':

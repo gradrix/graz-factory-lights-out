@@ -35,6 +35,8 @@ localization proxy for plan quality (plan.summary). OUT is bound to the item set
 """
 import argparse
 import json
+import os
+import subprocess
 from pathlib import Path
 import hashlib
 import statistics
@@ -127,6 +129,15 @@ def drive(bench, group, cell, config, commits):
     gate_drive(bench, group, cell, config, commits, 'single')
 
 
+def checkpoint():
+    """Between items: give the GPU to a stricter request if one waits (GPU lease, unit 28; resumes where it stopped).
+    A no-op outside a lease or where gpu-lease is not installed."""
+    lease = os.environ.get('GPU_LEASE_BIN') or str(Path.home() / '.local/bin/gpu-lease')
+    if os.environ.get('GPU_LEASE_ID') and os.access(lease, os.X_OK):
+        if subprocess.run([lease, 'checkpoint'], check=False).returncode == 75:
+            print('gpu-lease: this run lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
+
+
 def ready(out, role, model, config):
     """Preflight one model; a refusal is recorded in OUT/ROLE/MODEL/preflight.json and the matrix goes on."""
     record = out / role / model / 'preflight.json'
@@ -157,7 +168,9 @@ def run_coder(bench, out, base, registry, manifest, models, arms, items, subsets
         for arm in arms:
             cell = cell_dir(out, 'coder', model, arm, cell_config(base, registry, model, 'coder', arm))
             for group, commits in groups:
-                drive(bench, group, cell, cell / 'config.json', commits)
+                for commit in commits:  # one at a time, so the GPU can change hands between items (drive.py skips done ones)
+                    checkpoint()
+                    drive(bench, group, cell, cell / 'config.json', [commit])
 
 
 QA_SCOPE = ('\nScope of this review: only the source files shown. The change\'s tests exist and are reviewed separately, so '
@@ -204,6 +217,7 @@ def run_qa(items_dir, out, base, registry, models, arms):
             client = ModelWorker(config, None)
             for item_id, item in items:
                 if item_id not in done:
+                    checkpoint()
                     with results.open('a') as stream:
                         stream.write(json.dumps(qa_row(client, config, item_id, item)) + '\n')
 
@@ -224,6 +238,7 @@ def run_research(items_dir, out, base, registry, models, arms):
             client, skill = ModelWorker(config, None), skill_prompt(config)
             for item in items:
                 if item['id'] not in done:
+                    checkpoint()
                     with results.open('a') as stream:
                         stream.write(json.dumps(research.research_row(client, config, item, tools, skill)) + '\n')
 
@@ -243,6 +258,7 @@ def run_orchestrator(items_dir, out, base, registry, models, arms):
             client, skill = ModelWorker(config, None), skill_prompt(config)
             for item in items:
                 if item['id'] not in done:
+                    checkpoint()
                     with results.open('a') as stream:
                         stream.write(json.dumps(plan.plan_row(client, config, item, snapshots[item['id']], skill)) + '\n')
 

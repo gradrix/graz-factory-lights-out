@@ -7,8 +7,9 @@ Q=${GFLO_QUEUE:-$HOME/rolebench/queue}
 
 gpu_ok() { docker exec gflo-router nvidia-smi -L >/dev/null 2>&1; }
 
-wait_yield() {  # a factory question is waiting (issue loop on acer): let it have the GPU between models
-  local said=
+wait_yield() {  # between models: give the GPU to a stricter lease request (unit 28), and honour the old yield file
+  local said= lease=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}
+  [ -n "${GPU_LEASE_ID:-}" ] && [ -x "$lease" ] && "$lease" checkpoint
   while [ -f "$Q/yield" ]; do
     [ -z "$said" ] && echo "$(date +%T) yielding to the issue loop" && said=1
     sleep 60

@@ -105,9 +105,10 @@ class RunTests(unittest.TestCase):
                     (json.loads(Path(config).read_text())['model'], cell.name, tuple(commits)))):
             rolebench.run_coder(Path('/bench'), Path(out), BASE, REGISTRY, MANIFEST, ['m1', 'm2'], ['none', 'sflo'], 'all', {})
         self.assertEqual(preflights, ['m1', 'm2'])
-        self.assertEqual([c[0] for c in calls], ['m1'] * 4 + ['m2'] * 4)
-        self.assertEqual(calls[:4], [('m1', 'none', ('a1', 'a2', 'a3')), ('m1', 'none', ('b1',)),
-                                     ('m1', 'sflo', ('a1', 'a2', 'a3')), ('m1', 'sflo', ('b1',))])
+        self.assertEqual([c[0] for c in calls], ['m1'] * 8 + ['m2'] * 8)
+        # one commit per drive, so the GPU lease can change hands between items (unit 28)
+        self.assertEqual(calls[:5], [('m1', 'none', ('a1',)), ('m1', 'none', ('a2',)), ('m1', 'none', ('a3',)),
+                                     ('m1', 'none', ('b1',)), ('m1', 'sflo', ('a1',))])
 
     def test_a_model_failing_preflight_is_skipped_and_recorded(self):
         calls = []
@@ -121,7 +122,7 @@ class RunTests(unittest.TestCase):
             rolebench.run_coder(Path('/bench'), Path(out), BASE, REGISTRY, MANIFEST, ['m1', 'm2'], ['none'], 'all', {})
             skipped = json.loads((Path(out) / 'coder/m1/preflight.json').read_text())
         self.assertIn('not supported', skipped['error'])
-        self.assertEqual(len(calls), 2)  # m2 only, two groups
+        self.assertEqual(len(calls), 4)  # m2 only, four commits in two groups
 
 
 class ReportTests(unittest.TestCase):
@@ -181,6 +182,14 @@ class QaTests(unittest.TestCase):
         self.assertIn('ROLE SKILL', seen[3][1])  # the sflo arm's QA skill is in the system prompt
         self.assertEqual({r['id']: r['decision'] for r in rows}, {'t1/mut-1': 'repair', 't1/ref': 'pass', 't2/mut-1': 'repair'})
         self.assertTrue(all(r['located'] for r in rows if r['label'] == 'defective'))
+
+    def test_each_asked_item_is_preceded_by_a_checkpoint(self):
+        answers = {'x = 1\ny = 2\np': verdict('pass'), 'x = 2\ny = 2\np': verdict('repair')}
+        with tempfile.TemporaryDirectory() as out, patch.object(rolebench, 'checkpoint') as cp:
+            seen = self.run_qa(out, answers, arms=('none', 'sflo'))
+            self.assertEqual(cp.call_count, len(seen))
+            self.run_qa(out, answers)  # all scored: nothing asked, no checkpoint
+            self.assertEqual(cp.call_count, len(seen))
 
     def test_malformed_answers_and_errors_are_kept_apart_and_a_rerun_resumes(self):
         answers = {'x = 1\ny = 2\np': {'decision': 'maybe'}, 'x = 2\ny = 2\np': RuntimeError('HTTP 500')}
@@ -261,6 +270,40 @@ class OrchestratorTests(unittest.TestCase):
             report = (Path(out) / 'report.md').read_text()
         self.assertEqual(seen, [('a__1', '/snap/a__1', False), ('a__1', '/snap/a__1', True)])
         self.assertIn('| m1 | sflo | 1 | 1.0 | 0.5 | 1.0 | None | 1 | 1 | 3 | 1.0 | 0 | 0 | 0 | 0 | 30 |', report)
+
+
+class CheckpointTests(unittest.TestCase):
+    """GPU lease (unit 28): every item starts with a checkpoint, so a stricter request waits at most one item."""
+
+    def test_each_coder_item_is_preceded_by_a_checkpoint(self):
+        events = []
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(rolebench, 'code_revision', return_value='c1'), \
+                patch.object(rolebench, 'preflight', side_effect=lambda config: None), \
+                patch.object(rolebench, 'checkpoint', side_effect=lambda: events.append('cp')), \
+                patch.object(rolebench, 'drive', side_effect=lambda bench, group, cell, config, commits: events.append(commits[0])):
+            rolebench.run_coder(Path('/bench'), Path(out), BASE, REGISTRY, MANIFEST, ['m1'], ['none'], 'all', {})
+        self.assertEqual(events, ['cp', 'a1', 'cp', 'a2', 'cp', 'a3', 'cp', 'b1'])
+
+    def test_checkpoint_calls_gpu_lease_only_inside_a_lease(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            marker, fake = Path(tmp) / 'called', Path(tmp) / 'gpu-lease'
+            fake.write_text(f'#!/bin/sh\necho "$@" >> {marker}\n')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'GPU_LEASE_BIN': str(fake)}, clear=False):
+                os.environ.pop('GPU_LEASE_ID', None)
+                rolebench.checkpoint()
+                self.assertFalse(marker.exists())
+                with patch.dict(os.environ, {'GPU_LEASE_ID': 'abc'}):
+                    rolebench.checkpoint()
+            self.assertEqual(marker.read_text().split(), ['checkpoint'])
+
+    def test_a_missing_gpu_lease_is_not_an_error(self):
+        import os
+        with patch.dict(os.environ, {'GPU_LEASE_ID': 'abc', 'GPU_LEASE_BIN': '/nonexistent/gpu-lease'}):
+            rolebench.checkpoint()
+
 
 
 if __name__ == '__main__':
