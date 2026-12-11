@@ -251,6 +251,32 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual([a['run'] for a in json.loads(printed.getvalue())], ['5'])
         self.assertEqual(request.earlier_attempts(self.root / 'nowhere' / '1'), [])
 
+    def test_a_zone_search_returns_the_results_and_the_top_page(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            text = '1. Title\n   https://docs.example/a\n   snippet' if argv[6] == 'search' else 'URL: https://docs.example/a\n\nPage text'
+            return subprocess.CompletedProcess(argv, 0, stdout=text, stderr='')
+        found = request.zone_search('uvicorn bind', run=run)
+        self.assertEqual(calls[0][:7], ['docker', 'run', '--rm', '--network', 'gflo-research', 'gflo-webtool', 'search'])
+        self.assertEqual(calls[1][6:8], ['fetch', 'https://docs.example/a'])
+        self.assertTrue(found.startswith('1. Title') and found.endswith('Page text'))
+        self.assertFalse(request.zone_up(run=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError())))
+
+    def test_repairs_get_web_search_only_when_the_research_zone_is_up(self):
+        for up, expected in ((True, request.zone_search), (False, None)):
+            seen = {}
+
+            def engine_seeing(text, repo, out, **kw):
+                seen.update(kw)
+                return self.fake_engine()(text, repo, out, **kw)
+            args = self.args()
+            args.out = str(self.root / 'out' / f'zone-{up}')
+            with self.subTest(up=up), mock.patch.object(request, 'zone_up', lambda: up):
+                request.run(args, run_request=engine_seeing, opener=self.pr)
+                self.assertIs(seen['web'], expected)
+
     def test_the_token_never_appears_in_a_command_line(self):
         argv, real = [], subprocess.run
 

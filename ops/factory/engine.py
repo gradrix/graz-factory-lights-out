@@ -295,9 +295,30 @@ owner must decide something), "steps": the steps still to do for retry and repla
 used before, "objective": a self-contained instruction that avoids the failure}, "dependencies": PyPI requirement
 strings the remaining work needs that are not declared yet (may be empty), "question": for ask only}. Steps cannot edit
 dependency manifests (pyproject.toml, requirements*.txt): declare packages in "dependencies". Prefer fixing over
-asking; smaller steps fail less. "earlier_attempts", when given, are earlier runs of the same request that failed as
+asking; smaller steps fail less. "web" holds your earlier searches and their results. "earlier_attempts", when given, are earlier runs of the same request that failed as
 described: avoid their approaches.""" % MAX_STEPS
 MAX_REPAIRS = 2  # repair rounds per request before the owner hears that it stopped
+MAX_SEARCHES = 2  # web searches a repair may make before it decides (owner 2026-12-11: explore outside to get unstuck)
+WEB_CHARS = 8000  # characters of results and top page a search brings back
+SEARCH = """
+
+You may look something up on the web first: answer {"action": "search", "diagnosis": what you suspect, "query": a
+short web query}. The results (and the text of the top page) come back and you answer again; at most %d searches.
+Queries go to public search engines: ask only about public software (an error message from a library, a package's
+API, a tool's option), never with the project's own names, hosts, addresses or code.""" % MAX_SEARCHES
+PRIVATE = re.compile(r'lmgx|gradrix|\bts\.vpn\b|\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d{1,3}){1,3}\b', re.I)  # never sent to a search engine
+
+
+def check_search(answer, searches_left):
+    """None when ANSWER is a search the repair may make now."""
+    query = str(answer.get('query') or '').strip()
+    if searches_left <= 0:
+        return 'no searches left: decide with what you have (retry, replan or ask)'
+    if not query or len(query) > 200:
+        return 'search needs a short "query" (at most 200 characters)'
+    if PRIVATE.search(query):
+        return 'the query names something private (a host, an address, an owner); ask only about public software'
+    return None
 LOG_TAIL = 6000  # characters of the failed step's log shown to the repair
 
 
@@ -376,14 +397,16 @@ class Record:
             events.write(json.dumps({'at': round(time.time(), 3), 'stage': stage, **fields}) + '\n')
 
 
-def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None):
+def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
+                web=None):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
     RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
     the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
     that needs them stops with a question for the owner. EARLIER: earlier attempts at the same request
     (request.py earlier_attempts), shown to the planner and to repairs so a new attempt does not repeat a failed one. PLAN:
     a plan made elsewhere (the hybrid master for a last attempt, ops/factory/master_plan.sh): used when it passes the
-    planner's own checks, else the local planner plans and the record says why."""
+    planner's own checks, else the local planner plans and the record says why. WEB(query): web search results as text
+    (the research zone), offered to repairs (MAX_SEARCHES per repair); None: no search."""
     repo = Path(repo).resolve()
     record = Record(out)
     if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
@@ -513,9 +536,21 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
                     **({'earlier_attempts': earlier} if earlier else {})}
         used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
         client, local = role('planner')
-        answer = ask_json(client, local, REPAIR, json.dumps(evidence), lambda a: check_repair(a, used) or (
-            None if a.get('action') == 'ask' else package_problems([d.strip() for d in a.get('dependencies', [])])), 'repair')
-        repair = {'after': last['queue'], 'failed_step': failed, 'diagnosis': answer['diagnosis'], 'action': answer['action']}
+        searches = []
+        while True:  # a repair may search the web before it decides
+            left = MAX_SEARCHES - len(searches) if web else 0
+            answer = ask_json(client, local, REPAIR + (SEARCH if web else ''), json.dumps(dict(evidence, **({'web': searches} if searches else {}))),
+                              lambda a: (check_search(a, left) if a.get('action') == 'search' else check_repair(a, used) or (
+                                  None if a.get('action') == 'ask' else package_problems([d.strip() for d in a.get('dependencies', [])]))), 'repair')
+            if answer['action'] != 'search':
+                break
+            try:
+                found = web(answer['query'].strip())
+            except Exception as error:  # noqa: BLE001  the zone down or a page refused: the repair decides without it
+                found = f'search failed: {error}'
+            searches.append({'query': answer['query'].strip(), 'results': str(found)[:WEB_CHARS]})
+        repair = {'after': last['queue'], 'failed_step': failed, 'diagnosis': answer['diagnosis'], 'action': answer['action'],
+                  **({'searches': [s['query'] for s in searches]} if searches else {})}
         if answer['action'] == 'ask':
             record.save('repairs', repairs + [repair])
             record.save('outcome', {'question': answer['question']}, status='needs owner')

@@ -224,6 +224,11 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   when it fails them (`record.json` `given_plan.refused`); a master that fails or gives no answer within
   `GFLO_MASTER_WAIT_MIN` (40) leaves the attempt to the local planner. Off with `GFLO_MASTER_ON=0`. First live plan
   (control-plane#1, 83 s): it found that the earlier attempts' tests enforced the wrong `health` type.
+- Repairs may search the web (2026-12-11): when the research zone is up on the rig (network `gflo-research`), a
+  repair may answer `{"action": "search", "query": ...}` up to `MAX_SEARCHES` (2) times before it decides; it gets
+  the results and the top page's text (`request.py zone_search`, the zone's `gflo-webtool` behind its egress proxy).
+  Queries go to public search engines: the prompt allows only public software, and the engine refuses a query naming
+  the lab domain, the owner or a private/VPN address (`engine.PRIVATE`). The record keeps each repair's queries.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

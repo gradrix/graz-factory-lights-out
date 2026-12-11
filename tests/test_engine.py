@@ -33,7 +33,7 @@ class FakeModel:
 
     def request(self, path, body, timeout=None):
         system = body['messages'][0]['content']
-        stage = {engine.INTENT: 'intent', engine.REPAIR: 'repair'}.get(system) or ('plan' if system.startswith(engine.PLAN) else 'final')
+        stage = {engine.INTENT: 'intent'}.get(system) or ('plan' if system.startswith(engine.PLAN) else 'repair' if system.startswith(engine.REPAIR) else 'final')
         self.log.append((stage, body['model'], body['reasoning_effort']))
         self.bodies.append((stage, body))
         answer = self.answers[stage]
@@ -318,6 +318,39 @@ class Engine(unittest.TestCase):
                                     run_steps=self.run_steps(), earlier=earlier, plan=repeat)
         self.assertIn('repeats attempt 1', record['given_plan']['refused'])
         self.assertEqual([s['id'] for s in record['plan']['steps']], ['x', 'end-to-end'])
+
+    def test_a_repair_may_search_the_web_twice_then_decides_with_the_results(self):
+        searched = []
+
+        def web(query):
+            searched.append(query)
+            return f'1. Docs for {query}'
+        self.answers['repair'] = [
+            {'action': 'search', 'diagnosis': 'odd error', 'query': 'uvicorn bind 0.0.0.0 docker'},
+            {'action': 'search', 'diagnosis': 'odd error', 'query': 'connect to 10.0.0.5 refused'},  # private: corrected
+            {'action': 'search', 'diagnosis': 'odd error', 'query': 'pytest fixture scope'},
+            {'action': 'search', 'diagnosis': 'odd error', 'query': 'one more'},  # none left: corrected
+            {'diagnosis': 'bind all interfaces', 'action': 'retry', 'steps': [{'id': 'again', 'objective': 'add show'}]}]
+        record = engine.run_request('List the parts in the notes.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(['accepted', 'accepted', 'exhausted']), web=web)
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(searched, ['uvicorn bind 0.0.0.0 docker', 'pytest fixture scope'])
+        self.assertEqual(record['repairs'][0]['searches'], searched)
+        repairs = [b for s, b in self.bodies if s == 'repair']
+        self.assertIn('never with the project', repairs[0]['messages'][0]['content'])
+        self.assertIn('names something private', repairs[2]['messages'][-1]['content'])
+        last = json.loads(repairs[-1]['messages'][1]['content'])
+        self.assertEqual([w['results'] for w in last['web']], ['1. Docs for uvicorn bind 0.0.0.0 docker', '1. Docs for pytest fixture scope'])
+
+    def test_without_the_research_zone_a_repair_is_not_offered_search(self):
+        self.answers['repair'] = [{'action': 'search', 'diagnosis': 'x', 'query': 'q'},
+                                  {'diagnosis': 'x', 'action': 'retry', 'steps': [{'id': 'again', 'objective': 'add show'}]}]
+        self.request(['accepted', 'accepted', 'exhausted'])
+        repairs = [b for s, b in self.bodies if s == 'repair']
+        self.assertNotIn('look something up on the web', repairs[0]['messages'][0]['content'])
+        self.assertIn('no searches left', repairs[1]['messages'][-1]['content'])
+        self.assertEqual(engine.check_search({'query': 'see https://git.ts.vpn.lmgx.site/x'}, 2)[:28], 'the query names something pr')
 
     def test_the_final_check_sees_the_code_before_assets_and_is_told_what_did_not_fit(self):
         (self.repo / 'z.py').write_text('')

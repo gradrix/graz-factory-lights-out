@@ -134,6 +134,25 @@ def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     return '\n'.join(lines)
 
 
+def zone_search(query, run=subprocess.run):
+    """A web search for a repair, through the research zone (ops/zones: SearXNG and the egress proxy on the isolated
+    gflo-research network): the results and the text of the top page. None when the zone is not up."""
+    def tool(*argv):
+        done = run(['docker', 'run', '--rm', '--network', 'gflo-research', 'gflo-webtool', *argv],
+                   capture_output=True, text=True, timeout=150)
+        return (done.stdout or done.stderr).strip()
+    results = tool('search', query, '--n', '5')
+    top = next((line.strip() for line in results.splitlines() if line.strip().startswith(('http://', 'https://'))), None)
+    return results + ('\n\nTop page:\n' + tool('fetch', top, '--limit', '5000') if top else '')
+
+
+def zone_up(run=subprocess.run):
+    try:
+        return run(['docker', 'network', 'inspect', 'gflo-research'], capture_output=True).returncode == 0
+    except OSError:  # no docker here
+        return False
+
+
 def earlier_attempts(out, limit=4):
     """The latest LIMIT earlier runs of the same request (sibling run directories of OUT), each as what was tried and how
     it failed: the next attempt is told not to repeat them (owner 2026-12-11: retry with different tries, keeping what
@@ -210,7 +229,8 @@ def build(args, *, run_request=None, opener=None):
             registry=json.loads(engine.REGISTRY.read_text()),
             client_for=lambda role, local: ModelWorker(local, None),
             run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True,
-            earlier=earlier_attempts(out), plan=json.loads(Path(args.plan).read_text()) if getattr(args, 'plan', None) else None)
+            earlier=earlier_attempts(out), plan=json.loads(Path(args.plan).read_text()) if getattr(args, 'plan', None) else None,
+            web=zone_search if zone_up() else None)
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'], error=None)
         status(out, phase='pushing')
