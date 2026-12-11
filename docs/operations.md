@@ -126,8 +126,20 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   issues, pull requests and checks): a fixed set of Prometheus queries (`PROMETHEUS_URL`, default node-1:9090) and
   read-only Forgejo listings, so the model cannot choose a query and nothing in it is secret. With the label `web` it
   gets only web search and fetch through the research zone, never both (decision 005).
-- Change and app requests: one plain note that building changes is coming (unit 23c) and the request stays open; no
-  run, no ping.
+- Change and app requests (unit 23c, 2026-12-11): one "building" note carrying the run id, then
+  `ops/factory/request.py` runs in the background on the rig under a factory GPU lease (`~/factory/changes/REPO-N/TIME/`,
+  status in `status.json`, engine record in `engine/record.json`, log `request.log`): it clones `main` as `factory`
+  (token from `~/.local/state/forgejo/factory-token`, passed to git through its environment), empties vault files in a
+  local-only commit, runs the request engine (`ops/factory/engine.py`: intent, plan, tested steps, final check), and on
+  success replays the step commits onto the real `main` as branch `gflo/issue-N-TIME` and opens a pull request. The
+  loop checks the run every round and says the outcome once: "Ready for review" with the pull request (ping "Ready to
+  review"), the engine's one question for the owner (ping "Needs you"; the answer starts a new build), or stuck
+  (a step failed, the final check rejected it, the run failed or vanished; ping "Needs you"; any reply retries).
+  Nothing is pushed unless the final check accepted the change; `main` takes it only when the owner merges. A comment
+  written during a build does not reach it (the reply says so; comment again after it). An edited build note gets one
+  stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).
+  The loop runs this checkout's working tree: stop `gflo-issues.timer` while editing it (an unfinished edit went live
+  on 2026-12-11 and started a build with code the rig did not have).
 - Phone (ntfy, topic `GFLO_NTFY_TOPIC`, default `homelab-alerts`, token `~/.config/gflo/ntfy-token`): "Answered: TITLE"
   at default priority, "Needs you: TITLE" at high priority when a run failed; each opens the issue. No progress pings.
 - Robustness: threads are read page by page (Forgejo returns at most 50 comments a page); a comment or label that

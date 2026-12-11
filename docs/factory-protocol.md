@@ -22,7 +22,7 @@ built") when no kind label is set:
 |---|---|---|
 | `question` | Answer in the thread; reads the factory repositories' `main` (vault emptied) | live (v1) |
 | `question` + `web` | Answer from the web (research zone), without lab access | live (v1) |
-| `change` | Change existing code or infra: plan, branch, PR linked in the thread | next (unit 23c); until then one `later` note |
+| `change` | Change existing code or infra: plan, branch, PR linked in the thread | built in the background (unit 23c, 2026-12-11): `building`, then the pull request (`reply`) or `stuck` |
 | `app` | New app or service, same path as `change` | next (v2) |
 | `factory-proposed` | Opened by the factory itself (goal tree); waits for the owner to accept | planned |
 
@@ -46,7 +46,8 @@ rendering):
 | `reply` | an answer or result; the request is waiting for the owner |
 | `ack` | accepted, work starting now ("Got it") |
 | `queued` | accepted but waiting (for example the GPU is busy with a benchmark) |
-| `later` | a change or app request the factory cannot build yet; it stays open |
+| `building` | a change or app request is being built on the rig; carries the run id `REPO-N/TIME` in its footer, said once per owner message |
+| `later` | (until 2026-12-11) a change request the factory could not build yet; old notes only |
 | `stuck` | failed: a plain sentence, the error tail folded under "Technical details" |
 | `note` | anything else (also assumed for factory comments without a marker) |
 

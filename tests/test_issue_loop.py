@@ -54,6 +54,7 @@ print(json.dumps(routes[match]))
 
 # ssh: the rig. `gpu-lease` is installed when $FAKE/leased exists; `gpu-lease status` prints $FAKE/holder; the rig
 # metrics show $FAKE/unleased (a GPU job without a lease); the answer run prints $FAKE/answer (rc line + result JSON).
+# A change build (unit 23c) reports $FAKE/change: status JSON, alive|dead, record JSON (default: running).
 # Snapshots and tar uploads are swallowed; everything else succeeds silently. Each command line goes to $FAKE/rig.log.
 SSH = r'''#!/bin/sh
 for last; do :; done
@@ -63,6 +64,10 @@ case "$last" in
   *"gpu-lease status"*) cat "$FAKE/holder" 2>/dev/null || echo '{"holder": null}' ;;
   *gflo.prom*) cat "$FAKE/unleased" 2>/dev/null ;;
   *answer.py*) cat "$FAKE/answer" ;;
+  *nohup*) ;;
+  *request.txt*) cat > "$FAKE/request.txt" ;;
+  *status.json*) cat "$FAKE/change" 2>/dev/null || printf '{}\nalive\n{}\n' ;;
+  *request.log*) echo "Traceback: boom" ;;
   *) case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac ;;
 esac
 exit 0
@@ -149,22 +154,113 @@ class IssueLoop(unittest.TestCase):
         self.run_loop()
         self.assertIn('--snapshot lab-now=', self.rig_log())
 
-    def test_a_change_request_gets_one_plain_note_and_no_run_and_no_ping(self):
+    def change(self, status, alive='dead', record=None):
+        (self.fake / 'change').write_text(json.dumps(status) + f'\n{alive}\n' + json.dumps(record or {}) + '\n')
+
+    def test_a_change_request_starts_one_build_under_a_factory_lease_and_says_so_once(self):
+        (self.fake / 'leased').touch()
         self.issue(7, 'Add a dashboard', '### What do you need?\n\nSomething changed or built\n\n### Your request\n\nA page.', ['factory'])
         calls = self.run_loop()
-        bodies = self.posted(calls, 7)
-        self.assertEqual(len(bodies), 1)
-        self.assertTrue(bodies[0].startswith('<!-- gflo:later -->'))
+        self.assertEqual(self.kinds(calls, 7), ['building'])
+        self.assertRegex(self.posted(calls, 7)[0], r'run `o-lab-7/\d+`')
         self.assertIn([3], self.label_posts(calls, 7))  # `change`
         self.assertEqual(self.pings(calls), [])
+        starts = [line for line in self.rig_log().splitlines() if 'request.py run' in line]
+        self.assertEqual(len(starts), 1)
+        self.assertIn('gpu-lease run --name change:o-lab-7 --class factory -- python3 ops/factory/request.py run --repo o/lab --issue 7', starts[0])
         self.assertNotIn('answer.py', self.rig_log())
-        self.assertEqual(self.posted(self.run_loop(), 7), [])  # said once, not every two minutes
+        self.change({'phase': 'engine'}, alive='alive')  # still running: nothing said, nothing started
+        self.assertEqual(self.kinds(self.run_loop(), 7), [])
+        self.assertEqual(sum('request.py run' in line for line in self.rig_log().splitlines()), 1)
 
-    def test_an_app_label_counts_as_a_change_request(self):
+    def test_a_delivered_build_posts_the_pull_request_and_pings_once(self):
         self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'},
+                    record={'summary': 'The window shows the queue.'})
         calls = self.run_loop()
-        self.assertTrue(self.posted(calls, 1)[0].startswith('<!-- gflo:later -->'))
-        self.assertEqual(self.label_posts(calls, 1), [])
+        self.assertEqual(self.kinds(calls, 1), ['reply'])
+        self.assertIn('Ready for review: https://git.example/o/lab/pulls/9', self.posted(calls, 1)[0])
+        self.assertIn('The window shows the queue.', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Ready to review: Control plane')])
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])
+
+    def test_a_question_before_building_needs_the_owner_and_their_answer_starts_a_new_build(self):
+        self.issue(4, 'Add a page', 'A page.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'needs owner'}, record={'question': 'Which repository?'})
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 4), ['reply'])
+        self.assertIn('one question: Which repository?', self.posted(calls, 4)[0])
+        self.assertEqual(self.pings(calls), [('Priority: high', 'Title: Needs you: Add a page')])
+        self.routes['repos/o/lab/issues/4/comments'].append({'user': {'login': 'owner'}, 'body': 'home-lab'})
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 4), ['building'])
+        sent = (self.fake / 'request.txt').read_text()  # the answer reaches the build, with the question it answers
+        self.assertIn('Later messages in the thread:\n\nFactory: Before building this, one question: Which repository?', sent)
+        self.assertIn('Owner: home-lab', sent)
+        start = [line for line in self.rig_log().splitlines() if 'request.py run' in line][-1]
+        self.assertIn('--issue 4', start)
+
+    def test_a_failed_or_vanished_build_is_stuck_once_with_details_and_a_reply_retries(self):
+        for n, status, record, expected in ((2, {'phase': 'done', 'outcome': 'stopped'}, {'stopped': 'store'}, 'step `store` did not pass'),
+                                            (3, {'phase': 'done', 'outcome': 'rejected'}, {'summary': 'Show is missing.'}, 'final check'),
+                                            (5, {'phase': 'failed', 'error': 'CalledProcessError: push refused'}, {}, '`, failed.\n\n```\nCalledProcessError: push refused'),
+                                            (6, {}, {}, 'stopped before it finished')):
+            with self.subTest(outcome=status.get('outcome', status.get('phase', 'died'))):
+                self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50'] = []
+                self.issue(n, 'Add a page', 'A page.', ['factory', 'change'])
+                (self.fake / 'change').write_text('{}\nalive\n{}\n')
+                self.run_loop()
+                self.change(status, record=record)
+                calls = self.run_loop()
+                self.assertEqual(self.kinds(calls, n), ['stuck'])
+                self.assertIn(expected, self.posted(calls, n)[0])
+                self.assertIn([6], self.label_posts(calls, n))
+                self.assertEqual(self.pings(calls), [('Priority: high', 'Title: Needs you: Add a page')])
+                self.assertEqual(self.kinds(self.run_loop(), n), [])
+        self.routes['repos/o/lab/issues/6/comments'].append({'user': {'login': 'owner'}, 'body': 'retry'})
+        self.assertEqual(self.kinds(self.run_loop(), 6), ['building'])
+
+    def building(self, run_id):
+        return {'user': {'login': 'factory'}, 'body': f'<!-- gflo:building -->\nGot it.\n\n<sub>GFLO factory · run `{run_id}`</sub>'}
+
+    def test_an_owner_comment_during_a_build_starts_no_second_build(self):  # QA 23c F1
+        self.issue(7, 'Add a page', 'A page.', ['factory', 'change'],
+                   thread=[self.building('o-lab-7/100'), {'user': {'login': 'owner'}, 'body': 'how is it going?'}])
+        self.change({'phase': 'engine'}, alive='alive')
+        self.assertEqual(self.kinds(self.run_loop(), 7), [])
+        self.assertNotIn('request.py run', self.rig_log())
+        self.assertIn('changes/o-lab-7/100/status.json', self.rig_log())
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/pr/3'}, record={'summary': 'Done.'})
+        self.assertEqual(self.kinds(self.run_loop(), 7), ['reply'])  # the first build's result is still announced
+
+    def test_an_edited_run_id_never_reaches_a_rig_command(self):  # QA 23c F2
+        self.issue(7, 'Add a page', 'A page.', ['factory', 'change'], thread=[self.building('x$(touch /tmp/pwned)/1')])
+        self.assertEqual(self.kinds(self.run_loop(), 7), ['stuck'])  # said once, not silent
+        self.assertEqual(self.kinds(self.run_loop(), 7), [])
+        self.assertNotIn('pwned', self.rig_log())
+
+    def test_no_ping_when_the_outcome_note_could_not_be_posted(self):  # QA 23c F4
+        (self.fake / 'failpost').write_text('/issues/7/')
+        for status in ({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/pr/3'}, {'phase': 'failed', 'error': 'x'}):
+            with self.subTest(status=status['phase']):
+                self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50'] = []
+                self.issue(7, 'Add a page', 'A page.', ['factory', 'change'], thread=[self.building('o-lab-7/100')])
+                self.change(status)
+                self.assertEqual(self.pings(self.run_loop()), [])
+
+    def test_a_title_that_looks_like_an_option_still_starts_the_build(self):  # QA 23c F7
+        self.issue(7, '--fix', 'A page.', ['factory', 'change'])
+        self.run_loop()
+        start = next(l for l in self.rig_log().splitlines() if "request.py run" in l)
+        self.assertIn("--title=\"$(cat ", start)
+
+    def test_a_lost_building_note_starts_nothing(self):
+        (self.fake / 'failpost').write_text('/issues/7/')
+        self.issue(7, 'Add a page', 'A page.', ['factory', 'change'])
+        self.run_loop()
+        self.assertNotIn('request.py run', self.rig_log())
 
     def test_a_failed_run_says_so_plainly_and_pings_that_the_owner_is_needed(self):
         (self.fake / 'answer').write_text('1\n')

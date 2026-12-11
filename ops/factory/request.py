@@ -1,0 +1,159 @@
+"""One change request from a Forgejo issue to a pull request (unit 23c), run on the rig by the issue loop.
+
+  request.py run --repo OWNER/NAME --issue N --title TITLE --request FILE --out DIR --config CONFIG [--state DIR]
+                 [--environment-store DIR] [--api URL] [--token-file FILE]
+
+1. Clones the repository's main as the `factory` account (token file, sent as a header, never in a URL or argument),
+   empties whole-file Ansible vaults in a local-only commit (models never see them, as for questions).
+2. Runs the request engine (ops/factory/engine.py) on that clone: intent, plan, steps, final acceptance.
+3. Delivered: replays the step commits onto the real main (the vault commit stays behind), pushes branch
+   gflo/issue-N-RUN and opens a pull request as `factory` (main is protected: the owner reviews and merges).
+
+DIR/status.json says where it is: {"phase": cloning|engine|pushing|done|failed, "pr": url, "branch", "error"}.
+The engine's own record is DIR/engine/record.json. Rerunning the same command continues.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1]))
+
+import engine  # noqa: E402
+from gflo.worker import ModelWorker  # noqa: E402
+
+VAULT_MESSAGE = 'gflo: vault files emptied for the model (local only, never pushed)'
+
+
+def auth(token):
+    """The token as git config from the environment: never in a URL or an argument (ps shows those to every user)."""
+    return {**os.environ, 'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.extraHeader',
+            'GIT_CONFIG_VALUE_0': f'Authorization: token {token}'} if token else None
+
+
+def git(repo, *args, token=None):
+    return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True,
+                          env=auth(token)).stdout.strip()
+
+
+def ident(repo):
+    for key, value in (('user.name', 'factory'), ('user.email', 'factory@gflo.local')):
+        git(repo, 'config', key, value)
+
+
+def status(out, **fields):
+    path = Path(out) / 'status.json'
+    data = json.loads(path.read_text()) if path.exists() else {}
+    data.update(fields)
+    path.write_text(json.dumps(data, indent=1) + '\n')
+    return data
+
+
+def prepare(url, out, token):
+    """OUT/repo: main of URL with a local commit emptying vault files on top; returns (base sha, model head sha)."""
+    repo = Path(out) / 'repo'
+    if not (repo / '.git').exists():
+        subprocess.run(['git', 'clone', '-q', '--branch', 'main', url, str(repo)], check=True, capture_output=True,
+                       text=True, env=auth(token))
+        ident(repo)
+        vaults = [p for p in git(repo, 'ls-files').splitlines()
+                  if (repo / p).is_file() and (repo / p).read_bytes()[:15] == b'$ANSIBLE_VAULT;']
+        for path in vaults:
+            (repo / path).write_bytes(b'')
+        if vaults:
+            git(repo, 'commit', '-qam', VAULT_MESSAGE)
+    base = git(repo, 'rev-parse', 'origin/main')
+    return base, git(repo, 'rev-parse', 'HEAD')
+
+
+def deliver(out, base, model_head, branch, url, token):
+    """Replay the engine's step commits (model_head..gflo/queue of its integration clone) onto BASE and push BRANCH."""
+    repo, clone = Path(out) / 'repo', Path(out) / 'engine' / 'queue' / 'integration'
+    git(repo, 'fetch', '-q', str(clone), f'gflo/queue:refs/gflo/steps')
+    commits = git(repo, 'rev-list', '--reverse', f'{model_head}..refs/gflo/steps').split()
+    if not commits:
+        raise RuntimeError('the engine delivered no commits')
+    git(repo, 'checkout', '-q', '-B', branch, base)
+    for commit in commits:
+        git(repo, 'cherry-pick', '--allow-empty', commit)
+    if git(repo, 'diff', '--name-only', base, branch) == '':
+        raise RuntimeError('the replayed change is empty')
+    git(repo, 'push', '-q', url, f'{branch}:refs/heads/{branch}', token=token)
+    return git(repo, 'rev-parse', branch)
+
+
+def open_pr(api, token, repo, issue, title, branch, body, opener=None):
+    request = urllib.request.Request(f'{api}/repos/{repo}/pulls', method='POST', data=json.dumps(
+        {'title': f'#{issue}: {title}', 'head': branch, 'base': 'main', 'body': body}).encode(),
+        headers={'Authorization': f'token {token}', 'Content-Type': 'application/json'})
+    opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    with opener(request, timeout=60) as response:
+        return json.load(response)['html_url']
+
+
+def pr_body(issue, out):
+    record = json.loads((Path(out) / 'engine' / 'record.json').read_text())
+    final = record.get('final') or {}
+    lines = [f'For #{issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + record['intent']['objective'], '',
+             '**Checked against:**'] + [f'- {"✅" if c["met"] else "❌"} {c.get("criterion", "")}' for c in final.get('criteria', [])]
+    lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate(record['plan']['steps'], 1)]
+    lines += ['', 'Built by the GFLO factory in local mode; each step passed the repository\'s tests (no new failures) '
+              'and a review. Merge to accept; close to reject (say why in the issue so the factory learns).']
+    return '\n'.join(lines)
+
+
+def run(args, *, run_request=None, opener=None):
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    token = Path(args.token_file).expanduser().read_text().strip()
+    url = getattr(args, 'remote', None) or f'{args.api.removesuffix("/api/v1")}/{args.repo}.git'
+    branch = f'gflo/issue-{args.issue}-{out.name}'
+    state = status(out)
+    if state.get('phase') == 'done':
+        return state
+    try:
+        status(out, phase='cloning')
+        base, model_head = prepare(url, out, token)
+        status(out, phase='engine', base=base)
+        config = json.loads(Path(args.config).read_text())
+        record = (run_request or engine.run_request)(
+            Path(args.request).read_text(), out / 'repo', out / 'engine', config=config,
+            registry=json.loads(engine.REGISTRY.read_text()),
+            client_for=lambda role, local: ModelWorker(local, None),
+            run_steps=engine.queue_runner(args.state, args.environment_store))
+        if record['status'] != 'delivered':
+            return status(out, phase='done', outcome=record['status'])
+        status(out, phase='pushing')
+        head = deliver(out, base, model_head, branch, url, token)
+        # known limit (QA 23c F5): a PR created by Forgejo whose answer was lost is reported as a failure
+        pr = open_pr(args.api, token, args.repo, args.issue, args.title, branch,
+                                         pr_body(args.issue, out), opener)
+        return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr)
+    except Exception as error:  # recorded for the issue loop; never the token (git and the API do not echo it)
+        detail = getattr(error, 'stderr', '') or str(error)
+        return status(out, phase='failed', error=f'{type(error).__name__}: {detail}'[-800:])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    r = sub.add_parser('run')
+    for name in ('--repo', '--issue', '--title', '--request', '--out', '--config'):
+        r.add_argument(name, required=True)
+    r.add_argument('--state', default=str(Path.home() / 'factory' / 'state'))
+    r.add_argument('--environment-store', default=str(Path.home() / 'gflo-bench' / 'envs'))
+    r.add_argument('--api', default='https://git.ts.vpn.lmgx.site/api/v1')
+    r.add_argument('--token-file', default='~/.local/state/forgejo/factory-token')
+    args = parser.parse_args(argv)
+    result = run(args)
+    print(json.dumps(result))
+    return 0 if result.get('phase') == 'done' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

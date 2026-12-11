@@ -1,0 +1,143 @@
+"""Issue → pull request (unit 23c, ops/factory/request.py): the engine's step commits land on a gflo/ branch of the
+real main, vault files reach the model empty but the pushed branch keeps them, nothing is pushed unless delivered,
+and the pull request is opened once."""
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops' / 'factory'))
+import request  # noqa: E402
+
+VAULT = b'$ANSIBLE_VAULT;1.1;AES256\n6162\n'
+
+
+def git(repo, *args):
+    return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@l', *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+class FakePR:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, req, timeout=None):
+        self.calls.append((req.full_url, json.loads(req.data), req.headers.get('Authorization')))
+        pr = self
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps({'html_url': f'https://forge/pr/{len(pr.calls)}'}).encode()
+        return Response()
+
+
+class IssueToPR(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        work = self.root / 'work'
+        work.mkdir()
+        (work / 'app.txt').write_text('one\n')
+        (work / 'secrets.yml').write_bytes(VAULT)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(work)], check=True)
+        git(work, 'add', '.')
+        git(work, 'commit', '-qm', 'base')
+        self.remote = self.root / 'remote.git'
+        subprocess.run(['git', 'clone', '-q', '--bare', str(work), str(self.remote)], check=True)
+        (self.root / 'token').write_text('secret-token\n')
+        (self.root / 'req.txt').write_text('Add a line two.')
+        (self.root / 'cfg.json').write_text('{"model": "local-a"}')
+        self.pr = FakePR()
+        self.seen = {}
+
+    def args(self):
+        return argparse.Namespace(repo='o/r', issue='7', title='Line two', request=str(self.root / 'req.txt'),
+                                  out=str(self.root / 'out' / 'run1'), config=str(self.root / 'cfg.json'),
+                                  state=str(self.root / 'st'), environment_store=str(self.root / 'envs'),
+                                  api='https://forge/api/v1', token_file=str(self.root / 'token'), remote=str(self.remote))
+
+    def fake_engine(self, status='delivered'):
+        def run_request(text, repo, out, **kwargs):
+            self.seen['runs'] = self.seen.get('runs', 0) + 1
+            self.seen['vault'] = (Path(repo) / 'secrets.yml').read_bytes()
+            self.seen['text'] = text
+            clone = Path(out) / 'queue' / 'integration'
+            subprocess.run(['git', 'clone', '-q', str(repo), str(clone)], check=True)
+            git(clone, 'checkout', '-qb', 'gflo/queue')
+            for line in ('two', 'three'):
+                with (clone / 'app.txt').open('a') as f:
+                    f.write(line + '\n')
+                git(clone, 'commit', '-qam', f'step {line}')
+            record = {'status': status, 'intent': {'objective': 'Lines two and three.'},
+                      'plan': {'steps': [{'objective': 'add two'}, {'objective': 'add three'}]},
+                      'final': {'summary': 'Both lines added.', 'criteria': [{'criterion': 'app has two', 'met': True}]}}
+            (Path(out) / 'record.json').write_text(json.dumps(record))
+            return record
+        return run_request
+
+    def test_a_delivered_request_becomes_a_branch_of_main_and_one_pull_request(self):
+        result = request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
+        self.assertEqual((result['phase'], result['pr']), ('done', 'https://forge/pr/1'))
+        branch = 'gflo/issue-7-run1'
+        self.assertEqual(self.seen['vault'], b'')  # the model never saw the vault
+        log = git(self.remote, 'log', '--format=%s', branch).split('\n')
+        self.assertEqual(log, ['step three', 'step two', 'base'])  # the vault commit stayed behind
+        self.assertEqual(git(self.remote, 'show', f'{branch}:secrets.yml') + '\n', VAULT.decode())
+        self.assertEqual(git(self.remote, 'show', f'{branch}:app.txt'), 'one\ntwo\nthree')
+        self.assertEqual(git(self.remote, 'rev-parse', 'main'), git(self.remote, 'rev-parse', f'{branch}~2'))
+        url, body, auth = self.pr.calls[0]
+        self.assertEqual((url, body['head'], body['base'], auth), ('https://forge/api/v1/repos/o/r/pulls', branch, 'main', 'token secret-token'))
+        self.assertIn('For #7. Both lines added.', body['body'])
+        self.assertIn('✅ app has two', body['body'])
+        # a rerun after done does nothing more
+        request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
+        self.assertEqual((len(self.pr.calls), self.seen['runs']), (1, 1))
+
+    def test_nothing_is_pushed_unless_delivered(self):
+        for status in ('stopped', 'rejected', 'needs owner'):
+            with self.subTest(status=status):
+                args = self.args()
+                args.out = str(self.root / 'out' / status.replace(' ', '-'))
+                result = request.run(args, run_request=self.fake_engine(status), opener=self.pr)
+                self.assertEqual((result['phase'], result['outcome']), ('done', status))
+        self.assertEqual(git(self.remote, 'branch', '--list', 'gflo/*'), '')
+        self.assertEqual(self.pr.calls, [])
+
+    def test_the_token_never_appears_in_a_command_line(self):
+        argv, real = [], subprocess.run
+
+        def spy(cmd, *a, **k):
+            argv.append(' '.join(map(str, cmd)))
+            return real(cmd, *a, **k)
+        request.subprocess.run = spy
+        self.addCleanup(setattr, request.subprocess, 'run', real)
+        args = self.args()  # the real URL from --api, not the test remote (QA 23c F3)
+        args.remote, args.api = None, f'file://{self.root}/api/v1'
+        (self.root / 'o').mkdir()
+        self.remote.rename(self.root / 'o' / 'r.git')
+        self.assertEqual(request.run(args, run_request=self.fake_engine(), opener=self.pr)['phase'], 'done')
+        self.assertTrue(any('push' in c for c in argv) and any('clone' in c for c in argv))
+        self.assertFalse([c for c in argv if 'secret-token' in c])
+
+    def test_a_failure_is_recorded_without_the_token(self):
+        args = self.args()
+        args.remote = str(self.root / 'missing.git')
+        result = request.run(args, run_request=self.fake_engine(), opener=self.pr)
+        self.assertEqual(result['phase'], 'failed')
+        self.assertNotIn('secret-token', json.dumps(result))
+        self.assertNotIn('secret-token', (Path(args.out) / 'status.json').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

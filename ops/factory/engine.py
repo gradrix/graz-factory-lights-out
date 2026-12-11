@@ -225,6 +225,19 @@ def show(out):
     return '\n'.join(lines)
 
 
+def queue_runner(state, environment_store):
+    """RUN_STEPS for run_request: the change queue as `python -m gflo queue run` (it prepares the environment)."""
+    def run_steps(spec, queue_out, coder_config):
+        command = [sys.executable, '-m', 'gflo', '--state', str(Path(state).resolve()), '--config', str(coder_config),
+                   'queue', 'run', str(spec), '--out', str(queue_out), '--environment-store', str(Path(environment_store).resolve())]
+        subprocess.run(command, cwd=HERE.parents[1], check=False)
+        done = Path(queue_out) / 'queue.json'
+        report = json.loads(done.read_text()) if done.exists() else {'done': {}}
+        return {'committed': sum(bool(v.get('commit')) for v in report['done'].values()),
+                'steps': len(json.loads(Path(spec).read_text())['steps']), 'report': str(Path(queue_out) / 'report.md')}
+    return run_steps
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -243,19 +256,10 @@ def main(argv=None):
     from gflo.worker import ModelWorker
     config = json.loads(Path(args.config).read_text())
 
-    def run_steps(spec, queue_out, coder_config):
-        command = [sys.executable, '-m', 'gflo', '--state', str(Path(args.state).resolve()), '--config', str(coder_config),
-                   'queue', 'run', str(spec), '--out', str(queue_out), '--environment-store', str(Path(args.environment_store).resolve())]
-        subprocess.run(command, cwd=HERE.parents[1], check=False)
-        state = Path(queue_out) / 'queue.json'
-        report = json.loads(state.read_text()) if state.exists() else {'done': {}}
-        committed = sum(bool(v.get('commit')) for v in report['done'].values())
-        return {'committed': committed, 'steps': len(json.loads(Path(spec).read_text())['steps']),
-                'report': str(Path(queue_out) / 'report.md')}
-
     data = run_request(Path(args.request_file).read_text(), args.repo, args.out, config=config,
                        registry=json.loads(REGISTRY.read_text()),
-                       client_for=lambda role, local: ModelWorker(local, None), run_steps=run_steps)
+                       client_for=lambda role, local: ModelWorker(local, None),
+                       run_steps=queue_runner(args.state, args.environment_store))
     print(show(args.out), end='')
     return 0 if data['status'] == 'delivered' else 2
 

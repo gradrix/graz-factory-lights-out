@@ -4,8 +4,9 @@
 # `factory` (the "Ask the factory" template sets it; its dropdown sets the kind when no kind label is given).
 # Questions whose thread waits for the factory (no factory reply after the latest owner message) are answered on the
 # rig with ops/factory/answer.py, reading the repositories and a live read-only lab view (infra_snapshot.sh, unit 23a).
-# Change and app requests get one plain note until unit 23c builds them. The owner sees plain milestone comments
-# (ack, queued, reply, stuck, later) and gets a phone ping only when done or when the factory needs them (decision 005,
+# Change and app requests are built in the background on the rig (ops/factory/request.py, unit 23c) and end in a
+# pull request for the owner to approve. The owner sees plain milestone comments
+# (ack, queued, building, reply, stuck) and gets a phone ping only when done or when the factory needs them (decision 005,
 # "Owner experience"). Factory comments carry a machine marker (<!-- gflo:KIND -->) so clients (the Forgejo UI, the
 # control-plane pane) can read the state without parsing prose. Labels: `working` while it runs, `stuck` on failure,
 # `web` = web tools only.
@@ -129,6 +130,67 @@ kind_of() {  # REPO N LABELS BODY → question | change, labelling a template re
   echo "$kind"
 }
 
+change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
+  # The first round starts ops/factory/request.py (engine → branch → pull request) under a factory GPU lease and says
+  # so once (`building`, carrying the run id); later rounds read the run's status and report its outcome once.
+  local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 id dir sha text out status alive record outcome pr
+  # The latest build still without an outcome (no reply or stuck after its note), whatever the owner said since: a
+  # comment during a build must not start a second one (QA 23c F1).
+  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck")] | length) > 0
+    then empty else (.[$b].body | capture("run `(?<id>[^`]+)`").id // empty) end' <<<"$comments")
+  # the id comes from a comment, which collaborators can edit: only this shape ever reaches a rig command (QA 23c F2)
+  if [ -n "$id" ] && ! [[ $id =~ ^[A-Za-z0-9._-]+/[0-9]+$ ]]; then  # said once (stuck ends the wait), never silently
+    comment "$repo" "$n" stuck "The build note in this thread was edited, so I cannot follow that build. Reply here to start a new one." && add_label "$repo" "$n" stuck
+    log "$repo#$n malformed run id"; return 0
+  fi
+  if [ -z "$id" ]; then
+    id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
+    sha=$(code_on_rig)
+    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
+    rig "mkdir -p $dir && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
+    ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
+      ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
+    # the note first: a lost note must not let the next round start a second build (a lost start is reported as died)
+    comment "$repo" "$n" building "Got it: building this on the rig. The factory plans small steps, builds and tests each one, checks the whole change against what you asked, then opens a pull request for you to approve. This usually takes from 30 minutes to a few hours (it shares the GPU with other work). I'll post the pull request here."$'\n\n'"<sub>GFLO factory · $MODEL · run \`$id\`</sub>" || return 0
+    local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${repo//\//-}-$n --class factory --"
+    rig "cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/request.py run --repo $repo --issue $n --title=\"\$(cat $dir/title.txt)\" --request $dir/request.txt --out $dir --config $dir/config.json > $dir/request.log 2>&1 < /dev/null & echo \$! > $dir/pid; }" \
+      || { log "$repo#$n could not start a build"; return 0; }
+    log "$repo#$n building $id"; return 0
+  fi
+  dir=$RIG_HOME/factory/changes/$id
+  out=$(rig "jq -c . $dir/status.json 2>/dev/null || echo '{}'; kill -0 \$(cat $dir/pid 2>/dev/null) 2>/dev/null && echo alive || echo dead; jq -c '{summary: (.final.summary // \"\"), question: (.intent.question // \"\"), stopped: (.outcome.stopped_at // \"\")}' $dir/engine/record.json 2>/dev/null || echo '{}'") \
+    || { log "$repo#$n could not read build $id"; return 0; }
+  status=$(sed -n 1p <<<"$out"); alive=$(sed -n 2p <<<"$out"); record=$(sed -n 3p <<<"$out")
+  [ "$(jq -r '.phase // ""' <<<"$status")" = failed ] && outcome=failed || outcome=$(jq -r 'if .phase == "done" then .outcome else "" end' <<<"$status")
+  if [ -z "$outcome" ]; then
+    [ "$alive" = alive ] && { log "$repo#$n build $id running"; return 0; }
+    outcome=died
+  fi
+  case $outcome in
+    delivered)
+      pr=$(jq -r .pr <<<"$status")
+      comment "$repo" "$n" reply "Ready for review: $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Merge it to accept, or close it and say here what should change. Messages written here while it was building did not reach this build; repeat them in a new comment if they still apply." &&
+        notify default "Ready to review: $title" "The factory opened a pull request for $repo#$n." "$pr"
+      log "$repo#$n delivered $pr" ;;
+    "needs owner")
+      comment "$repo" "$n" reply "Before building this, one question: $(jq -r .question <<<"$record")"$'\n\n'"Reply here with the answer and I'll start." &&
+        notify high "Needs you: $title" "The factory has a question on $repo#$n before it builds." "$link"
+      log "$repo#$n needs owner" ;;
+    *)
+      case $outcome in
+        stopped) text="I couldn't build this: step \`$(jq -r .stopped <<<"$record")\` did not pass its tests and review, so nothing was proposed." ;;
+        rejected) text="I built it, but the final check against your request failed, so nothing was proposed: $(jq -r .summary <<<"$record")" ;;
+        *) text="The build stopped before it finished, so nothing was proposed." ;;
+      esac
+      local tail; tail=$( { jq -r '.error // empty' <<<"$status"; rig "tail -c 600 $dir/request.log" 2>/dev/null; } | tail -c 800)
+      if comment "$repo" "$n" stuck "$text Reply here to retry; details that narrow the request help."$'\n\n<details><summary>Technical details</summary>\n\n'"Run \`$id\`, $outcome."$'\n\n```\n'"$tail"$'\n```\n</details>' ; then  # no ping for a lost note (QA 23c F4)
+        add_label "$repo" "$n" stuck
+        notify high "Needs you: $title" "The factory could not build $repo#$n. Reply in the thread to retry." "$link"
+      fi
+      log "$repo#$n build $outcome" ;;
+  esac
+}
+
 handle() {  # REPO ISSUE_JSON
   local repo=$1 it=$2 n title labels comments waiting since busy issue out rc result text meta kind link web=0
   n=$(jq -r .number <<<"$it"); title=$(jq -r .title <<<"$it"); labels=$(jq -r '.labels[].name' <<<"$it")
@@ -147,12 +209,8 @@ handle() {  # REPO ISSUE_JSON
   [ "$waiting" = true ] || return 0
   grep -qx factory-proposed <<<"$labels" && return 0  # the factory's own proposals wait for the owner to accept them
   kind=$(kind_of "$repo" "$n" "$labels" "$(jq -r '.body // ""' <<<"$it")")
-  if [ "$kind" = change ]; then
-    # Change and app requests are the next step (unit 23c); until then say so once, plainly, and keep the request.
-    grep -qx later <<<"$since" || comment "$repo" "$n" later "Got it: this asks for something to be changed or built. The factory can answer questions today; building changes is the part being added now (plan, build on the rig, then a pull request for you to approve). This request stays open and will be picked up automatically when that lands. Nothing to do for you meanwhile." || true
-    return 0
-  fi
   grep -qx stuck <<<"$labels" && drop_label "$repo" "$n" stuck
+  if [ "$kind" = change ]; then change "$repo" "$n" "$it" "$comments" "$title" "$link"; return 0; fi
   busy=""; [ -z "${GFLO_IGNORE_BUSY:-}" ] && busy=$(gpu_busy || true)
   if [ "${busy%% *}" = lease ]; then
     # GPU lease (unit 28): the answer below waits for a factory lease, which the benchmark hands over at its next
