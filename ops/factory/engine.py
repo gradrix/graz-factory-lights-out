@@ -41,7 +41,7 @@ import modes  # noqa: E402
 REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
 MAX_STEPS = 6
 MAX_DEPENDENCIES = 8
-PATCH_LIMIT = 60000  # characters of the feature patch shown to the final check
+PATCH_LIMIT = 60000  # at least this many characters of the change shown to the final check (more with the model's context)
 
 INTENT = """You turn an owner's request for a change to a software repository into a precise brief. Answer with one
 JSON object: {"objective": one paragraph saying what must be true when done, "acceptance": a list of 1-6 observable,
@@ -58,9 +58,12 @@ package the whole change needs that the project does not declare yet (at most %d
 library); they are added before the first step.""" % (MAX_STEPS, MAX_DEPENDENCIES)
 
 FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
-criteria and the full patch. Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
+criteria and the full patch (file by file; "omitted_files" names files too large to show). Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
 "evidence": file and line in the patch, or why it is missing}], "decision": "accept" when every criterion is met, else
-"reject", "summary": two sentences for the owner in plain words}."""
+"reject", "summary": two sentences for the owner in plain words}. Criteria that only a running system can
+show (live data, timings, CI runs, a deployed address) are judged by the code that implements them: met when that
+code is in the patch, with the evidence naming what the owner should check after merging. A criterion whose files are
+in "omitted_files" is not unmet for that reason alone: say so in its evidence."""
 
 
 class EngineError(RuntimeError):
@@ -182,7 +185,8 @@ def declare_dependencies(repo, dependencies):
 
 
 REPAIR = """You repair a change whose build stopped. You get the change, its plan, the steps already accepted (their work
-is kept), the step that failed with its result, acceptance message and the end of its log, and earlier repairs. Find
+is kept), the step that failed with its result, acceptance message and the end of its log (or, when every step
+was accepted but the final check rejected the change, its unmet criteria), and earlier repairs. Find
 why it failed, then answer with one JSON object: {"diagnosis": one or two sentences naming the cause, "action":
 "retry" (same remaining work, instructions corrected) or "replan" (different remaining steps) or "ask" (only when the
 owner must decide something), "steps": the steps still to do for retry and replan, 1 to %d of {"id": a short name not
@@ -206,6 +210,33 @@ def check_repair(answer, used):
         return problem
     reused = sorted({s['id'] for s in answer['steps']} & used)
     return f'step ids already used: {", ".join(reused)}; choose new ones' if reused else None
+
+
+
+LATER = re.compile(r'\.(css|scss|svg|png|jpg|ico|lock|map|min\.js)$|(^|/)(package-lock\.json|uv\.lock)$')
+
+
+def patch_limit(registry, model):
+    """Characters of patch the final check is shown: half the model's context at about 3 characters a token."""
+    context = registry['models'].get(model, {}).get('args', {}).get('c')
+    return max(PATCH_LIMIT, int(context * 3 * 0.5)) if context else PATCH_LIMIT
+
+
+def patch_view(integration, base, limit):
+    """The whole change since BASE, file by file, code and tests before stylesheets, images and lock files; files that
+    do not fit are named, not silently cut (control-plane#1: a 60,000-character cut hid every view from the check)."""
+    names = subprocess.run(['git', '-C', str(integration), 'diff', '--name-only', base, 'HEAD'], check=True,
+                           capture_output=True, text=True).stdout.split('\n')
+    parts, omitted, size = [], [], 0
+    for name in sorted(filter(None, names), key=lambda n: (bool(LATER.search(n)), n)):
+        diff = subprocess.run(['git', '-C', str(integration), 'diff', base, 'HEAD', '--', name], check=True,
+                              capture_output=True, text=True).stdout
+        if size + len(diff) > limit:
+            omitted.append(name)
+            continue
+        parts.append(diff)
+        size += len(diff)
+    return ''.join(parts), omitted
 
 
 
@@ -318,19 +349,39 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
                                            else Path(record.data['steps']['base']), pending['steps']))
             continue
         last = record.data['steps']
+        integration = record.out / last['queue'] / 'integration'
+        accepted = [k for k, v in last['done'].items() if v.get('commit')]
         if last['committed'] >= last['steps']:
-            break
-        failed = next((k for k, v in last['done'].items() if not v.get('commit')), None) or 'queue did not start'
+            if record.data.get('integration') != str(integration):
+                record.save('integration', str(integration))
+            if not record.data.get('final'):
+                client, local = role('qa')
+                limit = patch_limit(registry, local['model'])
+                patch, omitted = patch_view(integration, record.data['base'], limit)
+                brief = {'objective': intent['objective'], 'acceptance': intent['acceptance'], 'patch': patch,
+                         'omitted_files': omitted}
+                record.save('final', ask_json(client, local, FINAL, json.dumps(brief), check_final, 'final acceptance'))
+            final = record.data['final']
+            if final['decision'] == 'accept':
+                record.save('outcome', {'summary': final.get('summary', '')}, status='delivered')
+                return record.data
+            # rejected: the unmet criteria are the evidence for a repair round, like a failed step's log
+            failed, stop, status = 'final check', {'summary': final.get('summary', '')}, 'rejected'
+            extra = {'final_check': {'summary': final.get('summary', ''),
+                                     'unmet': [c for c in final['criteria'] if not c['met']]}}
+        else:
+            failed = next((k for k, v in last['done'].items() if not v.get('commit')), None) or 'queue did not start'
+            log = record.out / last['queue'] / 'steps' / failed / 'run.log'
+            stop, status = {'stopped_at': failed}, 'stopped'
+            extra = {'failed_step': failed, 'result': last['done'].get(failed, {}),
+                     'log_tail': log.read_text(errors='replace')[-LOG_TAIL:] if log.exists() else ''}
         if len(repairs) >= MAX_REPAIRS:
-            record.save('outcome', {'stopped_at': failed, 'repairs': len(repairs)}, status='stopped')
+            record.save('outcome', dict(stop, repairs=len(repairs)), status=status)
             return record.data
-        log = record.out / last['queue'] / 'steps' / failed / 'run.log'
         evidence = {'change': {k: intent[k] for k in ('objective', 'acceptance') if k in intent},
-                    'plan': record.data['plan']['steps'], 'accepted': [k for k, v in last['done'].items() if v.get('commit')],
-                    'failed_step': failed, 'result': last['done'].get(failed, {}),
-                    'log_tail': log.read_text(errors='replace')[-LOG_TAIL:] if log.exists() else '',
-                    'earlier_repairs': [{k: r[k] for k in ('diagnosis', 'action')} for r in repairs],
-                    'files': tree(record.out / last['queue'] / 'integration' if (record.out / last['queue'] / 'integration').exists() else repo)}
+                    'plan': record.data['plan']['steps'], 'accepted': accepted, **extra,
+                    'earlier_repairs': [{k: r[k] for k in ('failed_step', 'diagnosis', 'action')} for r in repairs],
+                    'files': tree(integration if integration.exists() else repo)}
         used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
         client, local = role('planner')
         answer = ask_json(client, local, REPAIR, json.dumps(evidence), lambda a: check_repair(a, used), 'repair')
@@ -339,7 +390,6 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
             record.save('repairs', repairs + [repair])
             record.save('outcome', {'question': answer['question']}, status='needs owner')
             return record.data
-        integration = record.out / last['queue'] / 'integration'
         base = integration if integration.exists() else Path(last['base'])
         wanted = [d.strip() for d in answer.get('dependencies', [])]
         if wanted:
@@ -351,22 +401,10 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
                 return record.data
             record.save('dependencies', declare_dependencies(base, wanted))
         repair.update(queue=f'queue-r{len(repairs) + 1}', steps=[{'id': s['id'], 'objective': s['objective']} for s in answer['steps']])
+        if record.data.get('final'):
+            repair['final_check'] = record.data['final']  # kept with the repair; the next round gets a fresh check
+            record.save('final', None)
         record.save('repairs', repairs + [repair])
-    integration = record.out / record.data['steps']['queue'] / 'integration'
-    if record.data.get('integration') != str(integration):
-        record.save('integration', str(integration))
-
-    if 'final' not in record.data:
-        patch = subprocess.run(['git', '-C', str(integration), 'diff', '--binary', record.data['base'], 'HEAD'], check=True,
-                               capture_output=True, text=True).stdout
-        client, local = role('qa')
-        brief = {'objective': intent['objective'], 'acceptance': intent['acceptance'],
-                 'patch': patch[:PATCH_LIMIT] + ('\n[patch cut at the limit]' if len(patch) > PATCH_LIMIT else '')}
-        record.save('final', ask_json(client, local, FINAL, json.dumps(brief), check_final, 'final acceptance'))
-    decision = record.data['final']['decision']
-    record.save('outcome', {'summary': record.data['final'].get('summary', '')},
-                status='delivered' if decision == 'accept' else 'rejected')
-    return record.data
 
 
 def show(out):

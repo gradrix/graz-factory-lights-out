@@ -271,7 +271,10 @@ in `OUT/record.json` and `OUT/events.jsonl` before the next starts; rerunning th
 show OUT` replays the run. When a round of steps stops, a repair (planner slot, at most 2 rounds) reads the failed
 step's result, acceptance message and log, diagnoses it, and retries or replans the remaining steps as a new queue
 round on top of the accepted work (`OUT/queue-r1`, `-r2`; packages may be declared), or asks the owner one question;
-only then is the build stopped. Outcomes: delivered, rejected, stopped, needs owner. Steps may not change dependency
+only then is the build stopped. A rejected final check is repaired the same way, from its unmet criteria. The final check sees
+the whole change file by file (code and tests before stylesheets, images and lock files) up to half its model's
+context, is told the names of files that did not fit, and judges criteria that only a running system can show by the
+code that implements them, naming what the owner should check after merging. Outcomes: delivered, rejected, stopped, needs owner. Steps may not change dependency
 manifests (the environment is prepared from them), so the plan lists the packages the change needs (at most 8, plain
 PyPI requirements); with `--add-dependencies` (always from `request.py`) they are committed to the manifest before
 the first step and every step is told what is available; without it such a plan stops with one question for the owner.

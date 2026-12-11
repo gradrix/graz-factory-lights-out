@@ -214,9 +214,43 @@ class Engine(unittest.TestCase):
 
     def test_an_accept_with_an_unmet_criterion_is_not_taken_and_a_reject_is_reported(self):
         unmet = dict(FINAL, criteria=[dict(FINAL['criteria'][0], met=False)])
-        self.answers['final'] = [unmet, dict(unmet, decision='reject', summary='Show is missing.')]
+        reject = dict(unmet, decision='reject', summary='Show is missing.')
+        self.answers['final'] = [unmet, reject, reject, reject]
+        self.answers['repair'] = [{'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': f'fix{i}', 'objective': 'add fix'}]} for i in (1, 2)]
         record = self.request()
-        self.assertEqual(record['status'], 'rejected')
+        self.assertEqual((record['status'], record['outcome']['repairs']), ('rejected', 2))  # after the repairs, reported
+
+    def test_a_rejected_change_is_repaired_from_its_unmet_criteria_then_accepted(self):
+        reject = dict(FINAL, criteria=[dict(FINAL['criteria'][0], met=False, evidence='no show')], decision='reject',
+                      summary='Show is missing.')
+        self.answers['final'] = [reject, FINAL]
+        self.answers['repair'] = {'diagnosis': 'show was not wired', 'action': 'replan', 'steps': [{'id': 'wire', 'objective': 'add wiring'}]}
+        record = self.request()
+        self.assertEqual(record['status'], 'delivered')
+        evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
+        self.assertEqual(evidence['final_check']['unmet'][0]['evidence'], 'no show')
+        self.assertEqual(evidence['accepted'], ['parse', 'store', 'show'])
+        repair = record['repairs'][0]
+        self.assertEqual((repair['failed_step'], repair['final_check']['decision'], repair['queue']), ('final check', 'reject', 'queue-r1'))
+        self.assertEqual((Path(record['integration']) / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\nadd wiring\n')
+        self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'final', 'repair', 'final'])
+
+    def test_the_final_check_sees_the_code_before_assets_and_is_told_what_did_not_fit(self):
+        (self.repo / 'z.py').write_text('')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'z'], check=True)
+        base = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        (self.repo / 'a.css').write_text('x' * 500 + '\n')
+        (self.repo / 'z.py').write_text('print(1)\n')
+        (self.repo / 'b.py').write_text('y' * 5000 + '\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'c'], check=True)
+        patch, omitted = engine.patch_view(self.repo, base, 1500)
+        self.assertIn('+print(1)', patch)
+        self.assertLess(patch.index('z.py'), patch.index('a.css'))  # code before stylesheets
+        self.assertEqual(omitted, ['b.py'])
+        self.assertEqual(engine.patch_limit({'models': {'m': {'args': {'c': 262144}}}}, 'm'), 393216)
+        self.assertEqual(engine.patch_limit({'models': {}}, 'x'), engine.PATCH_LIMIT)
 
     def test_another_request_in_the_same_directory_is_refused_and_hybrid_waits_for_26d(self):
         self.request()
