@@ -135,6 +135,8 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   loop checks the run every round and says the outcome once: "Ready for review" with the pull request (ping "Ready to
   review"), the engine's one question for the owner (ping "Needs you"; the answer starts a new build), or stuck
   (a step failed, the final check rejected it, the run failed or vanished; ping "Needs you"; any reply retries).
+  A repository with no project yet (no pyproject.toml or requirements*.txt) first gets a commit starting a Python
+  project (manifest and one passing test), pushed with the change, so the change queue can prepare and test steps.
   Nothing is pushed unless the final check accepted the change; `main` takes it only when the owner merges. A comment
   written during a build does not reach it (the reply says so; comment again after it). An edited build note gets one
   stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).

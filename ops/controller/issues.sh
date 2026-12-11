@@ -178,7 +178,9 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
       log "$repo#$n needs owner" ;;
     *)
       case $outcome in
-        stopped) text="I couldn't build this: step \`$(jq -r .stopped <<<"$record")\` did not pass its tests and review, so nothing was proposed." ;;
+        stopped) if [ "$(jq -r .stopped <<<"$record")" = "queue did not start" ]; then
+            text="I couldn't set up a build environment for this repository, so no step ran and nothing was proposed. This is a gap in the factory, not in your request."
+          else text="I couldn't build this: step \`$(jq -r .stopped <<<"$record")\` did not pass its tests and review, so nothing was proposed."; fi ;;
         rejected) text="I built it, but the final check against your request failed, so nothing was proposed: $(jq -r .summary <<<"$record")" ;;
         *) text="The build stopped before it finished, so nothing was proposed." ;;
       esac

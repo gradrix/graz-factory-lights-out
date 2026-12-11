@@ -204,6 +204,7 @@ class IssueLoop(unittest.TestCase):
 
     def test_a_failed_or_vanished_build_is_stuck_once_with_details_and_a_reply_retries(self):
         for n, status, record, expected in ((2, {'phase': 'done', 'outcome': 'stopped'}, {'stopped': 'store'}, 'step `store` did not pass'),
+                                            (8, {'phase': 'done', 'outcome': 'stopped'}, {'stopped': 'queue did not start'}, 'gap in the factory, not in your request'),
                                             (3, {'phase': 'done', 'outcome': 'rejected'}, {'summary': 'Show is missing.'}, 'final check'),
                                             (5, {'phase': 'failed', 'error': 'CalledProcessError: push refused'}, {}, '`, failed.\n\n```\nCalledProcessError: push refused'),
                                             (6, {}, {}, 'stopped before it finished')):

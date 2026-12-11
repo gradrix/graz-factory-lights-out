@@ -14,6 +14,7 @@ The engine's own record is DIR/engine/record.json. Rerunning the same command co
 """
 import argparse
 import json
+import re
 import os
 import subprocess
 import sys
@@ -26,8 +27,10 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 import engine  # noqa: E402
 from gflo.worker import ModelWorker  # noqa: E402
+from gflo.prepare import manifest_names  # noqa: E402
 
 VAULT_MESSAGE = 'gflo: vault files emptied for the model (local only, never pushed)'
+START_MESSAGE = 'Start a Python project (GFLO factory: the repository had none to build and test the change in)'
 
 
 def auth(token):
@@ -55,8 +58,10 @@ def status(out, **fields):
 
 
 def prepare(url, out, token):
-    """OUT/repo: main of URL with a local commit emptying vault files on top; returns (base sha, model head sha)."""
-    repo = Path(out) / 'repo'
+    """OUT/repo: main of URL with a local commit emptying vault files on top (never pushed), then, for a repository
+    with no project yet, a commit starting a Python project (pushed with the change: the change queue builds and tests
+    steps only in a project it can set up). Returns (base sha, model head: the last local-only commit)."""
+    repo, mark = Path(out) / 'repo', Path(out) / 'model_head'
     if not (repo / '.git').exists():
         subprocess.run(['git', 'clone', '-q', '--branch', 'main', url, str(repo)], check=True, capture_output=True,
                        text=True, env=auth(token))
@@ -67,8 +72,23 @@ def prepare(url, out, token):
             (repo / path).write_bytes(b'')
         if vaults:
             git(repo, 'commit', '-qam', VAULT_MESSAGE)
-    base = git(repo, 'rev-parse', 'origin/main')
-    return base, git(repo, 'rev-parse', 'HEAD')
+        mark.write_text(git(repo, 'rev-parse', 'HEAD') + '\n')
+        if not manifest_names(repo):
+            start_project(repo, url.rstrip('/').removesuffix('.git').rsplit('/', 1)[-1])
+    return git(repo, 'rev-parse', 'origin/main'), mark.read_text().strip()
+
+
+def start_project(repo, name):
+    """The smallest Python project the change queue can prepare and test: a manifest and one passing test."""
+    slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-') or 'project'
+    (repo / 'pyproject.toml').write_text(f'[project]\nname = "{slug}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+                                         'dependencies = []\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    (repo / 'tests').mkdir(exist_ok=True)
+    (repo / 'tests' / 'test_project.py').write_text(
+        '"""Started by the GFLO factory: the steps of this change add their own tests next to this one."""\n\n\n'
+        'def test_the_project_starts():\n    assert True\n')
+    git(repo, 'add', 'pyproject.toml', 'tests/test_project.py')
+    git(repo, 'commit', '-qm', START_MESSAGE)
 
 
 def deliver(out, base, model_head, branch, url, token):

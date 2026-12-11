@@ -92,10 +92,11 @@ class IssueToPR(unittest.TestCase):
         branch = 'gflo/issue-7-run1'
         self.assertEqual(self.seen['vault'], b'')  # the model never saw the vault
         log = git(self.remote, 'log', '--format=%s', branch).split('\n')
-        self.assertEqual(log, ['step three', 'step two', 'base'])  # the vault commit stayed behind
+        self.assertEqual(log, ['step three', 'step two', request.START_MESSAGE, 'base'])  # the vault commit stayed behind
+        self.assertIn('name = "remote"', git(self.remote, 'show', f'{branch}:pyproject.toml'))  # no project yet: one started
         self.assertEqual(git(self.remote, 'show', f'{branch}:secrets.yml') + '\n', VAULT.decode())
         self.assertEqual(git(self.remote, 'show', f'{branch}:app.txt'), 'one\ntwo\nthree')
-        self.assertEqual(git(self.remote, 'rev-parse', 'main'), git(self.remote, 'rev-parse', f'{branch}~2'))
+        self.assertEqual(git(self.remote, 'rev-parse', 'main'), git(self.remote, 'rev-parse', f'{branch}~3'))
         url, body, auth = self.pr.calls[0]
         self.assertEqual((url, body['head'], body['base'], auth), ('https://forge/api/v1/repos/o/r/pulls', branch, 'main', 'token secret-token'))
         self.assertIn('For #7. Both lines added.', body['body'])
@@ -103,6 +104,18 @@ class IssueToPR(unittest.TestCase):
         # a rerun after done does nothing more
         request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
         self.assertEqual((len(self.pr.calls), self.seen['runs']), (1, 1))
+
+    def test_a_repository_with_a_project_gets_no_start_commit(self):
+        work = self.root / 'w2'
+        subprocess.run(['git', 'clone', '-q', str(self.remote), str(work)], check=True)
+        (work / 'pyproject.toml').write_text('[project]\nname = "mine"\n')
+        git(work, 'add', '.')
+        git(work, 'commit', '-qm', 'project')
+        git(work, 'push', '-q', 'origin', 'HEAD:main')
+        request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
+        log = git(self.remote, 'log', '--format=%s', 'gflo/issue-7-run1').split('\n')
+        self.assertEqual(log[:3], ['step three', 'step two', 'project'])
+        self.assertEqual(git(self.remote, 'show', 'gflo/issue-7-run1:pyproject.toml'), '[project]\nname = "mine"')
 
     def test_nothing_is_pushed_unless_delivered(self):
         for status in ('stopped', 'rejected', 'needs owner'):
