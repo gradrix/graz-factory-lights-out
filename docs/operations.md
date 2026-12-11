@@ -130,7 +130,7 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   `ops/factory/request.py` runs in the background on the rig under a factory GPU lease (`~/factory/changes/REPO-N/TIME/`,
   status in `status.json`, engine record in `engine/record.json`, log `request.log`): it clones `main` as `factory`
   (token from `~/.local/state/forgejo/factory-token`, passed to git through its environment), empties vault files in a
-  local-only commit, runs the request engine (`ops/factory/engine.py`: intent, plan, tested steps, final check), and on
+  local-only commit, runs the request engine (queue state in OUT/state, one per build, so builds can overlap) (`ops/factory/engine.py`: intent, plan, tested steps, final check), and on
   success replays the step commits onto the real `main` as branch `gflo/issue-N-TIME` and opens a pull request. The
   loop checks the run every round and says the outcome once: "Ready for review" with the pull request (ping "Ready to
   review"), the engine's one question for the owner (ping "Needs you"; the answer starts a new build), or stuck

@@ -115,6 +115,17 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual((url, body['title']), ('https://forge/api/v1/repos/o/r/pulls', 'o/lab#3: ' + args.title))
         self.assertTrue(body['body'].startswith('For o/lab#3. Both lines added.'))
 
+    def test_each_build_has_its_own_queue_state_so_builds_can_overlap(self):
+        seen = []
+        real = request.engine.queue_runner
+        request.engine.queue_runner = lambda state, store: seen.append(state) or real(state, store)
+        self.addCleanup(setattr, request.engine, 'queue_runner', real)
+        for name in ('run1', 'run2'):
+            args = self.args()
+            args.state, args.out = None, str(self.root / 'out' / name)
+            request.run(args, run_request=self.fake_engine(), opener=self.pr)
+        self.assertEqual(seen, [str(self.root / 'out' / 'run1' / 'state'), str(self.root / 'out' / 'run2' / 'state')])
+
     def test_a_repository_with_a_project_gets_no_start_commit(self):
         work = self.root / 'w2'
         subprocess.run(['git', 'clone', '-q', str(self.remote), str(work)], check=True)

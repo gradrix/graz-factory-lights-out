@@ -178,7 +178,7 @@ def build(args, *, run_request=None, opener=None):
             Path(args.request).read_text(), out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),
             client_for=lambda role, local: ModelWorker(local, None),
-            run_steps=engine.queue_runner(args.state, args.environment_store), add_dependencies=True)
+            run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True)
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'], error=None)
         status(out, phase='pushing')
@@ -199,7 +199,8 @@ def main(argv=None):
     r = sub.add_parser('run')
     for name in ('--repo', '--issue', '--title', '--request', '--out', '--config'):
         r.add_argument(name, required=True)
-    r.add_argument('--state', default=str(Path.home() / 'factory' / 'state'))
+    r.add_argument('--state', help='queue state directory; default OUT/state: one per build, since a state directory takes one run at a time '
+                   '(control-plane#1, 2026-12-11: a second build running at the same time found the shared one locked)')
     r.add_argument('--environment-store', default=str(Path.home() / 'gflo-bench' / 'envs'))
     r.add_argument('--api', default='https://git.ts.vpn.lmgx.site/api/v1')
     r.add_argument('--token-file', default='~/.local/state/forgejo/factory-token')
