@@ -13,7 +13,21 @@ declare -A GUARD=(
   [home-lab]='^(\.forgejo/|\.github/|\.githooks/|scripts/lint\.sh$|ansible/ansible\.cfg$|ansible/inventory|ansible/group_vars/all/vault|.*secrets?[^/]*$|.*requirements\.yml$|ansible/roles/forgejo|ansible/roles/forgejo_runner_vm/|ansible/forgejo(_runner)?\.yml$)'
   [control-plane]='^(\.forgejo/|\.github/|\.githooks/|.*secrets?[^/]*$)'
 )
+DEFAULT_GUARD='^(\.forgejo/|\.github/|\.githooks/|.*secrets?[^/]*$)'  # every other repository with the topic gflo-factory
+BOT=factory
+WORKFLOW='^\.forgejo/workflows/[^/]+\.ya?ml$'
 api() { curl -sf -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
+# A workflow the factory wrote is not sensitive when it cannot reach beyond the untrusted runner (decision 007): every job
+# runs on `untrusted`, no secret or job token is referenced and no pull_request_target trigger (it runs with the base's rights).
+confined() {  # REPO SHA PATH
+  local text; text=$(curl -sf -H "Authorization: token $TOKEN" "$API/repos/$OWNER/$1/raw/$3?ref=$2") || return 1
+  grep -q 'runs-on:' <<<"$text" || return 1
+  ! grep -E 'runs-on:' <<<"$text" | grep -qvE 'runs-on:[[:space:]]*(untrusted|\[[[:space:]]*untrusted[[:space:]]*\]|"untrusted")[[:space:]]*(#.*)?$' &&
+    ! grep -qE 'secrets\.|pull_request_target|github\.token|GITHUB_TOKEN|forgejo\.token|FORGEJO_TOKEN' <<<"$text"
+}
+for repo in $(api "$API/repos/search?q=gflo-factory&topic=true&limit=50" | jq -r --arg o "$OWNER" '.data[] | select(.owner.login == $o) | .name'); do
+  [ -n "${GUARD[$repo]:-}" ] || GUARD[$repo]=$DEFAULT_GUARD
+done
 
 for repo in "${!GUARD[@]}"; do
   api "$API/repos/$OWNER/$repo/pulls?state=open&limit=50" | jq -c '.[] | {n: .number, sha: .head.sha, by: .user.login}' |
@@ -27,6 +41,11 @@ for repo in "${!GUARD[@]}"; do
       mapfile -t -O "${#files[@]}" files <<<"$batch"; page=$((page + 1))
     done
     hits=$(printf '%s\n' "${files[@]}" | grep -E "${GUARD[$repo]}" | sort -u || true)
+    if [ "$by" = "$BOT" ] && [ -n "$hits" ]; then  # factory workflows confined to the untrusted runner pass
+      kept=""
+      while read -r f; do [[ $f =~ $WORKFLOW ]] && confined "$repo" "$sha" "$f" || kept+="$f"$'\n'; done <<<"$hits"
+      hits=$(grep -v '^$' <<<"$kept" || true)
+    fi
     if [ "$by" = "$OWNER" ] || [ -z "$hits" ]; then
       state=success; desc="no sensitive paths changed by $by"
     else

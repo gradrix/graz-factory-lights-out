@@ -185,6 +185,13 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   comment) and #5 (a new homepage probe, five hosts) applied with health checks; #6, a deliberate break (homepage moved
   off the port Caddy uses), was detected by the homepage probe 3 minutes after the apply, reverted, re-applied and
   healthy again (6 min 50 s), and the breaker paused further applies.
+- CI for factory repositories (2026-12-11): the untrusted runner VM on acer serves all of the owner's repositories
+  (home-lab `runner_scope: gradrix`, labels `docker` and `untrusted`); before, control-plane and the factory's projects
+  had no runner and their CI never ran. Checks still pending an hour after a pull request opened
+  (`GFLO_CI_WAIT_S`) are reported as stuck instead of waited for. `pathguard.sh` guards every `gflo-factory`
+  repository of the owner (default: `.forgejo/`, `.github/`, `.githooks/`, secrets files) and lets a Forgejo workflow
+  written by the factory pass when every job runs on `untrusted` and it references no secret, no job token and no
+  `pull_request_target` (decision 007); tests `tests/test_pathguard.py`.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

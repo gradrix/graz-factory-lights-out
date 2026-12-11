@@ -320,6 +320,18 @@ class IssueLoop(unittest.TestCase):
     def merges(self, calls):
         return [c for c in calls if c['method'] == 'POST' and c['url'].endswith('/pulls/9/merge')]
 
+    def test_checks_that_never_run_are_reported_after_an_hour_not_waited_for_forever(self):
+        import datetime
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'pending', 'total_count': 1}
+        self.routes['repos/o/lab/pulls/9']['created_at'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=30)).isoformat()
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])  # half an hour: still waiting
+        self.routes['repos/o/lab/pulls/9']['created_at'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat()
+        calls = self.run_loop()
+        self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['stuck'], []))
+        self.assertIn('did not run within an hour', self.posted(calls, 1)[0])
+
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()
         calls = self.run_loop()

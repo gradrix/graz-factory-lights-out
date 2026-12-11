@@ -182,6 +182,7 @@ LABAPPLY=${GFLO_LABAPPLY:-$GFLO/ops/controller/labapply.sh}
 LABAPPLY_RESULTS=${GFLO_LABAPPLY_RESULTS:-$HOME/.local/state/gflo/labapply-results}
 ROUTE=${GFLO_ROUTE:-$GFLO/ops/controller/route.sh}  # https names for deployed services (trusted, acer)
 CI_GRACE_S=${GFLO_CI_GRACE_S:-600}  # a pull request with no status after this long has no CI to wait for
+CI_WAIT_S=${GFLO_CI_WAIT_S:-3600}  # checks still pending this long after the pull request opened: reported, not merged
 deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is deployed on the rig (ops/apps/serve.py);
   # prints merged (nothing to deploy) | waiting (deploy running or just started) | live URL | deploy-failed
   local target=$1 dir=$2 out phase sha
@@ -232,7 +233,8 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   case "$(jq -r '.state // ""' <<<"$state")" in
     failure|error) echo ci-failed; return 0 ;;
     success) ;;
-    *) if [ "$count" -gt 0 ] || [ "$age" -lt "$CI_GRACE_S" ]; then echo waiting; return 0; fi ;;
+    *) if [ "$count" -gt 0 ] && [ "$age" -ge "$CI_WAIT_S" ]; then echo ci-failed; return 0; fi  # a CI that never runs
+       if [ "$count" -gt 0 ] || [ "$age" -lt "$CI_GRACE_S" ]; then echo waiting; return 0; fi ;;
   esac
   if [ "$mode" = apply ]; then  # what it would change, and a dry run of it, before anything is merged
     check=$("$LABAPPLY" check "$head" 2>>"$ERR") || { echo "review $(tail -1 <<<"${check:-the dry run failed}")"; return 0; }
@@ -327,7 +329,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
             notify default "Done: $title" "The factory built and merged $repo#$n." "$pr"
           log "$repo#$n merged $pr"; return 0 ;;
         ci-failed)
-          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed, so I did not merge it. Reply here to have the factory try again." && {
+          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed or did not run within an hour, so I did not merge it. Reply here to have the factory try again." && {
             add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Checks failed on the factory's pull request for $repo#$n." "$pr"; }
           log "$repo#$n checks failed on $pr"; return 0 ;;
       esac
