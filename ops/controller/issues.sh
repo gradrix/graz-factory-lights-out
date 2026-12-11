@@ -263,6 +263,17 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   esac | tee "$result"
 }
 
+AUTO_ATTEMPTS=${GFLO_AUTO_ATTEMPTS:-2}  # further attempts the factory starts on its own per owner message, before asking
+retries() { jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$1"; }
+autoretry() {  # REPO N COMMENTS WHAT DETAILS: another attempt on its own (owner 2026-12-11: fewer stops, different
+  # tries, each knowing what failed before; request.py hands the earlier runs to the planner). 1 when the budget is spent.
+  local used; used=$(retries "$3")
+  [ "$used" -lt "$AUTO_ATTEMPTS" ] || return 1
+  comment "$1" "$2" retry "$4 I'm trying again on my own with a different approach (attempt $((used + 2)) of $((AUTO_ATTEMPTS + 1))). What failed:"$'\n\n```\n'"$(tail -c 1500 <<<"$5")"$'\n```' || return 0
+  log "$1#$2 trying again on its own ($((used + 2)) of $((AUTO_ATTEMPTS + 1)))"
+}
+tried() { local used; used=$(retries "$1"); [ "$used" -gt 0 ] && echo " I tried $((used + 1)) times on my own; what each attempt ran into is above." || true; }
+
 change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
   # The first round starts ops/factory/request.py (engine → branch → pull request) under a factory GPU lease and says
   # so once (`building`, carrying the run id); later rounds read the run's status and report its outcome once.
@@ -336,13 +347,9 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
         deploy-failed)
           local why; why=$(rig "jq -r '.error // empty' $dir/deploy/status.json 2>/dev/null | tail -c 1500" 2>/dev/null) || why=""
           [ -n "$why" ] || why=$(rig "tail -c 1200 $dir/deploy/log" 2>/dev/null) || why=""
-          if [ "$(jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$comments")" = 0 ]; then
-            # the first failed deploy since the owner last spoke: the factory fixes it on its own, with the error in hand
-            comment "$repo" "$n" retry "I built and merged $pr, but deploying it failed (the previous version, if any, stays live). I'm fixing that on my own now; the error:"$'\n\n```\n'"$why"$'\n```' &&
-              log "$repo#$n deploy failed, fixing it"; return 0
-          fi
-          comment "$repo" "$n" stuck "I built and merged $pr, but deploying it failed again after my own fix, so the previous version (if any) stays live. Reply here to have the factory try again."$'\n\n<details><summary>Technical details</summary>\n\n```\n'"$why"$'\n```\n</details>' && {
-            add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Deploying the factory's change for $repo#$n failed twice." "$link"; }
+          autoretry "$repo" "$n" "$comments" "I built and merged $pr, but deploying it failed (the previous version, if any, stays live)." "$why" && return 0
+          comment "$repo" "$n" stuck "I built and merged $pr, but deploying it failed, so the previous version (if any) stays live.$(tried "$comments") Reply here to have the factory try again."$'\n\n<details><summary>Technical details</summary>\n\n```\n'"$why"$'\n```\n</details>' && {
+            add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Deploying the factory's change for $repo#$n failed." "$link"; }
           log "$repo#$n deploy failed"; return 0 ;;
         waiting) log "$repo#$n $pr waiting for its checks"; return 0 ;;
         merged)
@@ -350,7 +357,14 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
             notify default "Done: $title" "The factory built and merged $repo#$n." "$pr"
           log "$repo#$n merged $pr"; return 0 ;;
         ci-failed)
-          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed or did not run within an hour, so I did not merge it. Reply here and I'll check it again (and build anew if it still fails)."$'\n\n'"<sub>gflo:checks · run \`$id\`</sub>" && {
+          local where_pr=${pr#*//*/} checks; where_pr=${where_pr%/pulls/*}
+          checks=$(api "$API/repos/$where_pr/pulls/${pr##*/}" | jq -r .head.sha | { read -r sha; api "$API/repos/$where_pr/commits/$sha/status"; } |
+            jq -r '.statuses[]? | select(.status != "success") | "\(.context): \(.status) \(.description // "")"') || checks=""
+          if autoretry "$repo" "$n" "$comments" "I built this and opened $pr, but its checks failed or did not run within an hour, so I closed it unmerged." "${checks:-no checks reported}"; then
+            as_bot -X PATCH "$API/repos/$where_pr/pulls/${pr##*/}" -d '{"state": "closed"}' >/dev/null || log "$repo#$n could not close $pr"
+            return 0
+          fi
+          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed or did not run within an hour, so I did not merge it.$(tried "$comments") Reply here and I'll check it again (and build anew if it still fails)."$'\n\n'"<sub>gflo:checks · run \`$id\`</sub>" && {
             add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Checks failed on the factory's pull request for $repo#$n." "$pr"; }
           log "$repo#$n checks failed on $pr"; return 0 ;;
       esac
@@ -370,6 +384,9 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
         *) text="The build stopped before it finished, so nothing was proposed." ;;
       esac
       local tail; tail=$( { jq -r '.error // empty' <<<"$status"; rig "tail -c 600 $dir/request.log" 2>/dev/null; } | tail -c 800)
+      local evidence; evidence=$(jq -r '[(.final.summary // empty), ((.repairs // [])[] | "repair: " + (.diagnosis // ""))] | join("\n")' <<<"$(rig "cat $dir/engine/record.json" 2>/dev/null || echo '{}')" 2>/dev/null) || evidence=""
+      autoretry "$repo" "$n" "$comments" "$text" "$evidence"$'\n'"$tail" && return 0
+      text="$text$(tried "$comments")"
       if comment "$repo" "$n" stuck "$text Reply here to retry; details that narrow the request help."$'\n\n<details><summary>Technical details</summary>\n\n'"Run \`$id\`, $outcome."$'\n\n```\n'"$tail"$'\n```\n</details>' ; then  # no ping for a lost note (QA 23c F4)
         add_label "$repo" "$n" stuck
         notify high "Needs you: $title" "The factory could not build $repo#$n. Reply in the thread to retry." "$link"

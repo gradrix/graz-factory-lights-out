@@ -205,6 +205,14 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   `CONTROL_PLANE_BIND=127.0.0.1`; staging caught it, nothing live changed). The engine runs the deploy's own deploy.json
   check (`engine.deploy_problem`, serve.py `manifest`) before its final check; a refusal is repaired like a final
   rejection (control-plane PR 8 sent `health` as an object). A rebuild's request carries the factory's stuck notes too.
+- Fewer stops (owner 2026-12-11: "retry a few times with different tries, keeping what was tried and how it failed"):
+  every failure of a change (build stopped, rejected or died, checks failed, deploy failed) starts another attempt on
+  its own, up to `GFLO_AUTO_ATTEMPTS` (2) more per owner message: a quiet `retry` note in the thread carries the
+  failure (no page), a failed pull request is closed first; only when the budget is spent is the issue stuck, with
+  one page saying how many attempts were made. Each new build gets the earlier runs of the same request
+  (`request.py earlier_attempts`: plan, repair diagnoses, failed steps, unmet criteria, deploy error, last 4 runs)
+  as `earlier_attempts`: the planner must say in `different` what it does differently, a plan equal to an earlier
+  one is refused (`engine.check_different`), and repairs see them too. An owner message gives a fresh budget.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

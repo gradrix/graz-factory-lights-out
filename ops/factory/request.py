@@ -134,6 +134,35 @@ def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     return '\n'.join(lines)
 
 
+def earlier_attempts(out, limit=4):
+    """The latest LIMIT earlier runs of the same request (sibling run directories of OUT), each as what was tried and how
+    it failed: the next attempt is told not to repeat them (owner 2026-12-11: retry with different tries, keeping what
+    was tried and how it failed)."""
+    out, attempts = Path(out), []
+    runs = sorted((p for p in out.parent.iterdir() if p.is_dir() and p.name.isdigit() and p != out), key=lambda p: int(p.name))
+    for run in runs[-limit:]:
+        def read(*parts):
+            try:
+                return json.loads(run.joinpath(*parts).read_text())
+            except (OSError, ValueError):
+                return {}
+        record, state, deploy = read('engine', 'record.json'), read('status.json'), read('deploy', 'status.json')
+        if not record and not state:
+            continue
+        final, outcome = record.get('final') or {}, record.get('outcome') or {}
+        failed = {k: v.get('acceptance') or v.get('status') for k, v in ((record.get('steps') or {}).get('done') or {}).items()
+                  if not v.get('commit')}
+        attempt = {'run': run.name, 'outcome': state.get('outcome') or record.get('status') or state.get('phase'),
+                   'plan': [s['objective'][:300] for s in (record.get('plan') or {}).get('steps', []) if s.get('id') != engine.E2E_ID],
+                   'repairs': [r.get('diagnosis') for r in record.get('repairs', [])],
+                   'failed_steps': failed, 'stopped_at': outcome.get('stopped_at'),
+                   'unmet': [f"{c.get('criterion')}: {c.get('evidence')}" for c in final.get('criteria', []) if not c.get('met')],
+                   'error': state.get('error'), 'pull_request': state.get('pr'),
+                   'deploy': (deploy.get('error') or deploy.get('phase') or '')[-800:] or None}
+        attempts.append({k: v for k, v in attempt.items() if v})
+    return attempts
+
+
 def remember(ledger, args, out, result):
     """One line per finished run in LEDGER (the factory's memory across runs: what failed and why, what repairs found),
     read by ops/factory/improve.py to propose fixes to the factory itself."""
@@ -178,7 +207,8 @@ def build(args, *, run_request=None, opener=None):
             Path(args.request).read_text(), out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),
             client_for=lambda role, local: ModelWorker(local, None),
-            run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True)
+            run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True,
+            earlier=earlier_attempts(out))
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'], error=None)
         status(out, phase='pushing')

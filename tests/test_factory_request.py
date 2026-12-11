@@ -197,6 +197,40 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual(git(self.remote, 'branch', '--list', 'gflo/*'), '')
         self.assertEqual(self.pr.calls, [])
 
+    def test_earlier_runs_of_the_same_request_are_summarised_for_the_next_attempt(self):
+        runs = self.root / 'changes' / 'o-lab-1'
+        for name, record, state, deploy in [
+                ('100', {'status': 'rejected', 'plan': {'steps': [{'id': 'a', 'objective': 'add a'}, {'id': 'end-to-end', 'objective': 'e2e'}]},
+                         'final': {'criteria': [{'criterion': 'shows b', 'met': False, 'evidence': 'no b'}]},
+                         'repairs': [{'diagnosis': 'b never wired'}]}, {'phase': 'done', 'outcome': 'rejected'}, None),
+                ('200', {'status': 'delivered', 'plan': {'steps': [{'id': 'b', 'objective': 'add b'}]}},
+                 {'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git/x/pulls/8'}, {'phase': 'failed', 'error': 'health must be a path'}),
+                ('.stopped-150', {'status': 'stopped'}, {}, None)]:
+            (runs / name / 'engine').mkdir(parents=True)
+            (runs / name / 'engine' / 'record.json').write_text(json.dumps(record))
+            (runs / name / 'status.json').write_text(json.dumps(state))
+            if deploy:
+                (runs / name / 'deploy').mkdir()
+                (runs / name / 'deploy' / 'status.json').write_text(json.dumps(deploy))
+        (runs / '300').mkdir()
+        attempts = request.earlier_attempts(runs / '300')
+        self.assertEqual([a['run'] for a in attempts], ['100', '200'])  # oldest first, the current and set-aside runs left out
+        self.assertEqual(attempts[0], {'run': '100', 'outcome': 'rejected', 'plan': ['add a'], 'repairs': ['b never wired'],
+                                       'unmet': ['shows b: no b']})
+        self.assertEqual((attempts[1]['deploy'], attempts[1]['pull_request']), ('health must be a path', 'https://git/x/pulls/8'))
+
+    def test_the_engine_is_handed_the_earlier_runs_of_the_request(self):
+        earlier = self.root / 'out' / '5' / 'engine'
+        earlier.mkdir(parents=True)
+        (earlier / 'record.json').write_text(json.dumps({'status': 'stopped', 'outcome': {'stopped_at': 'parse'}}))
+        seen = {}
+
+        def engine_seeing(text, repo, out, **kw):
+            seen.update(kw)
+            return self.fake_engine()(text, repo, out, **kw)
+        request.run(self.args(), run_request=engine_seeing, opener=self.pr)
+        self.assertEqual(seen['earlier'], [{'run': '5', 'outcome': 'stopped', 'stopped_at': 'parse'}])
+
     def test_the_token_never_appears_in_a_command_line(self):
         argv, real = [], subprocess.run
 

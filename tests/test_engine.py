@@ -33,7 +33,7 @@ class FakeModel:
 
     def request(self, path, body, timeout=None):
         system = body['messages'][0]['content']
-        stage = {engine.INTENT: 'intent', engine.PLAN: 'plan', engine.REPAIR: 'repair'}.get(system, 'final')
+        stage = {engine.INTENT: 'intent', engine.REPAIR: 'repair'}.get(system) or ('plan' if system.startswith(engine.PLAN) else 'final')
         self.log.append((stage, body['model'], body['reasoning_effort']))
         self.bodies.append((stage, body))
         answer = self.answers[stage]
@@ -272,6 +272,35 @@ class Engine(unittest.TestCase):
             self.assertIn(why, engine.deploy_problem(self.repo))
         (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '0.0.0.0'}}))
         self.assertIsNone(engine.deploy_problem(self.repo))
+
+    def test_earlier_attempts_reach_the_planner_which_must_differ_and_never_repeat_one(self):
+        earlier = [{'run': '1', 'outcome': 'rejected', 'plan': ['add parse', 'add store', 'add show'],
+                    'unmet': ['notes.txt names show: missing']}]
+        again = dict(PLAN)  # the failed plan again, and without saying what differs: refused twice, so the build stops
+        self.answers['plan'] = [again, again]
+        with self.assertRaises(engine.EngineError):
+            engine.run_request('List the parts in the notes.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                               client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                               run_steps=self.run_steps(), earlier=earlier)
+        plan_call = next(b for s, b in self.bodies if s == 'plan')
+        self.assertIn('Do not repeat an approach that failed', plan_call['messages'][0]['content'])
+        self.assertEqual(json.loads(plan_call['messages'][1]['content'])['earlier_attempts'], earlier)
+        self.assertIn('"different" must say', self.bodies[-1][1]['messages'][-1]['content'])
+        self.assertEqual(engine.check_different(dict(PLAN, different='wire show first'), earlier)[:27], 'this plan repeats attempt 1')
+        other = {'steps': [{'id': 'show', 'objective': 'add show first'}], 'different': 'show first'}
+        self.assertIsNone(engine.check_different(other, earlier))
+        self.assertIsNone(engine.check_different(PLAN, []))  # a first attempt is free
+
+    def test_a_repair_sees_the_earlier_attempts_too(self):
+        earlier = [{'run': '1', 'outcome': 'stopped', 'plan': ['add everything'], 'stopped_at': 'everything'}]
+        self.answers['plan'] = dict(PLAN, different='three small steps instead of one')
+        self.answers['repair'] = {'diagnosis': 'x', 'action': 'retry', 'steps': [{'id': 'again', 'objective': 'add show'}]}
+        record = engine.run_request('List the parts in the notes.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(['accepted', 'accepted', 'exhausted']), earlier=earlier)
+        self.assertEqual(record['earlier'], earlier)
+        evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
+        self.assertEqual(evidence['earlier_attempts'], earlier)
 
     def test_the_final_check_sees_the_code_before_assets_and_is_told_what_did_not_fit(self):
         (self.repo / 'z.py').write_text('')

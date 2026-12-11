@@ -75,6 +75,30 @@ Steps cannot change dependency manifests (pyproject.toml, requirements*.txt): li
 package the whole change needs that the project does not declare yet (at most %d; [] when none; prefer the standard
 library); they are added before the first step. A last step that adds an end-to-end test running the program as its
 user would is appended automatically: do not plan one.""" % (MAX_STEPS, MAX_DEPENDENCIES)
+PLAN_AGAIN = """
+
+"earlier_attempts" lists earlier attempts at this same request and how each failed (plan, repairs, failed steps,
+unmet criteria, deploy errors). Do not repeat an approach that failed: find the cause in their evidence and plan
+around it, and add "different": one or two sentences on what this plan does differently and why that avoids the
+earlier failures."""
+
+
+def same_plan(objectives):
+    return {re.sub(r'\s+', ' ', o.lower()).strip()[:300] for o in objectives}
+
+
+def check_different(answer, earlier):
+    """With EARLIER attempts, a plan must say how it differs and must not be one of theirs again."""
+    if not earlier:
+        return None
+    if not str(answer.get('different', '')).strip():
+        return '"different" must say what this plan does differently from the earlier attempts'
+    mine = same_plan(s.get('objective', '') for s in answer.get('steps', []) if s.get('id') != E2E_ID)
+    for attempt in earlier:
+        if attempt.get('plan') and same_plan(attempt['plan']) == mine:
+            return (f'this plan repeats attempt {attempt.get("run")}, which ended {attempt.get("outcome")}: '
+                    'choose a different approach')
+    return None
 
 FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
 criteria and the full patch (file by file; "omitted_files" names files too large to show). Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
@@ -271,7 +295,8 @@ owner must decide something), "steps": the steps still to do for retry and repla
 used before, "objective": a self-contained instruction that avoids the failure}, "dependencies": PyPI requirement
 strings the remaining work needs that are not declared yet (may be empty), "question": for ask only}. Steps cannot edit
 dependency manifests (pyproject.toml, requirements*.txt): declare packages in "dependencies". Prefer fixing over
-asking; smaller steps fail less.""" % MAX_STEPS
+asking; smaller steps fail less. "earlier_attempts", when given, are earlier runs of the same request that failed as
+described: avoid their approaches.""" % MAX_STEPS
 MAX_REPAIRS = 2  # repair rounds per request before the owner hears that it stopped
 LOG_TAIL = 6000  # characters of the failed step's log shown to the repair
 
@@ -351,17 +376,21 @@ class Record:
             events.write(json.dumps({'at': round(time.time(), 3), 'stage': stage, **fields}) + '\n')
 
 
-def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False):
+def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=()):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
     RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
     the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
-    that needs them stops with a question for the owner."""
+    that needs them stops with a question for the owner. EARLIER: earlier attempts at the same request
+    (request.py earlier_attempts), shown to the planner and to repairs so a new attempt does not repeat a failed one."""
     repo = Path(repo).resolve()
     record = Record(out)
     if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
         raise EngineError(f'{record.path} belongs to another request; use a new --out directory')
     if 'request' not in record.data:
         record.save('request', text, repo=str(repo), status='started')
+    if earlier and 'earlier' not in record.data:
+        record.save('earlier', list(earlier))
+    earlier = record.data.get('earlier', [])
     slots = modes.resolve(config, registry)
     for role in ('intent', 'planner', 'coder', 'qa'):
         if slots[role].kind == 'hosted':
@@ -383,8 +412,9 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
     if 'plan' not in record.data:
         client, local = role('planner')
         brief = {k: intent[k] for k in ('objective', 'acceptance', 'out_of_scope') if k in intent}
-        plan = ask_json(client, local, PLAN, json.dumps({'change': brief, 'files': tree(repo)}),
-                        lambda a: check_plan(a) or package_problems([d.strip() for d in a.get('dependencies', [])]), 'plan')
+        plan = ask_json(client, local, PLAN + (PLAN_AGAIN if earlier else ''),
+                        json.dumps({'change': brief, 'files': tree(repo), **({'earlier_attempts': earlier} if earlier else {})}),
+                        lambda a: check_plan(a) or check_different(a, earlier) or package_problems([d.strip() for d in a.get('dependencies', [])]), 'plan')
         # every change ends with a test that runs it as its user would (control-plane#1: the final check read the
         # code and accepted, and the main page's API returned a server error when the app was started)
         plan['steps'] = [s for s in plan['steps'] if s['id'] != E2E_ID] + [
@@ -469,7 +499,8 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
         evidence = {'change': {k: intent[k] for k in ('objective', 'acceptance') if k in intent},
                     'plan': record.data['plan']['steps'], 'accepted': accepted, **extra,
                     'earlier_repairs': [{k: r[k] for k in ('failed_step', 'diagnosis', 'action')} for r in repairs],
-                    'files': tree(integration if integration.exists() else repo)}
+                    'files': tree(integration if integration.exists() else repo),
+                    **({'earlier_attempts': earlier} if earlier else {})}
         used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
         client, local = role('planner')
         answer = ask_json(client, local, REPAIR, json.dumps(evidence), lambda a: check_repair(a, used) or (

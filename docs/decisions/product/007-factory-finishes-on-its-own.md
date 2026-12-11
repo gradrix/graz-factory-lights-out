@@ -42,3 +42,11 @@ The rig is the canary tier: factory-built services never run on node-1 (Forgejo,
 
 control-plane#1 (2026-12-11): 10 factory steps, final check accepted, 71 tests passed, yet `/api/services` returned
 500 when the app was started without backing systems. Hence condition 2 before any merge without the owner.
+
+## Update 2026-12-11 evening: fewer stops
+
+Owner: the factory got stuck too easily; it should try again several times with different approaches, each knowing
+what was tried before and how it failed. Decision (Claude, under the owner's "do everything that is needed"): every
+failure of a change starts another attempt on its own, up to 2 more per owner message, each attempt handed the
+earlier runs and required to plan differently; the owner is paged once, when the budget is spent. Next: the last
+attempt goes to a stronger planner (the hybrid master), and repairs may search the web for an error (research zone).

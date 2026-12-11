@@ -123,7 +123,8 @@ class IssueLoop(unittest.TestCase):
                    FORGEJO_API='https://git.example/api/v1', FORGEJO_TOKEN_FILE=str(self.fake / 'token'),
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'),
-                   GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'))
+                   GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
+                   GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'))  # 0: what the owner hears once the budget is spent
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.routes = json.loads((self.fake / 'routes.json').read_text())
@@ -269,6 +270,7 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
 
     def test_a_merged_service_is_deployed_and_said_live_once_or_reported_when_its_deploy_fails(self):
+        self.auto_attempts = '1'
         import datetime
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
         self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
@@ -304,11 +306,11 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('deploying it failed', (self.fake / 'request.txt').read_text())
         calls = self.run_loop()  # that build delivers and its deploy fails again: now the owner is asked
         self.assertEqual(self.kinds(calls, 2), ['stuck'])
-        self.assertIn('failed again after my own fix', self.posted(calls, 2)[0])
+        self.assertIn('I tried 2 times on my own', self.posted(calls, 2)[0])
         self.assertEqual(len(self.pings(calls)), 1)
         self.routes['repos/o/lab/issues/2/comments'].append({'user': {'login': 'o'}, 'body': 'try again'})
         self.run_loop()  # the owner's rebuild sees why the last deploy failed
-        self.assertIn('failed again after my own fix', (self.fake / 'request.txt').read_text())
+        self.assertIn('I tried 2 times on my own', (self.fake / 'request.txt').read_text())
 
     def test_a_service_whose_route_fails_is_still_reported_live_on_its_mesh_address(self):
         import datetime
@@ -400,6 +402,42 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/lab/compare/abc1234...abc'] = {'total_commits': 0, 'files': []}  # abc is an ancestor
         self.routes['repos/o/lab/compare/abc...abc1234'] = {'total_commits': 2, 'files': [{'filename': 'app.py'}]}
         self.assertEqual(self.merges(self.run_loop()), [])
+
+    def test_failures_are_tried_again_on_their_own_twice_then_the_owner_hears_once_with_every_attempt(self):
+        self.auto_attempts = '2'
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        builds = lambda: sum('request.py run' in l for l in self.rig_log().splitlines())
+        self.change({'phase': 'done', 'outcome': 'rejected'}, record={'summary': 'The dimmer is missing.'})
+        calls = self.run_loop()  # attempt 1 rejected: a quiet retry note, no page
+        self.assertEqual((self.kinds(calls, 1), self.pings(calls)), (['retry'], []))
+        self.assertIn('attempt 2 of 3', self.posted(calls, 1)[0])
+        self.assertEqual(self.kinds(self.run_loop(), 1), ['building'])
+        self.assertEqual(builds(), 2)
+        self.assertIn('The dimmer is missing.', (self.fake / 'request.txt').read_text())  # the next attempt knows why
+        calls = self.run_loop()  # attempt 2 rejected too
+        self.assertIn('attempt 3 of 3', self.posted(calls, 1)[0])
+        self.run_loop()
+        calls = self.run_loop()  # attempt 3: the budget is spent, the owner hears once
+        self.assertEqual(self.kinds(calls, 1), ['stuck'])
+        self.assertIn('I tried 3 times on my own', self.posted(calls, 1)[0])
+        self.assertEqual(len(self.pings(calls)), 1)
+        self.assertEqual((builds(), self.kinds(self.run_loop(), 1)), (3, []))
+        self.routes['repos/o/lab/issues/1/comments'].append({'user': {'login': 'o'}, 'body': 'try the other switch'})
+        calls = self.run_loop()  # an owner message gives a fresh budget
+        self.assertEqual((self.kinds(calls, 1), builds()), (['building'], 4))
+
+    def test_a_failed_check_closes_the_pull_request_and_tries_again_with_the_failing_checks(self):
+        self.auto_attempts = '1'
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'failure', 'total_count': 1,
+                                                             'statuses': [{'context': 'CI / test', 'status': 'failure', 'description': 'pytest failed'}]}
+        calls = self.run_loop()
+        self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['retry'], []))
+        self.assertIn('CI / test: failure pytest failed', self.posted(calls, 1)[0])
+        closed = [json.loads(c['data']) for c in calls if c['method'] == 'PATCH' and c['url'].endswith('/repos/o/lab/pulls/9')]
+        self.assertEqual(closed, [{'state': 'closed'}])
 
     def test_a_lab_change_is_dry_run_merged_applied_and_said_done_once(self):
         self.lab_change()
