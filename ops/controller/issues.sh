@@ -409,6 +409,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
           since=$(api "$API/repos/$where_pr/git/commits/$head_sha" | jq -r '.commit.committer.date // empty') || since=""
           [ -z "$since" ] || since=$(date -d "$since" +%s 2>/dev/null) || since=""  # (date -d "" would be midnight)
           [ -z "$since" ] || checks="$checks"$'\n\n'"$(ci_log "$where_pr" "$since")"  # what failed, for the next attempt
+          ssh -o BatchMode=yes "$RIG" "cat > $dir/checks.txt" <<<"$checks" || true  # kept with the run: later attempts read it
           if autoretry "$repo" "$n" "$comments" "I built this and opened $pr, but its checks failed or did not run within an hour, so I closed it unmerged." "${checks:-no checks reported}"; then
             as_bot -X PATCH "$API/repos/$where_pr/pulls/${pr##*/}" -d '{"state": "closed"}' >/dev/null || log "$repo#$n could not close $pr"
             return 0

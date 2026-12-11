@@ -168,6 +168,7 @@ def earlier_attempts(out, limit=4):
             except (OSError, ValueError):
                 return {}
         record, state, deploy = read('engine', 'record.json'), read('status.json'), read('deploy', 'status.json')
+        checks = (run / 'checks.txt').read_text(errors='replace')[-1500:] if (run / 'checks.txt').is_file() else None
         if not record and not state:
             continue
         final, outcome = record.get('final') or {}, record.get('outcome') or {}
@@ -179,7 +180,7 @@ def earlier_attempts(out, limit=4):
                    'failed_steps': failed, 'stopped_at': outcome.get('stopped_at'),
                    'unmet': [f"{c.get('criterion')}: {c.get('evidence')}" for c in final.get('criteria', []) if not c.get('met')],
                    'error': state.get('error'), 'pull_request': state.get('pr'),
-                   'deploy': (deploy.get('error') or deploy.get('phase') or '')[-800:] or None}
+                   'deploy': (deploy.get('error') or deploy.get('phase') or '')[-800:] or None, 'checks': checks}
         attempts.append({k: v for k, v in attempt.items() if v})
     return attempts
 

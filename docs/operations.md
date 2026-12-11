@@ -211,7 +211,8 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   failure (no page; for failed checks, the failing lines of the CI log, read from Forgejo's log store on node-1 since
   its API serves no logs), a failed pull request is closed first; only when the budget is spent is the issue stuck, with
   one page saying how many attempts were made. Each new build gets the earlier runs of the same request
-  (`request.py earlier_attempts`: plan, repair diagnoses, failed steps, unmet criteria, deploy error, last 4 runs)
+  (`request.py earlier_attempts`: plan, repair diagnoses, failed steps, unmet criteria, deploy error, failed checks
+  with their CI log lines kept as `checks.txt` in the run, last 4 runs)
   as `earlier_attempts`: the planner must say in `different` what it does differently, a plan equal to an earlier
   one is refused (`engine.check_different`), and repairs see them too. An owner message gives a fresh budget. A run
   whose process vanished without an outcome (the rig's WSL restarted under two builds at 21:42) carries on in the same

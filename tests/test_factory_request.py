@@ -214,12 +214,14 @@ class IssueToPR(unittest.TestCase):
             if deploy:
                 (runs / name / 'deploy').mkdir()
                 (runs / name / 'deploy' / 'status.json').write_text(json.dumps(deploy))
+        (runs / '200' / 'checks.txt').write_text('CI / test: failure\nFAILED test_x - assert 403 == 200\n')
         (runs / '300').mkdir()
         attempts = request.earlier_attempts(runs / '300')
         self.assertEqual([a['run'] for a in attempts], ['100', '200'])  # oldest first, the current and set-aside runs left out
         self.assertEqual(attempts[0], {'run': '100', 'outcome': 'rejected', 'plan': ['add a'], 'repairs': ['b never wired'],
                                        'unmet': ['shows b: no b']})
         self.assertEqual((attempts[1]['deploy'], attempts[1]['pull_request']), ('health must be a path', 'https://git/x/pulls/8'))
+        self.assertIn('assert 403 == 200', attempts[1]['checks'])
 
     def test_the_engine_is_handed_the_earlier_runs_of_the_request(self):
         earlier = self.root / 'out' / '5' / 'engine'
