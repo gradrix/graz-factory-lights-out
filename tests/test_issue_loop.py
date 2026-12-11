@@ -216,6 +216,52 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Ready to review: Control plane')])
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
 
+    def test_with_the_automerge_topic_a_passing_pull_request_is_merged_and_said_done_once(self):
+        import datetime
+        self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-factory', 'gflo-automerge']}
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        pull = {'merged': False, 'state': 'open', 'user': {'login': 'factory'}, 'head': {'sha': 'abc'}, 'title': '#1: Control plane', 'created_at': now}
+        self.routes['repos/o/lab/pulls/9'] = pull
+        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'pending', 'total_count': 1}
+        calls = self.run_loop()  # checks still running: nothing merged, nothing said
+        self.assertEqual((self.kinds(calls, 1), self.pings(calls)), ([], []))
+        self.assertFalse(any(c['url'].endswith('/merge') for c in calls))
+        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        calls = self.run_loop()
+        merge = [json.loads(c['data']) for c in calls if c['method'] == 'POST' and c['url'].endswith('/repos/o/lab/pulls/9/merge')]
+        self.assertEqual([(m['Do'], m['force_merge']) for m in merge], [('merge', True)])
+        self.assertEqual(self.kinds(calls, 1), ['reply'])
+        self.assertIn('Done: built, tested and merged https://git.example/o/lab/pulls/9', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Done: Control plane')])
+        self.routes['repos/o/lab/pulls/9'] = dict(pull, merged=True, state='closed')
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])
+
+    def test_failed_checks_or_someone_elses_pull_request_are_never_merged(self):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
+        self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/pulls/9'] = {'merged': False, 'state': 'open', 'user': {'login': 'mallory'}, 'head': {'sha': 'abc'},
+                                              'title': 't', 'created_at': old}
+        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        calls = self.run_loop()
+        self.assertFalse(any(c['url'].endswith('/merge') for c in calls))
+        self.assertIn('Ready for review', self.posted(calls, 1)[0])
+        self.issue(2, 'Other', 'x', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
+        self.routes['repos/o/lab/pulls/9']['user'] = {'login': 'factory'}
+        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'failure', 'total_count': 1}
+        calls = self.run_loop()
+        self.assertFalse(any(c['url'].endswith('/merge') for c in calls))
+        self.assertEqual(self.kinds(calls, 2), ['stuck'])
+        self.assertIn('its checks failed', self.posted(calls, 2)[0])
+
     def test_a_question_before_building_needs_the_owner_and_their_answer_starts_a_new_build(self):
         self.issue(4, 'Add a page', 'A page.', ['factory', 'change'])
         self.run_loop()

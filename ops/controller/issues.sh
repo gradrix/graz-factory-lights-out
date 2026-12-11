@@ -160,7 +160,7 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
   [ -n "$target" ] || { comment "$repo" "$n" stuck "Every repository name I tried for this (\`$base\` to \`$base-9\`) is taken. Add a line \"### Repository name\" with a free name and the name on the next line, then reply here." && add_label "$repo" "$n" stuck; return 0; }
   # set up every round until the build starts (each call is idempotent), so an interrupted setup completes
   if ! jq -e '[.[].kind] | index("building")' <<<"$comments" >/dev/null; then
-    api -X PUT "$API/repos/$target/topics" -d '{"topics":["gflo-factory"]}' >/dev/null &&
+    api -X PUT "$API/repos/$target/topics" -d '{"topics":["gflo-factory","gflo-automerge"]}' >/dev/null &&
     api -X PUT "$API/repos/$target/collaborators/$BOT" -d '{"permission":"write"}' >/dev/null || { log "$repo#$n could not set up $target"; return 0; }
     for l in "${PROJECT_LABELS[@]}"; do
       api -X POST "$API/repos/$target/labels" -d "{\"name\":\"${l%:*}\",\"color\":\"#${l#*:}\"}" >/dev/null 2>&1 || true
@@ -174,6 +174,30 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
         required_approvals: 1}')" >/dev/null || { log "$repo#$n could not protect $target"; return 0; }
   fi
   change "$repo" "$n" "$it" "$comments" "$title" "$link" "$target"
+}
+
+AUTOMERGE_TOPIC=gflo-automerge
+CI_GRACE_S=${GFLO_CI_GRACE_S:-600}  # a pull request with no status after this long has no CI to wait for
+finish() {  # REPO N TITLE LINK PR SUMMARY: merge a factory pull request on its own (owner 2026-12-11) when the target
+  # repository carries the topic gflo-automerge and the pull request's checks passed; prints merged|waiting|ci-failed|review
+  local repo=$1 n=$2 pr=$5 target idx info head state count age
+  target=$(sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pulls/[0-9]+$#\1#' <<<"$pr"); idx=${pr##*/}
+  [[ $target =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $idx =~ ^[0-9]+$ ]] || { echo review; return 0; }
+  api "$API/repos/$target/topics" | jq -e --arg t "$AUTOMERGE_TOPIC" '.topics | index($t)' >/dev/null || { echo review; return 0; }
+  info=$(api "$API/repos/$target/pulls/$idx") || { echo waiting; return 0; }
+  [ "$(jq -r .merged <<<"$info")" = true ] && { echo merged; return 0; }
+  [ "$(jq -r '.user.login' <<<"$info")" = "$BOT" ] && [ "$(jq -r .state <<<"$info")" = open ] || { echo review; return 0; }
+  head=$(jq -r .head.sha <<<"$info")
+  state=$(api "$API/repos/$target/commits/$head/status") || { echo waiting; return 0; }
+  count=$(jq -r '.total_count // 0' <<<"$state"); age=$(( $(date +%s) - $(date -d "$(jq -r .created_at <<<"$info")" +%s) ))
+  case "$(jq -r '.state // ""' <<<"$state")" in
+    failure|error) echo ci-failed; return 0 ;;
+    success) ;;
+    *) if [ "$count" -gt 0 ] || [ "$age" -lt "$CI_GRACE_S" ]; then echo waiting; return 0; fi ;;
+  esac
+  api -X POST "$API/repos/$target/pulls/$idx/merge" -d "$(jq -n --arg t "$(jq -r .title <<<"$info")" \
+    '{Do: "merge", MergeTitleField: $t, force_merge: true, delete_branch_after_merge: true}')" >/dev/null || { echo waiting; return 0; }
+  echo merged
 }
 
 change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
@@ -216,6 +240,17 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   case $outcome in
     delivered)
       pr=$(jq -r .pr <<<"$status")
+      case $(finish "$repo" "$n" "$title" "$link" "$pr") in
+        waiting) log "$repo#$n $pr waiting for its checks"; return 0 ;;
+        merged)
+          comment "$repo" "$n" reply "Done: built, tested and merged $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Its checks passed, so the factory merged it (this repository has the topic \`$AUTOMERGE_TOPIC\`). Reply here if something should change." &&
+            notify default "Done: $title" "The factory built and merged $repo#$n." "$pr"
+          log "$repo#$n merged $pr"; return 0 ;;
+        ci-failed)
+          comment "$repo" "$n" stuck "I built this and opened $pr, but its checks failed, so I did not merge it. Reply here to have the factory try again." && {
+            add_label "$repo" "$n" stuck; notify high "Needs you: $title" "Checks failed on the factory's pull request for $repo#$n." "$pr"; }
+          log "$repo#$n checks failed on $pr"; return 0 ;;
+      esac
       comment "$repo" "$n" reply "Ready for review: $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Merge it to accept, or close it and say here what should change. Messages written here while it was building did not reach this build; repeat them in a new comment if they still apply." &&
         notify default "Ready to review: $title" "The factory opened a pull request for $repo#$n." "$pr"
       log "$repo#$n delivered $pr" ;;

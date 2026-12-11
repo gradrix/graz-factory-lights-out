@@ -147,6 +147,11 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   running program can show; failures are fixed in the code (control-plane#1: the final check read the code and
   accepted, and `/api/services` returned 500 when the app was started). Packages the factory declares must exist on
   PyPI with a first release at least 90 days old (`package_problems`); otherwise the planner chooses again.
+- Merging on its own (product decision 007): in a repository with the topic `gflo-automerge`, a delivered build's
+  pull request is merged by the issue loop (owner's token on acer, `force_merge`) once it was opened by the factory and
+  its checks succeeded (none after `GFLO_CI_GRACE_S`, default 600 s, means no CI); the thread gets "Done: built,
+  tested and merged" and the ping "Done". Failed checks: stuck note and a "Needs you" ping, nothing merged. New
+  project repositories get the topic; home-lab does not until its deploy has canary and rollback.
 - New projects (owner 2026-12-11): the template's third choice "A new app or project (its own repository)" (or the
   label `project`) on any factory repository. On the trusted controller, with the owner's token (never sent to the
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"

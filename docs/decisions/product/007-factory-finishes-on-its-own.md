@@ -1,0 +1,36 @@
+# 007: The factory finishes changes on its own
+
+- Status: accepted, 2026-12-11
+- Decision maker: owner ("address the issues and gaps and see that factory finishes and tests and deploys all by
+  itself without even asking me"; earlier the same day: "factory has to be autonomous")
+- Refines: decision 004 (guarded path) and decision 005 (pull requests for the owner to approve)
+
+## Choice
+
+In a repository with the Forgejo topic `gflo-automerge`, the factory merges its own pull request without the owner when
+all of these hold, checked by the issue loop on the trusted controller (acer), never on the rig:
+
+1. every step passed the repository's tests (no new failures) and a review;
+2. the change's end-to-end test passed: the program started as its README documents and every runnable acceptance
+   criterion was exercised (engine step `end-to-end`);
+3. the final check accepted the whole change against the request;
+4. the pull request was opened by the factory account and its CI checks succeeded (a repository whose pull requests
+   get no status within 10 minutes has no CI to wait for).
+
+Failed checks are reported once ("stuck", phone ping); nothing is merged. Repositories the factory creates for new
+projects get the topic. Without the topic the pull request waits for the owner as before.
+
+## Boundaries
+
+- home-lab (production infrastructure) does not get the topic yet: a bad merge there can break the network,
+  Forgejo or the rig that would have to repair it. It gets it once its deploy has the canary and automatic rollback
+  of decision 004's L3 rung.
+- Packages the factory adds must exist on PyPI with a first release at least 90 days old (owner had been asked:
+  "wheels only"; replaced because installs already run in a locked-down container without secrets, and a wheel runs
+  code on import just as a source build does; the age rule stops typosquats and fresh malicious uploads).
+- The merge uses the owner's token on acer (`force_merge`, past the one-approval rule); the rig never holds it.
+
+## Evidence
+
+control-plane#1 (2026-12-11): 10 factory steps, final check accepted, 71 tests passed, yet `/api/services` returned
+500 when the app was started without backing systems. Hence condition 2 before any merge without the owner.
