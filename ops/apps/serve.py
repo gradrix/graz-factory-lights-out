@@ -4,11 +4,13 @@
   serve.py status
 
 The repository declares how it runs in `deploy.json` at its top: {"command": ["python", "-m", "pkg"], "port": 8000,
-"health": "/health", "env": {"KEY": "plain value"}} (env optional, never secrets). Then:
+"health": "/health", "smoke": {"path": "/", "status": 200, "contains": "expected content"},
+"env": {"KEY": "plain value"}} (env optional, never secrets). Then:
 1. build: the commit is cloned (factory token, read only) and built with a fixed recipe: python:3.12-slim,
    `pip install .`, run as nobody. The repository's own Dockerfile, if any, is not used.
 2. stage: the image runs on an internal Docker network (no internet, no backing systems) with the production
-   container limits; its health path must answer below 500 (Host: NAME.ts.vpn.lmgx.site). A failure stops here.
+   container limits; readiness must answer HTTP 200 and its user operation match status/body
+   (Host: NAME.ts.vpn.lmgx.site). A failure stops here.
 3. switch: the live container `gflo-svc-NAME` is replaced: read-only root, /tmp in memory, every capability dropped,
    1 GB memory, 256 processes, published only on the rig's mesh address (MESH_IP:PORT, port from the services file).
 4. check: the health path through the mesh address; on failure the previous image goes back (or the service is
@@ -17,6 +19,7 @@ Every attempt is appended to ~/gflo-apps/services.jsonl; ports and the live imag
 """
 import argparse
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -85,7 +88,12 @@ def manifest(src, name):
         if LOOPBACK.fullmatch(value) or LOOPBACK.fullmatch(value.split('=', 1)[-1]):
             raise ServeError(f'deploy.json {where} is {value!r}: the service runs in its own container and is reached from '
                              f'outside it, so it must listen on 0.0.0.0 (all interfaces), not on loopback')
-    return {'command': command, 'port': port, 'health': health, 'env': env}
+    smoke = data.get('smoke')
+    if not isinstance(smoke, dict) or not isinstance(smoke.get('path'), str) or not re.fullmatch(
+            r'/[A-Za-z0-9._~/-]{0,100}', smoke['path']) or type(smoke.get('status')) is not int or not 200 <= smoke['status'] < 300 or \
+            not isinstance(smoke.get('contains'), str) or not smoke['contains'].strip() or len(smoke['contains']) > 200:
+        raise ServeError('deploy.json "smoke" needs a user-operation path, a 2xx status and non-empty "contains" text (at most 200 characters)')
+    return {'command': command, 'port': port, 'health': health, 'env': env, 'smoke': smoke}
 
 
 def run(command, timeout=900):
@@ -116,26 +124,41 @@ class Docker:
                              *LIMITS, *env_args(spec), image, *spec['command']])
             if code:
                 return False, out
-            ok, detail = self.probe(f'http://stage:{spec["port"]}{spec["health"]}', name, ['--network', network])
+            ok, detail = self.probe_service(f'http://stage:{spec["port"]}', name, spec, ['--network', network])
             return ok, detail + '\n' + run(['docker', 'logs', '--tail', '40', server])[1]
         finally:
             run(['docker', 'rm', '-f', server])
             run(['docker', 'network', 'rm', network])
 
-    def probe(self, url, name, extra=(), tries=30):
-        """The URL answers below 500 (Host: NAME.DOMAIN, as Caddy sends it)."""
+    def probe(self, url, name, extra=(), tries=30, *, expected=200, contains=''):
+        """Readiness/user-operation contract; redirects and authorization errors fail closed."""
         script = ('import sys, urllib.request, urllib.error\n'
+                  'class NoRedirect(urllib.request.HTTPRedirectHandler):\n'
+                  '    def redirect_request(self, *args, **kwargs): return None\n'
+                  'opener = urllib.request.build_opener(NoRedirect)\n'
                   f'r = urllib.request.Request({url!r}, headers={{"Host": "{name}.{DOMAIN}"}})\n'
-                  'try:\n    code = urllib.request.urlopen(r, timeout=10).status\n'
-                  'except urllib.error.HTTPError as e:\n    code = e.code\n'
-                  'print(code); sys.exit(0 if code < 500 else 1)\n')
+                  'try:\n    response = opener.open(r, timeout=10)\n'
+                  '    code, body = response.status, response.read(65536).decode("utf-8", errors="replace")\n'
+                  'except urllib.error.HTTPError as e:\n    code, body = e.code, ""\n'
+                  f'print(code); sys.exit(0 if code == {expected!r} and {contains!r} in body else 1)\n')
         out = ''
         for _ in range(tries):
             code, out = run(['docker', 'run', '--rm', *extra, BASE_IMAGE, 'python', '-c', script], timeout=60)
             if code == 0:
                 return True, f'{url} answered {out.strip()}'
             time.sleep(2)
-        return False, f'{url} did not answer below 500: {out[-500:]}'
+        return False, f'{url} did not meet status/body contract (expected {expected}): {out[-500:]}'
+
+    def probe_service(self, origin, name, spec, extra=()):
+        ready, detail = self.probe(origin + spec['health'], name, extra)
+        if not ready:
+            return False, detail
+        smoke = spec.get('smoke')
+        if not smoke:  # an old release's retained contract, only during recovery
+            return True, detail
+        ok, operation = self.probe(origin + smoke['path'], name, extra,
+                                   expected=smoke['status'], contains=smoke['contains'])
+        return ok, detail + '\n' + operation
 
     def live_image(self, name):
         code, out = run(['docker', 'inspect', '--format', '{{.Config.Image}}', f'gflo-svc-{name}'])
@@ -151,7 +174,7 @@ class Docker:
             raise ServeError(f'starting {image} failed: {out[-1000:]}')
 
     def check(self, name, spec, host_port):
-        return self.probe(f'http://{MESH_IP}:{host_port}{spec["health"]}', name, ['--network', 'host'])
+        return self.probe_service(f'http://{MESH_IP}:{host_port}', name, spec, ['--network', 'host'])
 
 
 def env_args(spec):
@@ -160,6 +183,14 @@ def env_args(spec):
 
 def deploy(name, src, docker, *, state=STATE, release=None):
     """Build, stage, switch, check, roll back. Returns the log entry; raises ServeError when the new release is not live."""
+    state = Path(state)
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / 'deploy.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _deploy(name, src, docker, state=state, release=release)
+
+
+def _deploy(name, src, docker, *, state, release):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     services_path = state / 'services.json'
@@ -193,18 +224,37 @@ def deploy(name, src, docker, *, state=STATE, release=None):
     host_port = known.get('host_port') or max([FIRST_PORT - 1] + [s['host_port'] for s in services.values()]) + 1
     previous, previous_spec = docker.live_image(name), known.get('spec')
     entry.update(previous=previous, host_port=host_port, health=spec['health'])
-    docker.switch(name, image, spec, host_port)
-    ok, out = docker.check(name, spec, host_port)
-    if ok:
-        services[name] = {'host_port': host_port, 'image': image, 'spec': spec, 'url': f'http://{MESH_IP}:{host_port}/'}
-        services_path.write_text(json.dumps(services, indent=1) + '\n')
-        return record('live', url=services[name]['url'])
+    if previous and (not previous_spec or known.get('image') != previous):
+        record('refused', output='live image has no matching retained rollback configuration')
+        raise ServeError('live image has no matching retained rollback configuration; reconcile it before replacing')
+    try:
+        docker.switch(name, image, spec, host_port)
+        ok, out = docker.check(name, spec, host_port)
+        if ok:
+            services[name] = {'host_port': host_port, 'image': image, 'spec': spec, 'url': f'http://{MESH_IP}:{host_port}/'}
+            temporary = services_path.with_suffix('.json.new')
+            temporary.write_text(json.dumps(services, indent=1) + '\n')
+            temporary.replace(services_path)
+            return record('live', url=services[name]['url'])
+    except (Exception, KeyboardInterrupt) as error:
+        out = f'{type(error).__name__}: {error}'
     try:
         docker.switch(name, previous, previous_spec or spec, host_port)
-    except ServeError as error:
+        healthy = docker.check(name, previous_spec or spec, host_port)[0] if previous else None
+        if previous and not healthy:
+            raise ServeError('previous release did not recover its readiness contract')
+    except (Exception, KeyboardInterrupt) as error:
         record('rollback_failed', output=(out + '\n' + str(error))[-1500:])
         raise ServeError(f'ROLLBACK FAILED for {name}: {error}') from error
-    healthy = docker.check(name, previous_spec or spec, host_port)[0] if previous else None
+    # A failed state write must not leave the replacement recorded as live after recovery.
+    if services.get(name, {}) != known:
+        if known:
+            services[name] = known
+        else:
+            services.pop(name, None)
+        temporary = services_path.with_suffix('.json.new')
+        temporary.write_text(json.dumps(services, indent=1) + '\n')
+        temporary.replace(services_path)
     record('rolled_back', output=out[-1500:], previous_healthy=healthy)
     raise ServeError(f'{name} failed its health check after the switch; rolled back to {previous or "stopped"}:\n{out[-1500:]}')
 

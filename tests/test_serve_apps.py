@@ -2,11 +2,13 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from ops.apps import serve
 
-SPEC = {'command': ['python', '-m', 'app'], 'port': 8000, 'health': '/health', 'env': {'APP_MODE': 'demo'}}
+SPEC = {'command': ['python', '-m', 'app'], 'port': 8000, 'health': '/health', 'env': {'APP_MODE': 'demo'},
+        'smoke': {'path': '/', 'status': 200, 'contains': 'demo'}}
 
 
 class FakeDocker:
@@ -68,17 +70,18 @@ class Serve(unittest.TestCase):
         self.assertEqual(self.log(), ['stage_failed'])
 
     def test_a_failed_check_after_the_switch_rolls_back_and_checks_the_old_one(self):
+        self.deploy(FakeDocker(), release='r0')
         docker = FakeDocker(live='gflo-svc-control:r0', checks=(False, True))
         with self.assertRaisesRegex(serve.ServeError, 'rolled back to gflo-svc-control:r0'):
             self.deploy(docker)
         self.assertEqual(docker.events[-3:], [('check', 'gflo-svc-control:r1'), ('switch', 'gflo-svc-control:r0', 18100),
                                               ('check', 'gflo-svc-control:r0')])
-        self.assertEqual(self.log(), ['rolled_back'])
-        self.assertFalse((self.root / 'state' / 'services.json').exists())  # nothing recorded as live
+        self.assertEqual(self.log(), ['live', 'rolled_back'])
+        self.assertEqual(json.loads((self.root / 'state' / 'services.json').read_text())['control']['image'], 'gflo-svc-control:r0')
         first = FakeDocker(checks=(False,))
         with self.assertRaisesRegex(serve.ServeError, 'rolled back to stopped'):
             self.deploy(first, name='fresh')
-        self.assertEqual(first.events[-1], ('switch', None, 18100))  # no previous: the service is stopped
+        self.assertEqual(first.events[-1], ('switch', None, 18101))  # no previous: the service is stopped
 
     def test_the_manifest_is_checked_before_anything_runs(self):
         cases = {'no command': dict(SPEC, command=[]), 'low port': dict(SPEC, port=80),
@@ -105,6 +108,78 @@ class Serve(unittest.TestCase):
         (self.src / 'deploy.json').unlink()
         with self.assertRaisesRegex(serve.ServeError, 'no deploy.json'):
             self.deploy(FakeDocker())
+
+    def test_a_replacement_start_exception_restores_the_previous_release(self):
+        self.deploy(FakeDocker(), release='r0')
+
+        class StartFails(FakeDocker):
+            def switch(self, name, image, spec, port):
+                self.events.append(('switch', image, port))
+                self.live = None
+                if image.endswith(':r1'):
+                    raise serve.ServeError('injected start failure')
+                self.live = image
+
+        docker = StartFails(live='gflo-svc-control:r0')
+        with self.assertRaisesRegex(serve.ServeError, 'rolled back'):
+            self.deploy(docker)
+        self.assertEqual(docker.live, 'gflo-svc-control:r0')
+        self.assertEqual(self.log()[-1], 'rolled_back')
+
+    def test_a_check_exception_restores_and_an_unhealthy_restore_is_a_failed_rollback(self):
+        self.deploy(FakeDocker(), release='r0')
+        docker = FakeDocker(live='gflo-svc-control:r0')
+        docker.check = mock.Mock(side_effect=[OSError('probe failed'), (False, 'old unhealthy')])
+        with self.assertRaisesRegex(serve.ServeError, 'ROLLBACK FAILED'):
+            self.deploy(docker)
+        self.assertEqual(docker.events[-1], ('switch', 'gflo-svc-control:r0', 18100))
+        self.assertEqual(self.log()[-1], 'rollback_failed')
+
+    def test_readiness_and_user_operation_are_both_checked(self):
+        docker = serve.Docker()
+        with mock.patch.object(docker, 'probe', side_effect=[(True, 'ready'), (False, 'operation failed')]) as probe:
+            self.assertFalse(docker.check('control', SPEC, 18100)[0])
+            self.assertEqual(probe.call_count, 2)
+
+    def test_a_service_must_declare_a_successful_user_operation(self):
+        for smoke in (None, {}, {'path': '/', 'status': 403, 'contains': 'x'},
+                      {'path': '/', 'status': 200, 'contains': ''}):
+            (self.src / 'deploy.json').write_text(json.dumps(dict(SPEC, smoke=smoke)))
+            with self.subTest(smoke=smoke), self.assertRaisesRegex(serve.ServeError, 'smoke'):
+                self.deploy(FakeDocker())
+
+    def test_http_probe_requires_exact_success_and_the_operation_response(self):
+        import http.server
+        import subprocess
+        import sys
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(int(self.path[1:]))
+                self.end_headers()
+                self.wfile.write(b'demo ready')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def transport(command, **kwargs):
+            p = subprocess.run([sys.executable, *command[-2:]], capture_output=True, text=True)
+            return p.returncode, p.stdout + p.stderr
+
+        with mock.patch.object(serve, 'run', side_effect=transport), mock.patch.object(serve.time, 'sleep'):
+            for code in (200, 302, 403, 404, 500):
+                url = f'http://127.0.0.1:{server.server_port}/{code}'
+                self.assertEqual(serve.Docker().probe(url, 'control', tries=1)[0], code == 200)
+            url = f'http://127.0.0.1:{server.server_port}/200'
+            self.assertTrue(serve.Docker().probe(url, 'control', tries=1, contains='demo')[0])
+            self.assertFalse(serve.Docker().probe(url, 'control', tries=1, contains='not present')[0])
 
     def test_production_limits_and_mesh_only_publishing(self):
         args = serve.LIMITS

@@ -14,16 +14,28 @@ all of these hold, checked by the issue loop on the trusted controller (acer), n
 2. the change's end-to-end test passed: the program started as its README documents and every runnable acceptance
    criterion was exercised (engine step `end-to-end`);
 3. the final check accepted the whole change against the request;
-4. the pull request was opened by the factory account and its CI checks succeeded (a repository whose pull requests
-   get no status within 10 minutes has no CI to wait for).
+4. the pull request was opened by the factory account, carries current engine verification, and its exact head has
+   explicit successful `trusted/paths` and repository CI contexts. Missing/down checks never imply permission.
+   Only a repository explicitly listed in the trusted controller's `GFLO_CI_FREE_REPOS` may omit CI; it still needs
+   `trusted/paths`. `GFLO_CI_CHECKS` names the required CI contexts (default `CI / test (pull_request)`).
 
 Failed checks are reported once ("stuck", phone ping); nothing is merged. Repositories the factory creates for new
 projects get the topic. Without the topic the pull request waits for the owner as before.
+
+Updated 2026-12-12 under the owner's accepted audit and takeover: every repair round ends in a controller-appended
+end-to-end step; its accepted commit must equal the final integration head. Final QA returns exactly one evidenced
+result per original acceptance ID. Old runs without this evidence remain review-only and must be rebuilt before
+automatic delivery. This replaces the earlier no-status grace rule after an audit reproduced missing-gate acceptance.
 
 ## Deploy
 
 A merged repository with `deploy.json` is deployed by `ops/apps/serve.py` on the rig: fixed build recipe, staging
 without backing systems, a locked-down container on the rig's mesh address only, health check, automatic rollback.
+Readiness requires HTTP 200 without redirects. `deploy.json` also declares `smoke: {path, status, contains}` for an
+actual user operation: a 2xx result with expected content. Both run in staging and after switching. Replacement
+start/check exceptions restore the prior image with its retained settings; an unhealthy or failed restore is
+reported as rollback failure. Deployment metadata/port allocation is serialized. Adopted 2026-12-12 from the
+owner-accepted audit; old service manifests must add an operation contract before their next release.
 The rig is the canary tier: factory-built services never run on node-1 (Forgejo, Caddy) or azure-vm.
 
 ## Boundaries

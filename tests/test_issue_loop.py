@@ -97,6 +97,12 @@ def labels(*names):
     return [{'name': n} for n in names]
 
 
+def passing_checks():
+    return {'state': 'success', 'total_count': 2, 'statuses': [
+        {'context': 'trusted/paths', 'status': 'success'},
+        {'context': 'CI / test (pull_request)', 'status': 'success'}]}
+
+
 @unittest.skipUnless(shutil.which('bash') and shutil.which('jq') and shutil.which('flock'), 'bash, jq and flock needed')
 class IssueLoop(unittest.TestCase):
     def setUp(self):
@@ -185,7 +191,7 @@ class IssueLoop(unittest.TestCase):
     def change(self, status, alive='dead', record=None):
         if status.get('pr'):  # what the final check accepted; both test heads carry its files
             import datetime
-            status = dict(status, head=status.get('head', 'abc1234'))
+            status = dict(status, head=status.get('head', 'abc1234'), verification_version=status.get('verification_version', 1))
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
             for sha in ('abc', 'abc1234'):  # Forgejo gives the commit's own id as its tree id: never compared
                 self.routes.setdefault(f'repos/o/lab/git/commits/{sha}', {'commit': {'tree': {'sha': sha}, 'committer': {'date': now}}})
@@ -272,7 +278,7 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()  # checks still running: nothing merged, nothing said
         self.assertEqual((self.kinds(calls, 1), self.pings(calls)), ([], []))
         self.assertFalse(any(c['url'].endswith('/merge') for c in calls))
-        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/commits/abc/status'] = passing_checks()
         calls = self.run_loop()
         merge = [json.loads(c['data']) for c in calls if c['method'] == 'POST' and c['url'].endswith('/repos/o/lab/pulls/9/merge')]
         self.assertEqual([(m['Do'], m['force_merge']) for m in merge], [('merge', True)])
@@ -350,10 +356,24 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-factory', 'gflo-autoapply']}
         self.routes['repos/o/lab/pulls/9'] = {'merged': False, 'state': 'open', 'user': {'login': 'factory'}, 'head': {'sha': 'abc1234'},
                                               'title': 't', 'created_at': old, 'merge_commit_sha': 'def5678'}
-        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/commits/abc1234/status'] = passing_checks()
 
     def merges(self, calls):
         return [c for c in calls if c['method'] == 'POST' and c['url'].endswith('/pulls/9/merge')]
+
+    def test_missing_trusted_or_ci_checks_never_become_permission_to_merge(self):
+        import datetime
+        self.lab_change()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/git/commits/abc1234']['commit']['committer']['date'] = (
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat()
+        for rows in ([], [{'context': 'CI / test (pull_request)', 'status': 'success'}],
+                     [{'context': 'trusted/paths', 'status': 'success'}]):
+            self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'success', 'total_count': len(rows), 'statuses': rows}
+            calls = self.run_loop()
+            self.assertEqual(self.merges(calls), [])
+            # Allow the same original waiting build to be rechecked in the next subcase.
+            self.routes['repos/o/lab/issues/1/comments'] = self.routes['repos/o/lab/issues/1/comments'][:1]
 
     def test_checks_that_never_run_are_reported_after_an_hour_not_waited_for_forever(self):
         import datetime
@@ -367,6 +387,14 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['stuck'], []))
         self.assertIn('did not run within an hour', self.posted(calls, 1)[0])
 
+    def test_a_legacy_build_without_current_verification_is_never_automerged(self):
+        self.lab_change()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9',
+                     'verification_version': 0})
+        calls = self.run_loop()
+        self.assertEqual(self.merges(calls), [])
+        self.assertIn('predates mandatory final verification', self.posted(calls, 1)[0])
+
     def test_a_reply_to_a_checks_note_checks_the_same_pull_request_again_once_then_builds_anew(self):
         self.lab_change()
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
@@ -375,7 +403,7 @@ class IssueLoop(unittest.TestCase):
         starts = lambda: sum('request.py run' in l for l in self.rig_log().splitlines())
         self.assertEqual(starts(), 1)
         self.routes['repos/o/lab/issues/1/comments'].append({'user': {'login': 'o'}, 'body': 'runner fixed, check again'})
-        self.routes['repos/o/lab/commits/abc1234/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/commits/abc1234/status'] = passing_checks()
         calls = self.run_loop()  # the same pull request, now green: merged, no new build
         self.assertEqual((len(self.merges(calls)), starts()), (1, 1))
         self.assertIn('Done: built, tested and merged', self.posted(calls, 1)[0])
@@ -404,14 +432,14 @@ class IssueLoop(unittest.TestCase):
         self.lab_change()
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
         self.routes['repos/o/lab/pulls/9']['head']['sha'] = 'abc'  # new head, same tree as the accepted abc1234
-        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/commits/abc/status'] = passing_checks()
         self.assertEqual(len(self.merges(self.run_loop())), 1)
 
     def test_a_head_forced_back_before_the_accepted_commit_goes_to_the_owner(self):
         self.lab_change()
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
         self.routes['repos/o/lab/pulls/9']['head']['sha'] = 'abc'
-        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/commits/abc/status'] = passing_checks()
         self.routes['repos/o/lab/compare/abc1234...abc'] = {'total_commits': 0, 'files': []}  # abc is an ancestor
         self.routes['repos/o/lab/compare/abc...abc1234'] = {'total_commits': 2, 'files': [{'filename': 'app.py'}]}
         self.assertEqual(self.merges(self.run_loop()), [])
@@ -568,7 +596,7 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
         self.routes['repos/o/lab/pulls/9'] = {'merged': False, 'state': 'open', 'user': {'login': 'mallory'}, 'head': {'sha': 'abc'},
                                               'title': 't', 'created_at': old}
-        self.routes['repos/o/lab/commits/abc/status'] = {'state': 'success', 'total_count': 1}
+        self.routes['repos/o/lab/commits/abc/status'] = passing_checks()
         calls = self.run_loop()
         self.assertFalse(any(c['url'].endswith('/merge') for c in calls))
         self.assertIn('Ready for review', self.posted(calls, 1)[0])

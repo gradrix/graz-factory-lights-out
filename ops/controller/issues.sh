@@ -213,7 +213,8 @@ deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is
 finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its own (owner 2026-12-11) when the target
   # repository carries the topic gflo-automerge and the pull request's checks passed, then deploy it when it has deploy.json;
   # prints merged | live URL | deploy-failed | waiting | ci-failed | review
-  local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age accepted=${7:-} since
+  local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age accepted=${7:-} since required context
+  [ "${8:-0}" = 1 ] || { echo 'review this build predates mandatory final verification; rebuild with the current engine'; return 0; }
   target=$(sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pulls/[0-9]+$#\1#' <<<"$pr"); idx=${pr##*/}
   [[ $target =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $idx =~ ^[0-9]+$ ]] || { echo review; return 0; }
   local topics mode result=$LABAPPLY_RESULTS/${target/\//-}-$idx check out rc=0 sha
@@ -245,6 +246,18 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
     *) if [ "$count" -gt 0 ] && [ "$age" -ge "$CI_WAIT_S" ]; then echo ci-failed; return 0; fi  # a CI that never runs
        if [ "$count" -gt 0 ] || [ "$age" -lt "$CI_GRACE_S" ]; then echo waiting; return 0; fi ;;
   esac
+  # force_merge bypasses Forgejo's protections, so enforce trusted checks here on this exact head.
+  # No statuses is never permission. Only a controller-configured CI-free repo may omit its CI context.
+  required="trusted/paths,${GFLO_CI_CHECKS:-CI / test (pull_request)}"
+  case " ${GFLO_CI_FREE_REPOS:-} " in *" $target "*) required=trusted/paths ;; esac
+  while IFS= read -r context; do
+    [ -n "$context" ] || continue
+    if ! jq -e --arg c "$context" '[.statuses[]? | select(.context == $c)][0] | (.status // .state) == "success"' \
+        <<<"$state" >/dev/null; then
+      if [ "$age" -ge "$CI_WAIT_S" ]; then echo ci-failed; else echo waiting; fi
+      return 0
+    fi
+  done < <(tr ',' '\n' <<<"$required")
   if [ "$mode" = apply ]; then  # what it would change, and a dry run of it, before anything is merged
     check=$("$LABAPPLY" check "$head" 2>>"$ERR") || { echo "review $(tail -1 <<<"${check:-the dry run failed}")"; return 0; }
   fi
@@ -367,7 +380,8 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   case $outcome in
     delivered)
       pr=$(jq -r .pr <<<"$status")
-      local done; done=$(finish "$repo" "$n" "$title" "$link" "$pr" "$dir" "$(jq -r '.head // ""' <<<"$status")")
+      local done; done=$(finish "$repo" "$n" "$title" "$link" "$pr" "$dir" "$(jq -r '.head // ""' <<<"$status")" \
+        "$(jq -r '.verification_version // 0' <<<"$status")")
       case $done in
         live\ *)
           comment "$repo" "$n" reply "Done: built, tested, merged and live at ${done#live }"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. Reply here if something should change." &&

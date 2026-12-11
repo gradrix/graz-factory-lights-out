@@ -101,13 +101,14 @@ def check_different(answer, earlier):
     return None
 
 FINAL = """You check a finished change against the acceptance criteria it was built for. You get the objective, the
-criteria and the full patch (file by file; "omitted_files" names files too large to show). Answer with one JSON object: {"criteria": [{"criterion": text, "met": true or false,
+criteria and the full patch (file by file; "omitted_files" names files too large to show). Answer with one JSON object: {"criteria": [{"id": the supplied acceptance id, "criterion": the exact supplied criterion text, "met": true or false,
 "evidence": file and line in the patch, or why it is missing, at most two sentences}], "decision": "accept" when every criterion is met, else
-"reject", "summary": two sentences for the owner in plain words}. The patch includes an end-to-end test that runs the
+"reject", "summary": two sentences for the owner in plain words}. Return exactly one result for every supplied id, including unmet criteria; evidence must not be empty. The patch includes an end-to-end test that runs the
 program as its user would; it passed. Criteria a running program shows are judged by that test: met only when it
 exercises them. Criteria that need systems absent here (live data, CI runs, a deployed address) are judged by the code
 that implements them, with the evidence naming what to check after merging. A criterion that depends only on
-files in "omitted_files" is not met: say "omitted" in its evidence."""
+files in "omitted_files" is not met: say "omitted" in its evidence. Also read the original request: reject when the
+intent omitted a material requested behavior, explaining that omission in the summary and relevant evidence."""
 
 
 class EngineError(RuntimeError):
@@ -164,6 +165,8 @@ def check_plan(answer):
     ids = [str(s.get('id', '')) if isinstance(s, dict) else '' for s in steps]
     if not all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,40}', i) for i in ids) or len(set(ids)) != len(ids):
         return 'step ids must be unique short names (letters, digits, . _ -)'
+    if any(i.startswith(E2E_ID) for i in ids):
+        return 'end-to-end step ids are reserved for the controller; plan only implementation steps'
     if not all(str(s.get('objective', '')).strip() for s in steps):
         return 'every step needs an objective'
     dependencies = answer.get('dependencies', [])
@@ -187,7 +190,8 @@ E2E = ('Add or extend an end-to-end test (tests/test_end_to_end.py) that uses th
        'require no server error). Do not mock or patch the project\'s own code. When the test finds a failure, fix the '
        'code, not the test. When the program is a long-running service (a web app or API), also add deploy.json at the '
        'top of the repository, {{"command": [how to start it], "port": the port it listens on, "health": a path string (such as "/health") that '
-       'answers when it is up, "env": {{plain non-secret settings it needs}}}}, and start it in the test with exactly '
+       'answers HTTP 200 when it is ready, "smoke": {{"path": a real user-operation path, "status": 200, "contains": '
+       'non-empty text its successful response must contain}}, "env": {{plain non-secret settings it needs}}}}, and start it in the test with exactly '
        'that command and env. It runs in its own container and is reached from outside it: it must listen on 0.0.0.0 '
        '(all interfaces), never 127.0.0.1 or localhost. Acceptance criteria:\n{}')
 PACKAGE_MIN_DAYS = 90  # a package the factory adds must have been on PyPI this long (typosquats, fresh malicious uploads)
@@ -364,12 +368,24 @@ def patch_view(integration, base, limit):
 
 
 
-def check_final(answer):
+def acceptance_items(intent):
+    return [{'id': f'A{i}', 'criterion': text} for i, text in enumerate(intent['acceptance'], 1)]
+
+
+def check_final(answer, expected):
     if not isinstance(answer, dict) or answer.get('decision') not in ('accept', 'reject'):
         return 'decision must be "accept" or "reject"'
     criteria = answer.get('criteria')
-    if not isinstance(criteria, list) or not all(isinstance(c, dict) and isinstance(c.get('met'), bool) for c in criteria):
-        return 'criteria must be a list of {criterion, met, evidence}'
+    if not isinstance(criteria, list) or not criteria or not all(isinstance(c, dict) and isinstance(c.get('met'), bool)
+                                                              for c in criteria):
+        return 'criteria must be a non-empty list of {id, criterion, met, evidence}'
+    wanted = {c['id']: c['criterion'] for c in expected}
+    ids = [c.get('id') for c in criteria]
+    if len(ids) != len(wanted) or any(not isinstance(i, str) for i in ids) or set(ids) != set(wanted):
+        return 'return exactly one result for each supplied acceptance id'
+    if any(c.get('criterion') != wanted[c['id']] or not isinstance(c.get('evidence'), str) or not c['evidence'].strip()
+           for c in criteria):
+        return 'every result needs the exact criterion text and non-empty evidence'
     if answer['decision'] == 'accept' and not all(c['met'] for c in criteria):
         return 'decision is accept but a criterion is not met'
     return None
@@ -468,6 +484,10 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
 
     def run_round(name, base, round_steps):
         """One change-queue round on BASE (the source repository, or the previous round's integration clone)."""
+        # A repair planner controls the repairs, never whether the final behavioral gate runs.
+        gate_id = E2E_ID if name == 'queue' else f'{E2E_ID}-{name}'
+        round_steps = [s for s in round_steps if not s['id'].startswith(E2E_ID)] + [
+            {'id': gate_id, 'objective': E2E.format('\n'.join('- ' + c for c in intent['acceptance']))}]
         note = FIXED.format(', '.join(record.data['dependencies']) or 'those already declared, else the standard library only')
         spec = record.out / f'{name}-spec.json'
         spec.write_text(json.dumps({'repo': str(base), 'pytest_args': config.get('pytest_args', 'tests'),
@@ -477,7 +497,7 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
         report = run_steps(spec, record.out / name, coder)
         state = record.out / name / 'queue.json'  # absent when the queue could not start (e.g. dirty repository)
         queue = json.loads(state.read_text()) if state.exists() else {'done': {}}
-        return {'queue': name, 'base': str(base), 'committed': report['committed'], 'steps': report['steps'],
+        return {'queue': name, 'e2e_id': gate_id, 'base': str(base), 'committed': report['committed'], 'steps': report['steps'],
                 'report': report['report'], 'done': {k: {f: v.get(f) for f in ('status', 'run', 'commit', 'detail', 'acceptance')
                                                          if f in v} for k, v in queue['done'].items()}}
 
@@ -498,8 +518,21 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
         integration = record.out / last['queue'] / 'integration'
         accepted = [k for k, v in last['done'].items() if v.get('commit')]
         if last['committed'] >= last['steps']:
+            head = subprocess.run(['git', '-C', str(integration), 'rev-parse', 'HEAD'], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            gate = last['done'].get(last.get('e2e_id', ''), {})
+            if gate.get('status') != 'accepted' or gate.get('commit') != head:
+                record.save('outcome', {'stopped_at': 'final end-to-end evidence missing or stale; start a new run'},
+                            status='stopped', verification=None)
+                return record.data
             if record.data.get('integration') != str(integration):
                 record.save('integration', str(integration))
+            expected = acceptance_items(intent)
+            verified = record.data.get('verification')
+            if verified and verified.get('commit') != head:
+                record.save('final', None, verification=None)
+            if (record.data.get('final') or {}).get('decision') == 'accept' and check_final(record.data['final'], expected):
+                record.save('final', None, verification=None)
             problem = deploy_problem(integration)
             if problem and not record.data.get('final'):  # the deploy would refuse it: repaired like a rejection
                 record.save('final', {'decision': 'reject', 'summary': 'deploy.json would be refused by the deploy: ' + problem,
@@ -509,11 +542,15 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
                 client, local = role('qa')
                 limit = patch_limit(registry, local['model'])
                 patch, omitted = patch_view(integration, record.data['base'], limit)
-                brief = {'objective': intent['objective'], 'acceptance': intent['acceptance'], 'patch': patch,
+                brief = {'request': text, 'objective': intent['objective'], 'acceptance': expected, 'patch': patch,
                          'omitted_files': omitted}
-                record.save('final', ask_json(client, local, FINAL, json.dumps(brief), check_final, 'final acceptance'))
+                record.save('final', ask_json(client, local, FINAL, json.dumps(brief),
+                                              lambda a: check_final(a, expected), 'final acceptance'))
             final = record.data['final']
             if final['decision'] == 'accept':
+                receipt = {'version': 1, 'commit': head, 'queue': last['queue'], 'e2e': last['e2e_id'], 'criteria': expected}
+                if record.data.get('verification') != receipt:
+                    record.save('verification', receipt)
                 record.save('outcome', {'summary': final.get('summary', '')}, status='delivered')
                 return record.data
             # rejected: the unmet criteria are the evidence for a repair round, like a failed step's log

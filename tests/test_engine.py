@@ -21,7 +21,7 @@ INTENT = {'objective': 'Notes list the three parts.', 'acceptance': ['notes.txt 
           'out_of_scope': [], 'question': None}
 PLAN = {'steps': [{'id': 'parse', 'objective': 'add parse'}, {'id': 'store', 'objective': 'add store'},
                   {'id': 'show', 'objective': 'add show'}]}
-FINAL = {'criteria': [{'criterion': 'notes.txt names parse, store and show', 'met': True, 'evidence': 'notes.txt:2-4'}],
+FINAL = {'criteria': [{'id': 'A1', 'criterion': 'notes.txt names parse, store and show', 'met': True, 'evidence': 'notes.txt:2-4'}],
          'decision': 'accept', 'summary': 'The notes now list all three parts.'}
 
 
@@ -104,6 +104,27 @@ class Engine(unittest.TestCase):
         self.assertEqual((self.coder_config['model'], self.coder_config['review_model']), ('local-a', 'local-b'))
         self.assertEqual((self.repo / 'notes.txt').read_text(), 'base\n')  # the source repository is only read
 
+    def test_repair_cannot_deliver_without_a_new_final_end_to_end_step(self):
+        self.answers['repair'] = {'diagnosis': 'store failed', 'action': 'replan',
+                                  'steps': [{'id': 'store2', 'objective': 'add store'}]}
+        record = self.request(verdicts=['accepted', 'exhausted'])
+        self.assertEqual(record['status'], 'delivered')
+        self.assertIn('start the program exactly as the README', self.objectives[-1])
+        self.assertEqual(record['verification']['commit'],
+                         subprocess.run(['git', '-C', record['integration'], 'rev-parse', 'HEAD'],
+                                        check=True, capture_output=True, text=True).stdout.strip())
+
+    def test_final_verdict_requires_exactly_all_original_criteria_and_evidence(self):
+        expected = [{'id': 'A1', 'criterion': 'one'}, {'id': 'A2', 'criterion': 'two'}]
+        good = {'decision': 'accept', 'criteria': [dict(c, met=True, evidence='file:1 observed') for c in expected]}
+        self.assertIsNone(engine.check_final(good, expected))
+        for rows in ([], good['criteria'][:1], good['criteria'] * 2,
+                     [dict(c, evidence='') for c in good['criteria']],
+                     [dict(c, id='unknown') for c in good['criteria']],
+                     [dict(c, criterion='another requirement') for c in good['criteria']]):
+            with self.subTest(rows=rows):
+                self.assertIsNotNone(engine.check_final(dict(good, criteria=rows), expected))
+
     def test_a_failing_step_is_repaired_on_top_of_the_accepted_work_and_delivered(self):
         self.answers['repair'] = {'diagnosis': 'store edited the manifest', 'action': 'replan',
                                   'steps': [{'id': 'store2', 'objective': 'add store'}, {'id': 'show2', 'objective': 'add show'}]}
@@ -112,9 +133,28 @@ class Engine(unittest.TestCase):
         self.assertEqual([(r['failed_step'], r['action'], r['queue']) for r in record['repairs']], [('store', 'replan', 'queue-r1')])
         final = self.root / 'out' / 'queue-r1' / 'integration'
         self.assertEqual(record['integration'], str(final))
-        self.assertEqual((final / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\n')
+        self.assertTrue((final / 'notes.txt').read_text().startswith('base\nadd parse\nadd store\nadd show\n'))
+        self.assertIn('start the program exactly as the README', self.objectives[-1])
         self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'repair', 'final'])
         self.assertIn('[\\"parse\\"]', json.dumps(json.dumps(self.repair_evidence())))  # the repair saw what was accepted
+
+    def test_an_accepted_run_with_a_later_commit_loses_its_end_to_end_evidence(self):
+        record = self.request()
+        subprocess.run(['git', '-C', record['integration'], '-c', 'user.name=T', '-c', 'user.email=t@l',
+                        'commit', '--allow-empty', '-qm', 'unverified later change'], check=True)
+        again = self.request()
+        self.assertEqual(again['status'], 'stopped')
+        self.assertIsNone(again['verification'])
+
+    def test_a_legacy_empty_cached_acceptance_is_rechecked_against_original_criteria(self):
+        self.request()
+        path = self.root / 'out' / 'record.json'
+        data = json.loads(path.read_text())
+        data['final'] = {'decision': 'accept', 'criteria': []}
+        path.write_text(json.dumps(data))
+        asked = len(self.log)
+        self.assertEqual(self.request()['status'], 'delivered')
+        self.assertEqual([s for s, *_ in self.log[asked:]], ['final'])
 
     def repair_evidence(self):
         return json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])['accepted']
@@ -152,7 +192,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(json.loads((self.root / 'out' / 'queue-r2-spec.json').read_text())['repo'],
                          str(self.root / 'out' / 'queue' / 'integration'))
         self.assertEqual(record['status'], 'delivered')
-        self.assertEqual((Path(record['integration']) / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\n')
+        self.assertTrue((Path(record['integration']) / 'notes.txt').read_text().startswith('base\nadd parse\nadd store\nadd show\n'))
         self.assertIn('requests', (Path(record['integration']) / 'pyproject.toml').read_text())
 
     def test_a_repair_that_needs_packages_without_permission_asks_the_owner(self):  # QA L1 (R13)
@@ -208,7 +248,7 @@ class Engine(unittest.TestCase):
                          '4 of 4 committed.', 'Decision: accept', 'met: notes.txt names parse'):
             self.assertIn(expected, text)
         stages = [json.loads(line)['stage'] for line in (self.root / 'out' / 'events.jsonl').read_text().splitlines()]
-        self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'base', 'steps', 'integration', 'final', 'outcome'])
+        self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'base', 'steps', 'integration', 'final', 'verification', 'outcome'])
         asked = len(self.log)
         self.assertEqual(self.request()['status'], 'delivered')
         self.assertEqual(len(self.log), asked)
@@ -246,14 +286,14 @@ class Engine(unittest.TestCase):
         self.assertEqual(evidence['accepted'], ['parse', 'store', 'show', 'end-to-end'])
         repair = record['repairs'][0]
         self.assertEqual((repair['failed_step'], repair['final_check']['decision'], repair['queue']), ('final check', 'reject', 'queue-r1'))
-        self.assertTrue((Path(record['integration']) / 'notes.txt').read_text().endswith('add wiring\n'))
+        self.assertIn('add wiring\nAdd or extend an end-to-end test', (Path(record['integration']) / 'notes.txt').read_text())
         self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'final', 'repair', 'final'])
         brief = json.loads(next(b for s, b in self.bodies if s == 'final')['messages'][1]['content'])
         self.assertEqual(brief['omitted_files'], [])  # the check is told what it was not shown
 
     def test_a_deploy_json_the_deploy_would_refuse_is_repaired_before_the_final_check(self):
         bad = '{"command": ["python", "-m", "app"], "port": 8000, "health": {"path": "/healthz"}}'
-        good = '{"command": ["python", "-m", "app"], "port": 8000, "health": "/healthz"}'
+        good = '{"command": ["python", "-m", "app"], "port": 8000, "health": "/healthz", "smoke": {"path": "/", "status": 200, "contains": "demo"}}'
         self.answers['plan'] = {'steps': PLAN['steps'] + [{'id': 'manifest-file', 'objective': 'deploy:' + bad}]}
         self.answers['repair'] = {'diagnosis': 'health must be a path', 'action': 'replan',
                                   'steps': [{'id': 'fix-health', 'objective': 'deploy:' + good}]}
@@ -270,7 +310,8 @@ class Engine(unittest.TestCase):
                           ({'command': ['app'], 'port': 80}, 'port'), ({'command': ['app'], 'port': 8000, 'env': {'API_TOKEN': 'x'}}, 'secret')]:
             (self.repo / 'deploy.json').write_text(json.dumps(spec))
             self.assertIn(why, engine.deploy_problem(self.repo))
-        (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '0.0.0.0'}}))
+        (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '0.0.0.0'},
+                                                        'smoke': {'path': '/', 'status': 200, 'contains': 'demo'}}))
         self.assertIsNone(engine.deploy_problem(self.repo))
 
     def test_earlier_attempts_reach_the_planner_which_must_differ_and_never_repeat_one(self):

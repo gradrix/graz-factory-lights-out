@@ -240,7 +240,8 @@ def build(args, *, run_request=None, opener=None):
         thread = getattr(args, 'thread', None)
         asked = f'#{args.issue}' if not thread or thread == f'{args.repo}#{args.issue}' else thread
         pr = open_pr(args.api, token, args.repo, asked, args.title, branch, pr_body(asked, out), opener)
-        return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr, error=None)
+        return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr, error=None,
+                      verification_version=(record.get('verification') or {}).get('version', 0))
     except Exception as error:  # recorded for the issue loop; never the token (git and the API do not echo it)
         detail = getattr(error, 'stderr', '') or str(error)
         return status(out, phase='failed', remembered=False, error=f'{type(error).__name__}: {detail}'[-800:])

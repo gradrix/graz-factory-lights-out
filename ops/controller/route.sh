@@ -34,11 +34,11 @@ action=$1 name=$2 port=$3 health=$4
 [[ $health =~ ^/[A-Za-z0-9._~/-]{0,100}$ ]] || { log "health path refused"; exit 64; }
 line="  - { name: $name, host: monster-gaming-pc, upstream: \"$RIG_IP:$port\", probe: $health }"
 
-answers() {  # URL: answers below 500 within WAIT_S (the first request of a new name waits for DNS and its certificate)
+answers() {  # URL: readiness requires HTTP 200 (the first request waits for DNS and its certificate)
   local end=$(( $(date +%s) + WAIT_S )) code
   while :; do
     code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$1" || true)
-    [[ $code =~ ^[1-4][0-9][0-9]$ ]] && return 0
+    [ "$code" = 200 ] && return 0
     [ "$(date +%s)" -ge "$end" ] && { log "$1 answered ${code:-nothing}"; return 1; }
     sleep 5
   done

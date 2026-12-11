@@ -142,25 +142,33 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).
   The loop runs this checkout's working tree: stop `gflo-issues.timer` while editing it (an unfinished edit went live
   on 2026-12-11 and started a build with code the rig did not have).
-  Every plan ends with an `end-to-end` step the engine appends: a test that starts the program as its README documents
+  Every initial and repair round ends with an `end-to-end` step the engine appends: a test that starts the program as its README documents
   (a real process, no backing systems, the project's own code not mocked) and exercises each acceptance criterion a
   running program can show; failures are fixed in the code (control-plane#1: the final check read the code and
   accepted, and `/api/services` returned 500 when the app was started). Packages the factory declares must exist on
   PyPI with a first release at least 90 days old (`package_problems`); otherwise the planner chooses again.
 - Merging on its own (product decision 007): in a repository with the topic `gflo-automerge`, a delivered build's
   pull request is merged by the issue loop (owner's token on acer, `force_merge`) once it was opened by the factory and
-  its checks succeeded (none after `GFLO_CI_GRACE_S`, default 600 s, means no CI); the thread gets "Done: built,
+  its explicit `trusted/paths` and CI checks succeeded on that head, with current engine verification; the thread gets "Done: built,
   tested and merged" and the ping "Done". Failed checks: stuck note and a "Needs you" ping, nothing merged. New
   project repositories get the topic; home-lab does not until its deploy has canary and rollback.
+  Missing checks never permit merge. `GFLO_CI_CHECKS` is a comma-separated set of exact CI contexts (default
+  `CI / test (pull_request)`); `trusted/paths` is always required. The trusted controller may explicitly list
+  CI-free repository full names in space-separated `GFLO_CI_FREE_REPOS`; only CI is omitted there. Legacy builds
+  without a verification receipt wait for review/rebuild. Every final verdict covers all original IDs with evidence.
 - Deploying services (product decision 007): after the factory merges a pull request, a repository with
-  `deploy.json` at its top (`{"command": [...], "port": N, "health": "/path", "env": {...}}`, no secrets; the engine's
+  `deploy.json` at its top (`{"command": [...], "port": N, "health": "/path", "smoke": {"path": "/", "status": 200,
+  "contains": "expected content"}, "env": {...}}`, no secrets; the engine's
   end-to-end step writes it for services and tests that exact command) is deployed on the rig by
   `ops/apps/serve.py deploy NAME --repo OWNER/REPO --out RUNDIR/deploy` (started by the issue loop, CPU only): fixed
   build recipe (python:3.12-slim, `pip install .`, user nobody; the repository's Dockerfile is ignored), staging on an
-  internal network with production limits (health below 500 with `Host: NAME.ts.vpn.lmgx.site`), switch of container
+  internal network with production limits (readiness HTTP 200 and declared user-operation status/body, with
+  `Host: NAME.ts.vpn.lmgx.site`), switch of container
   `gflo-svc-NAME` (read-only, no capabilities, 1 GB, 256 processes, published only on the rig's mesh address
   `100.64.0.5:PORT`, ports from 18100 in `~/gflo-apps/services.json`), health check through the mesh, automatic
-  rollback to the previous image (or stop) on failure. Log `~/gflo-apps/services.jsonl`; `serve.py status` lists the
+  rollback to the previous image (or stop) on failed start, failed check or check exception. An unhealthy restore is
+  `rollback_failed`, never a successful rollback. A live image without matching retained run settings cannot be
+  replaced. Deploys serialize state/port allocation; successful metadata switches atomically. Log `~/gflo-apps/services.jsonl`; `serve.py status` lists the
   live services. The thread gets "Done: built, tested, merged and live at URL" (ping "Live") or a stuck note with the
   deploy log. Verified live 2026-12-11 with a throwaway service: deployed, reachable from acer over the mesh; a
   broken release was stopped at staging and the live one kept serving.
