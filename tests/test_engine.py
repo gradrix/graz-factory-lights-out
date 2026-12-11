@@ -234,6 +234,8 @@ class Engine(unittest.TestCase):
         self.assertEqual((repair['failed_step'], repair['final_check']['decision'], repair['queue']), ('final check', 'reject', 'queue-r1'))
         self.assertEqual((Path(record['integration']) / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\nadd wiring\n')
         self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'final', 'repair', 'final'])
+        brief = json.loads(next(b for s, b in self.bodies if s == 'final')['messages'][1]['content'])
+        self.assertEqual(brief['omitted_files'], [])  # the check is told what it was not shown
 
     def test_the_final_check_sees_the_code_before_assets_and_is_told_what_did_not_fit(self):
         (self.repo / 'z.py').write_text('')
@@ -251,6 +253,13 @@ class Engine(unittest.TestCase):
         self.assertEqual(omitted, ['b.py'])
         self.assertEqual(engine.patch_limit({'models': {'m': {'args': {'c': 262144}}}}, 'm'), 393216)
         self.assertEqual(engine.patch_limit({'models': {}}, 'x'), engine.PATCH_LIMIT)
+        self.assertEqual(engine.patch_limit({'models': {'m': {'args': {'c': 1000}}}}, 'm'), engine.PATCH_LIMIT)  # the floor
+        (self.repo / '\u00e9.py').write_text('accent = 1\n')  # a non-ASCII name is shown, not dropped
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'e'], check=True)
+        patch, omitted = engine.patch_view(self.repo, base, 10 ** 6)
+        self.assertIn('+accent = 1', patch)
+        self.assertEqual(omitted, [])
 
     def test_another_request_in_the_same_directory_is_refused_and_hybrid_waits_for_26d(self):
         self.request()

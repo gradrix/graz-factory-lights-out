@@ -62,8 +62,8 @@ criteria and the full patch (file by file; "omitted_files" names files too large
 "evidence": file and line in the patch, or why it is missing}], "decision": "accept" when every criterion is met, else
 "reject", "summary": two sentences for the owner in plain words}. Criteria that only a running system can
 show (live data, timings, CI runs, a deployed address) are judged by the code that implements them: met when that
-code is in the patch, with the evidence naming what the owner should check after merging. A criterion whose files are
-in "omitted_files" is not unmet for that reason alone: say so in its evidence."""
+code is in the patch, with the evidence naming what the owner should check after merging. A criterion that depends only on
+files in "omitted_files" is not met: say "omitted" in its evidence."""
 
 
 class EngineError(RuntimeError):
@@ -225,13 +225,13 @@ def patch_limit(registry, model):
 def patch_view(integration, base, limit):
     """The whole change since BASE, file by file, code and tests before stylesheets, images and lock files; files that
     do not fit are named, not silently cut (control-plane#1: a 60,000-character cut hid every view from the check)."""
-    names = subprocess.run(['git', '-C', str(integration), 'diff', '--name-only', base, 'HEAD'], check=True,
-                           capture_output=True, text=True).stdout.split('\n')
+    names = subprocess.run(['git', '-C', str(integration), 'diff', '--name-only', '-z', base, 'HEAD'], check=True,
+                           capture_output=True, text=True).stdout.split('\0')  # -z: unquoted names (QA: non-ASCII)
     parts, omitted, size = [], [], 0
     for name in sorted(filter(None, names), key=lambda n: (bool(LATER.search(n)), n)):
         diff = subprocess.run(['git', '-C', str(integration), 'diff', base, 'HEAD', '--', name], check=True,
                               capture_output=True, text=True).stdout
-        if size + len(diff) > limit:
+        if not diff or size + len(diff) > limit:  # nothing shown is named, never silently dropped
             omitted.append(name)
             continue
         parts.append(diff)
@@ -403,8 +403,7 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
         repair.update(queue=f'queue-r{len(repairs) + 1}', steps=[{'id': s['id'], 'objective': s['objective']} for s in answer['steps']])
         if record.data.get('final'):
             repair['final_check'] = record.data['final']  # kept with the repair; the next round gets a fresh check
-            record.save('final', None)
-        record.save('repairs', repairs + [repair])
+        record.save('repairs', repairs + [repair], final=None)  # one write: a crash cannot drop the rejection
 
 
 def show(out):
