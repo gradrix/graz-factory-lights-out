@@ -117,6 +117,26 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual(log[:3], ['step three', 'step two', 'project'])
         self.assertEqual(git(self.remote, 'show', 'gflo/issue-7-run1:pyproject.toml'), '[project]\nname = "mine"')
 
+    def test_the_engine_may_add_packages_and_the_last_repair_round_is_delivered(self):  # QA F2 (M9)
+        kwargs = {}
+
+        def engine_with_repair(text, repo, out, **kw):
+            kwargs.update(kw)
+            record = self.fake_engine()(text, repo, out, **kw)
+            moved = Path(out) / 'queue-r1' / 'integration'
+            moved.parent.mkdir(parents=True)
+            (Path(out) / 'queue' / 'integration').rename(moved)
+            record['integration'] = str(moved)
+            return record
+        result = request.run(self.args(), run_request=engine_with_repair, opener=self.pr)
+        self.assertEqual((result['phase'], kwargs.get('add_dependencies')), ('done', True))
+        self.assertIn('three', git(self.remote, 'show', 'gflo/issue-7-run1:app.txt'))
+
+    def test_a_clone_interrupted_before_it_was_ready_starts_again(self):  # QA F4
+        args = self.args()
+        (Path(args.out) / 'repo' / '.git').mkdir(parents=True)  # a clone that died half way: no model_head mark
+        self.assertEqual(request.run(args, run_request=self.fake_engine(), opener=self.pr)['phase'], 'done')
+
     def test_nothing_is_pushed_unless_delivered(self):
         for status in ('stopped', 'rejected', 'needs owner'):
             with self.subTest(status=status):

@@ -15,6 +15,7 @@ The engine's own record is DIR/engine/record.json. Rerunning the same command co
 import argparse
 import json
 import re
+import shutil
 import os
 import subprocess
 import sys
@@ -62,6 +63,8 @@ def prepare(url, out, token):
     with no project yet, a commit starting a Python project (pushed with the change: the change queue builds and tests
     steps only in a project it can set up). Returns (base sha, model head: the last local-only commit)."""
     repo, mark = Path(out) / 'repo', Path(out) / 'model_head'
+    if repo.exists() and not mark.exists():  # interrupted before it was ready (QA F4): start it again
+        shutil.rmtree(repo)
     if not (repo / '.git').exists():
         subprocess.run(['git', 'clone', '-q', '--branch', 'main', url, str(repo)], check=True, capture_output=True,
                        text=True, env=auth(token))
@@ -72,9 +75,10 @@ def prepare(url, out, token):
             (repo / path).write_bytes(b'')
         if vaults:
             git(repo, 'commit', '-qam', VAULT_MESSAGE)
-        mark.write_text(git(repo, 'rev-parse', 'HEAD') + '\n')
+        model_head = git(repo, 'rev-parse', 'HEAD')  # the last local-only commit; the start commit after it is pushed
         if not manifest_names(repo):
             start_project(repo, url.rstrip('/').removesuffix('.git').rsplit('/', 1)[-1])
+        mark.write_text(model_head + '\n')  # ready: written last
     return git(repo, 'rev-parse', 'origin/main'), mark.read_text().strip()
 
 
@@ -91,9 +95,10 @@ def start_project(repo, name):
     git(repo, 'commit', '-qm', START_MESSAGE)
 
 
-def deliver(out, base, model_head, branch, url, token):
-    """Replay the engine's step commits (model_head..gflo/queue of its integration clone) onto BASE and push BRANCH."""
-    repo, clone = Path(out) / 'repo', Path(out) / 'engine' / 'queue' / 'integration'
+def deliver(out, base, model_head, branch, url, token, clone=None):
+    """Replay the engine's step commits (model_head..gflo/queue of its last integration clone: after repairs, the last
+    round's) onto BASE and push BRANCH."""
+    repo, clone = Path(out) / 'repo', Path(clone or Path(out) / 'engine' / 'queue' / 'integration')
     git(repo, 'fetch', '-q', str(clone), f'gflo/queue:refs/gflo/steps')
     commits = git(repo, 'rev-list', '--reverse', f'{model_head}..refs/gflo/steps').split()
     if not commits:
@@ -149,7 +154,7 @@ def run(args, *, run_request=None, opener=None):
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'])
         status(out, phase='pushing')
-        head = deliver(out, base, model_head, branch, url, token)
+        head = deliver(out, base, model_head, branch, url, token, record.get('integration'))
         # known limit (QA 23c F5): a PR created by Forgejo whose answer was lost is reported as a failure
         pr = open_pr(args.api, token, args.repo, args.issue, args.title, branch,
                                          pr_body(args.issue, out), opener)

@@ -26,13 +26,14 @@ FINAL = {'criteria': [{'criterion': 'notes.txt names parse, store and show', 'me
 class FakeModel:
     """Answers by stage (recognised from the system prompt); records every request it was sent."""
 
-    def __init__(self, answers, log):
-        self.answers, self.log = answers, log
+    def __init__(self, answers, log, bodies=None):
+        self.answers, self.log, self.bodies = answers, log, bodies if bodies is not None else []
 
     def request(self, path, body, timeout=None):
         system = body['messages'][0]['content']
-        stage = 'intent' if system == engine.INTENT else 'plan' if system == engine.PLAN else 'final'
+        stage = {engine.INTENT: 'intent', engine.PLAN: 'plan', engine.REPAIR: 'repair'}.get(system, 'final')
         self.log.append((stage, body['model'], body['reasoning_effort']))
+        self.bodies.append((stage, body))
         answer = self.answers[stage]
         content = answer.pop(0) if isinstance(answer, list) else answer
         return {'choices': [{'message': {'content': content if isinstance(content, str) else json.dumps(content)}}]}
@@ -50,7 +51,7 @@ class Engine(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'b'], check=True)
         self.log, self.statuses = [], {}
-        self.objectives = []
+        self.objectives, self.bodies = [], []
         self.answers = {'intent': INTENT, 'plan': PLAN, 'final': FINAL}
         self.config = {'model': 'local-a', 'review_model': 'local-b'}
 
@@ -74,7 +75,7 @@ class Engine(unittest.TestCase):
 
     def request(self, verdicts=(), text='List the parts in the notes.'):
         return engine.run_request(text, self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
-                                  client_for=lambda role, local: FakeModel(self.answers, self.log),
+                                  client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
                                   run_steps=self.run_steps(verdicts))
 
     def test_a_three_step_request_is_delivered_end_to_end(self):
@@ -89,12 +90,102 @@ class Engine(unittest.TestCase):
         self.assertEqual((self.coder_config['model'], self.coder_config['review_model']), ('local-a', 'local-b'))
         self.assertEqual((self.repo / 'notes.txt').read_text(), 'base\n')  # the source repository is only read
 
-    def test_a_failing_step_stops_integration_and_the_final_check_is_not_asked(self):
+    def test_a_failing_step_is_repaired_on_top_of_the_accepted_work_and_delivered(self):
+        self.answers['repair'] = {'diagnosis': 'store edited the manifest', 'action': 'replan',
+                                  'steps': [{'id': 'store2', 'objective': 'add store'}, {'id': 'show2', 'objective': 'add show'}]}
         record = self.request(verdicts=['accepted', 'exhausted'])
-        self.assertEqual((record['status'], record['outcome']['stopped_at']), ('stopped', 'store'))
-        clone = self.root / 'out' / 'queue' / 'integration'
-        self.assertEqual((clone / 'notes.txt').read_text(), 'base\nadd parse\n')
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual([(r['failed_step'], r['action'], r['queue']) for r in record['repairs']], [('store', 'replan', 'queue-r1')])
+        final = self.root / 'out' / 'queue-r1' / 'integration'
+        self.assertEqual(record['integration'], str(final))
+        self.assertEqual((final / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\n')
+        self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'repair', 'final'])
+        self.assertIn('[\\"parse\\"]', json.dumps(json.dumps(self.repair_evidence())))  # the repair saw what was accepted
+
+    def repair_evidence(self):
+        return json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])['accepted']
+
+    def test_a_repair_sees_the_failed_log_may_add_packages_and_the_final_check_sees_every_round(self):
+        self.project()
+        self.answers['repair'] = {'diagnosis': 'store needs a package', 'action': 'retry', 'dependencies': ['requests'],
+                                  'steps': [{'id': 'store2', 'objective': 'add store'}, {'id': 'show2', 'objective': 'add show'}]}
+        record = engine.run_request('List the parts.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(['accepted', 'exhausted']), add_dependencies=True)
+        self.assertEqual((record['status'], record['dependencies']), ('delivered', ['requests']))
+        evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
+        self.assertIn('Run: ', evidence['log_tail'])  # the failed step's own log
+        self.assertEqual(evidence['failed_step'], 'store')
+        final = self.root / 'out' / 'queue-r1' / 'integration'
+        self.assertIn('dependencies = ["requests"]', (final / 'pyproject.toml').read_text())  # declared on the accepted work
+        patch = json.loads(next(b for s, b in self.bodies if s == 'final')['messages'][1]['content'])['patch']
+        for line in ('+add parse', '+add store', '+add show', '+dependencies = ["requests"]'):
+            self.assertIn(line, patch)  # the whole change since the start, not the last round only
+
+    def test_a_round_that_did_not_start_is_repaired_on_the_accepted_work(self):  # QA L1 (R2, R15)
+        self.project()
+        self.answers['repair'] = [{'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': f's{i}', 'objective': 'add store'},
+                                                                                  {'id': f'w{i}', 'objective': 'add show'}]} for i in (1, 2)]
+        self.answers['repair'][1]['dependencies'] = ['requests']  # declared on the accepted work, not the source
+        inner = self.run_steps(['accepted', 'exhausted'])
+
+        def run_steps(spec, queue_out, coder):
+            if Path(queue_out).name == 'queue-r1':
+                return {'committed': 0, 'steps': 2, 'report': ''}  # this round's queue never started
+            return inner(spec, queue_out, coder)
+        record = engine.run_request('List', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies), run_steps=run_steps, add_dependencies=True)
+        self.assertEqual(json.loads((self.root / 'out' / 'queue-r2-spec.json').read_text())['repo'],
+                         str(self.root / 'out' / 'queue' / 'integration'))
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual((Path(record['integration']) / 'notes.txt').read_text(), 'base\nadd parse\nadd store\nadd show\n')
+        self.assertIn('requests', (Path(record['integration']) / 'pyproject.toml').read_text())
+
+    def test_a_repair_that_needs_packages_without_permission_asks_the_owner(self):  # QA L1 (R13)
+        self.answers['repair'] = {'diagnosis': 'd', 'action': 'retry', 'dependencies': ['requests'],
+                                  'steps': [{'id': 'store2', 'objective': 'add store'}]}
+        record = self.request(verdicts=['accepted', 'exhausted'])
+        self.assertEqual(record['status'], 'needs owner')
+        self.assertIn('requests', record['outcome']['question'])
+        self.assertFalse((self.root / 'out' / 'queue-r1').exists())
+        self.assertIn('## Repairs', engine.show(self.root / 'out'))  # QA L5: the replay shows the repair
+
+    def test_repairs_are_bounded_then_the_build_stops_and_the_final_check_is_not_asked(self):
+        self.answers['repair'] = [{'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': f'store-r{i}', 'objective': 'add store'}]}
+                                  for i in (1, 2)]
+        record = self.request(verdicts=['accepted', 'exhausted', 'exhausted', 'exhausted'])
+        self.assertEqual((record['status'], record['outcome']['stopped_at'], len(record['repairs'])), ('stopped', 'store-r2', 2))
+        self.assertEqual((self.root / 'out' / 'queue-r2' / 'integration' / 'notes.txt').read_text(), 'base\nadd parse\n')
         self.assertNotIn('final', [stage for stage, *_ in self.log])
+
+    def test_a_repair_may_ask_the_owner_and_may_not_reuse_step_ids(self):
+        self.answers['repair'] = [{'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': 'store', 'objective': 'again'}]},
+                                  {'diagnosis': 'd', 'action': 'ask', 'question': 'Which store: files or SQLite?'}]
+        record = self.request(verdicts=['accepted', 'exhausted'])
+        self.assertEqual((record['status'], record['outcome']['question']), ('needs owner', 'Which store: files or SQLite?'))
+        retry = [b for s, b in self.bodies if s == 'repair'][-1]['messages'][-1]['content']
+        self.assertIn('step ids already used: store', retry)
+
+    def test_a_repair_decided_but_not_run_continues_on_rerun(self):
+        self.answers['repair'] = {'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': 'store2', 'objective': 'add store'},
+                                                                                 {'id': 'show2', 'objective': 'add show'}]}
+        real = self.run_steps
+
+        def crash_on_round_two(verdicts=()):
+            inner = real(verdicts)
+
+            def run(spec, queue_out, coder):
+                if Path(queue_out).name == 'queue-r1':
+                    raise KeyboardInterrupt
+                return inner(spec, queue_out, coder)
+            return run
+        self.run_steps = crash_on_round_two
+        with self.assertRaises(KeyboardInterrupt):
+            self.request(verdicts=['accepted', 'exhausted'])
+        self.run_steps = real
+        asked = len(self.log)
+        self.assertEqual(self.request()['status'], 'delivered')
+        self.assertEqual([s for s, *_ in self.log[asked:]], ['final'])  # the recorded repair is not asked again
 
     def test_the_record_replays_the_run_and_a_rerun_does_not_ask_again(self):
         self.request()
@@ -103,7 +194,7 @@ class Engine(unittest.TestCase):
                          '3 of 3 committed.', 'Decision: accept', 'met: notes.txt names parse'):
             self.assertIn(expected, text)
         stages = [json.loads(line)['stage'] for line in (self.root / 'out' / 'events.jsonl').read_text().splitlines()]
-        self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'steps', 'final', 'outcome'])
+        self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'base', 'steps', 'integration', 'final', 'outcome'])
         asked = len(self.log)
         self.assertEqual(self.request()['status'], 'delivered')
         self.assertEqual(len(self.log), asked)
@@ -135,7 +226,7 @@ class Engine(unittest.TestCase):
         directory = self.root / 'other'
         with self.assertRaisesRegex(engine.EngineError, '26d'):
             engine.run_request('x', self.repo, directory, config=self.config, registry=REGISTRY,
-                               client_for=lambda role, local: FakeModel(self.answers, self.log), run_steps=self.run_steps())
+                               client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies), run_steps=self.run_steps())
 
 
     def project(self, text='[project]\nname = "n"\ndependencies = []\n'):
@@ -147,7 +238,7 @@ class Engine(unittest.TestCase):
         self.project()
         self.answers['plan'] = dict(PLAN, dependencies=['flask>=3', 'pytest'])
         record = engine.run_request('List the parts.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
-                                    client_for=lambda role, local: FakeModel(self.answers, self.log),
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
                                     run_steps=self.run_steps(), add_dependencies=True)
         self.assertEqual((record['status'], record['dependencies']), ('delivered', ['flask>=3', 'pytest']))
         clone = self.root / 'out' / 'queue' / 'integration'
@@ -174,12 +265,38 @@ class Engine(unittest.TestCase):
         self.assertEqual(engine.declare_dependencies(self.repo, ['flask', 'requests']), ['Flask==3.0', 'requests'])
         self.assertIn('dependencies = ["Flask==3.0", "requests"]', (self.repo / 'pyproject.toml').read_text())
         self.project('[project]\nname = "n"\ndependencies = [\n  "a",\n]\n')
-        with self.assertRaisesRegex(engine.EngineError, 'several lines'):
+        with self.assertRaisesRegex(engine.EngineError, 'safely; add them by hand: b'):
             engine.declare_dependencies(self.repo, ['b'])
         (self.repo / 'pyproject.toml').unlink()
         (self.repo / 'requirements.txt').write_text('a==1\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'r'], check=True)
         self.assertEqual(engine.declare_dependencies(self.repo, ['b']), ['a==1', 'b'])
         self.assertEqual((self.repo / 'requirements.txt').read_text(), 'a==1\nb\n')
+    def test_only_the_project_table_is_edited_and_nothing_is_committed_twice(self):  # QA F1, F2
+        hatch_first = '[tool.hatch.envs.test]\ndependencies = ["pytest"]\n\n[project]\nname = "n"\n'
+        self.project(hatch_first)
+        self.assertEqual(engine.declare_dependencies(self.repo, ['flask']), ['flask'])
+        import tomllib
+        parsed = tomllib.loads((self.repo / 'pyproject.toml').read_text())
+        self.assertEqual((parsed['project']['dependencies'], parsed['tool']['hatch']['envs']['test']['dependencies']), (['flask'], ['pytest']))
+        self.project('[project]\nname = "n"\ndependencies = [\n  "a",\n]\n\n[tool.hatch.envs.x]\ndependencies = ["y"]\n')
+        with self.assertRaises(engine.EngineError):
+            engine.declare_dependencies(self.repo, ['flask'])
+        self.assertIn('dependencies = ["y"]', (self.repo / 'pyproject.toml').read_text())  # nothing written
+        subprocess.run(['git', '-C', str(self.repo), 'checkout', '-q', '.'], check=True)
+        self.project('[project]\nname = "n"\ndependencies = ["flask"]\n')
+        count = lambda: subprocess.run(['git', '-C', str(self.repo), 'rev-list', '--count', 'HEAD'], capture_output=True, text=True).stdout
+        before = count()
+        self.assertEqual(engine.declare_dependencies(self.repo, ['Flask']), ['flask'])
+        self.assertEqual(count(), before)
+
+    def test_uncommitted_manifest_edits_are_never_swept_into_the_commit(self):  # QA F3
+        self.project()
+        (self.repo / 'pyproject.toml').write_text('[project]\nname = "mine"\ndependencies = []\n')
+        with self.assertRaisesRegex(engine.EngineError, 'uncommitted'):
+            engine.declare_dependencies(self.repo, ['flask'])
+
 
 if __name__ == '__main__':
     unittest.main()

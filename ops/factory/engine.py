@@ -12,10 +12,16 @@ same command continues where it stopped and `show` replays what happened:
 3. steps (slot `coder`, its reviewer the `qa` slot): the change queue (gflo/queue.py) builds each step on an
    integration branch in a controller-owned clone with `gflo task init` acceptance (no new test failures) and review;
    a step that ends without acceptance stops the queue, and nothing later is integrated.
+3b. repair (slot `planner`, at most MAX_REPAIRS rounds): a stopped round's evidence (failed step, its result and
+   acceptance message, the end of its log, the accepted steps) gets a diagnosis and an action: retry or replan the
+   remaining steps (new step ids, packages may be declared) as a new queue round on top of the accepted work
+   (OUT/queue-rN), or ask the owner one question.
 4. final acceptance (slot `qa`): the whole feature patch is checked against the intent's acceptance criteria.
 
-Outcome (`record.json` "status"): delivered, rejected (final acceptance failed), stopped (a step failed), needs owner.
-The source repository is only read; the result is OUT/queue/feature.patch on branch gflo/queue of the clone.
+Outcome (`record.json` "status"): delivered, rejected (final acceptance failed), stopped (a step failed after the
+repairs), needs owner. The source repository is only read, except that --add-dependencies commits the plan's packages
+to its manifest (refused when the manifest has uncommitted edits); the result is branch gflo/queue of the last round's
+integration clone (record "integration"), the whole change since record "base".
 Role slots and modes: ops/factory/modes.py (unit 26a). A hosted master (hybrid mode) arrives with unit 26d.
 """
 import argparse
@@ -127,22 +133,36 @@ def declare_dependencies(repo, dependencies):
     import tomllib
     repo = Path(repo)
     pyproject, requirements = repo / 'pyproject.toml', repo / 'requirements.txt'
+    if subprocess.run(['git', '-C', str(repo), 'status', '--porcelain', '--', 'pyproject.toml', 'requirements.txt'],
+                      capture_output=True, text=True).stdout.strip():  # a commit here must not sweep in the owner's edits
+        raise EngineError('the dependency manifest has uncommitted changes; commit or discard them first')
     if pyproject.is_file() and '[project]' in pyproject.read_text():
-        text = pyproject.read_text()
-        declared = tomllib.loads(text).get('project', {}).get('dependencies', [])
+        original = pyproject.read_text()
+        before = tomllib.loads(original)
+        declared = before.get('project', {}).get('dependencies', [])
         have = {requirement_name(d) for d in declared}
         added = [d for d in dependencies if requirement_name(d) not in have]
-        line = re.compile(r'^dependencies\s*=\s*\[[^\]\n]*\]\s*$', re.M)
         if added:
+            # only inside the [project] table (other tables, e.g. [tool.hatch.envs.*], have `dependencies` too)
             new = 'dependencies = ' + json.dumps(declared + added)
-            if line.search(text):
-                text = line.sub(lambda _: new, text, count=1)
-            elif 'dependencies' not in tomllib.loads(text)['project']:
-                text = text.replace('[project]\n', '[project]\n' + new + '\n', 1)
-            else:
-                raise EngineError('pyproject.toml declares dependencies over several lines; add them by hand: ' + ', '.join(added))
+            head = re.search(r'^\[project\][ \t]*\r?$', original, re.M)
+            end = re.search(r'^\[', original[head.end():], re.M) if head else None
+            start, stop = (head.end(), head.end() + end.start() if end else len(original)) if head else (0, 0)
+            section = original[start:stop]
+            line = re.compile(r'^dependencies\s*=\s*\[[^\]\n]*\][ \t]*$', re.M)
+            if line.search(section):
+                section = line.sub(lambda _: new, section, count=1)
+            elif 'dependencies' not in before.get('project', {}):
+                section = '\n' + new + section
+            text = original[:start] + section + original[stop:]
+            expected = dict(before, project=dict(before.get('project', {}), dependencies=declared + added))
+            try:
+                ok = tomllib.loads(text) == expected
+            except tomllib.TOMLDecodeError:
+                ok = False
+            if not ok:  # proven: only project.dependencies changed, or nothing is written
+                raise EngineError('could not add packages to pyproject.toml [project] safely; add them by hand: ' + ', '.join(added))
             pyproject.write_text(text)
-            tomllib.loads(text)  # still valid
         target = 'pyproject.toml'
     elif requirements.is_file():
         declared = [l.strip() for l in requirements.read_text().splitlines() if l.strip() and not l.startswith('#')]
@@ -158,6 +178,34 @@ def declare_dependencies(repo, dependencies):
         subprocess.run(git + ['add', target], check=True, capture_output=True)
         subprocess.run(git + ['commit', '-qm', 'Declare dependencies for the change: ' + ', '.join(added)], check=True, capture_output=True)
     return declared + added
+
+
+
+REPAIR = """You repair a change whose build stopped. You get the change, its plan, the steps already accepted (their work
+is kept), the step that failed with its result, acceptance message and the end of its log, and earlier repairs. Find
+why it failed, then answer with one JSON object: {"diagnosis": one or two sentences naming the cause, "action":
+"retry" (same remaining work, instructions corrected) or "replan" (different remaining steps) or "ask" (only when the
+owner must decide something), "steps": the steps still to do for retry and replan, 1 to %d of {"id": a short name not
+used before, "objective": a self-contained instruction that avoids the failure}, "dependencies": PyPI requirement
+strings the remaining work needs that are not declared yet (may be empty), "question": for ask only}. Steps cannot edit
+dependency manifests (pyproject.toml, requirements*.txt): declare packages in "dependencies". Prefer fixing over
+asking; smaller steps fail less.""" % MAX_STEPS
+MAX_REPAIRS = 2  # repair rounds per request before the owner hears that it stopped
+LOG_TAIL = 6000  # characters of the failed step's log shown to the repair
+
+
+def check_repair(answer, used):
+    if not isinstance(answer, dict) or answer.get('action') not in ('retry', 'replan', 'ask'):
+        return 'action must be "retry", "replan" or "ask"'
+    if not str(answer.get('diagnosis') or '').strip():
+        return 'diagnosis is empty'
+    if answer['action'] == 'ask':
+        return None if str(answer.get('question') or '').strip() else 'ask needs a question'
+    problem = check_plan({'steps': answer.get('steps'), 'dependencies': answer.get('dependencies', [])})
+    if problem:
+        return problem
+    reused = sorted({s['id'] for s in answer['steps']} & used)
+    return f'step ids already used: {", ".join(reused)}; choose new ones' if reused else None
 
 
 
@@ -237,28 +285,80 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
             record.save('outcome', {'question': question}, status='needs owner')
             return record.data
         record.save('dependencies', declare_dependencies(repo, wanted) if wanted else [])
-    fixed = FIXED.format(', '.join(record.data['dependencies']) or 'those already declared, else the standard library only')
 
-    if 'steps' not in record.data or record.data['steps']['committed'] < record.data['steps']['steps']:
-        spec = record.out / 'queue-spec.json'
-        spec.write_text(json.dumps({'repo': str(repo), 'pytest_args': config.get('pytest_args', 'tests'),
+    coder = record.out / 'coder-config.json'
+    coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
+
+    def run_round(name, base, round_steps):
+        """One change-queue round on BASE (the source repository, or the previous round's integration clone)."""
+        note = FIXED.format(', '.join(record.data['dependencies']) or 'those already declared, else the standard library only')
+        spec = record.out / f'{name}-spec.json'
+        spec.write_text(json.dumps({'repo': str(base), 'pytest_args': config.get('pytest_args', 'tests'),
                                     'env': config.get('env', []),
-                                    'steps': [{'id': s['id'], 'objective': s['objective'] + '\n\n' + fixed} for s in steps]}, indent=1) + '\n')
-        coder = record.out / 'coder-config.json'
-        coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
-        report = run_steps(spec, record.out / 'queue', coder)
-        state = record.out / 'queue' / 'queue.json'  # absent when the queue could not start (e.g. dirty repository)
+                                    'steps': [{'id': s['id'], 'objective': s['objective'] + '\n\n' + note} for s in round_steps]},
+                                   indent=1) + '\n')
+        report = run_steps(spec, record.out / name, coder)
+        state = record.out / name / 'queue.json'  # absent when the queue could not start (e.g. dirty repository)
         queue = json.loads(state.read_text()) if state.exists() else {'done': {}}
-        record.save('steps', {'committed': report['committed'], 'steps': report['steps'], 'report': report['report'],
-                              'done': {k: {f: v.get(f) for f in ('status', 'run', 'commit', 'detail') if f in v}
-                                       for k, v in queue['done'].items()}})
-    if record.data['steps']['committed'] < record.data['steps']['steps']:
-        failed = next((k for k, v in record.data['steps']['done'].items() if not v.get('commit')), None) or 'queue did not start'
-        record.save('outcome', {'stopped_at': failed}, status='stopped')
-        return record.data
+        return {'queue': name, 'base': str(base), 'committed': report['committed'], 'steps': report['steps'],
+                'report': report['report'], 'done': {k: {f: v.get(f) for f in ('status', 'run', 'commit', 'detail', 'acceptance')
+                                                         if f in v} for k, v in queue['done'].items()}}
+
+    if 'base' not in record.data:
+        record.save('base', subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], check=True, capture_output=True,
+                                              text=True).stdout.strip())
+    if 'steps' not in record.data:
+        record.save('steps', run_round('queue', repo, steps))
+    while True:
+        repairs = record.data.get('repairs', [])
+        if repairs and repairs[-1].get('queue') and repairs[-1]['queue'] != record.data['steps']['queue']:
+            pending = repairs[-1]  # a repair decided but its round not run yet (an interrupted run continues)
+            record.save('steps', run_round(pending['queue'], record.out / record.data['steps']['queue'] / 'integration'
+                                           if (record.out / record.data['steps']['queue'] / 'integration').exists()
+                                           else Path(record.data['steps']['base']), pending['steps']))
+            continue
+        last = record.data['steps']
+        if last['committed'] >= last['steps']:
+            break
+        failed = next((k for k, v in last['done'].items() if not v.get('commit')), None) or 'queue did not start'
+        if len(repairs) >= MAX_REPAIRS:
+            record.save('outcome', {'stopped_at': failed, 'repairs': len(repairs)}, status='stopped')
+            return record.data
+        log = record.out / last['queue'] / 'steps' / failed / 'run.log'
+        evidence = {'change': {k: intent[k] for k in ('objective', 'acceptance') if k in intent},
+                    'plan': record.data['plan']['steps'], 'accepted': [k for k, v in last['done'].items() if v.get('commit')],
+                    'failed_step': failed, 'result': last['done'].get(failed, {}),
+                    'log_tail': log.read_text(errors='replace')[-LOG_TAIL:] if log.exists() else '',
+                    'earlier_repairs': [{k: r[k] for k in ('diagnosis', 'action')} for r in repairs],
+                    'files': tree(record.out / last['queue'] / 'integration' if (record.out / last['queue'] / 'integration').exists() else repo)}
+        used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
+        client, local = role('planner')
+        answer = ask_json(client, local, REPAIR, json.dumps(evidence), lambda a: check_repair(a, used), 'repair')
+        repair = {'after': last['queue'], 'failed_step': failed, 'diagnosis': answer['diagnosis'], 'action': answer['action']}
+        if answer['action'] == 'ask':
+            record.save('repairs', repairs + [repair])
+            record.save('outcome', {'question': answer['question']}, status='needs owner')
+            return record.data
+        integration = record.out / last['queue'] / 'integration'
+        base = integration if integration.exists() else Path(last['base'])
+        wanted = [d.strip() for d in answer.get('dependencies', [])]
+        if wanted:
+            if not add_dependencies:
+                record.save('repairs', repairs + [repair])
+                record.save('outcome', {'question': 'The change needs these packages, which the project does not declare: '
+                                        + ', '.join(wanted) + '. Add them to its manifest (or allow the factory to), then reply.'},
+                            status='needs owner')
+                return record.data
+            record.save('dependencies', declare_dependencies(base, wanted))
+        repair.update(queue=f'queue-r{len(repairs) + 1}', steps=[{'id': s['id'], 'objective': s['objective']} for s in answer['steps']])
+        record.save('repairs', repairs + [repair])
+    integration = record.out / record.data['steps']['queue'] / 'integration'
+    if record.data.get('integration') != str(integration):
+        record.save('integration', str(integration))
 
     if 'final' not in record.data:
-        patch = (record.out / 'queue' / 'feature.patch').read_text()
+        patch = subprocess.run(['git', '-C', str(integration), 'diff', '--binary', record.data['base'], 'HEAD'], check=True,
+                               capture_output=True, text=True).stdout
         client, local = role('qa')
         brief = {'objective': intent['objective'], 'acceptance': intent['acceptance'],
                  'patch': patch[:PATCH_LIMIT] + ('\n[patch cut at the limit]' if len(patch) > PATCH_LIMIT else '')}
@@ -289,6 +389,9 @@ def show(out):
         lines += ['## Steps', '', f'{data["steps"]["committed"]} of {data["steps"]["steps"]} committed.', '']
         lines += [f'- `{k}`: {v.get("status")}' + (f' (commit `{v["commit"][:12]}`)' if v.get('commit') else '')
                   for k, v in data['steps']['done'].items()] + ['']
+    if data.get('repairs'):
+        lines += ['## Repairs', ''] + [f'- after `{r["failed_step"]}` stopped: {r["diagnosis"]} ({r["action"]}'
+                                         + (f', round `{r["queue"]}`' if r.get('queue') else '') + ')' for r in data['repairs']] + ['']
     if data.get('final'):
         lines += ['## Final acceptance', '', f'Decision: {data["final"]["decision"]}. {data["final"].get("summary", "")}', '']
         lines += [f'- {"met" if c["met"] else "NOT met"}: {c.get("criterion", "")} ({c.get("evidence", "")})'
