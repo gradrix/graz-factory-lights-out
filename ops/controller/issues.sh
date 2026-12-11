@@ -87,7 +87,9 @@ answer() {  # REPO N ISSUE_JSON WEB(0|1) → "rc\n{result json}"
   local repo=$1 n=$2 issue=$3 web=$4 sha run r snaps=() mode=()
   sha=$(code_on_rig)
   run="$RIG_HOME/factory/runs/${repo//\//-}-$n-$(date +%s)"
-  rig "mkdir -p $run && jq '.model = \"$MODEL\"' ~/rolebench/base.json > $run/config.json"
+  # the model works at its registry reasoning level, as in the benchmark (rolebench cell_config): qwen4-35b refuses the
+  # base level "medium" (home-lab#3 stuck on 2026-12-10)
+  rig "mkdir -p $run && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $run/config.json"
   ssh -o BatchMode=yes "$RIG" "cat > $run/issue.json" <<<"$issue"
   if [ "$web" = 1 ]; then
     mode=(--web)

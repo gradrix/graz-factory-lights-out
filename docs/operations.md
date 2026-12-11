@@ -133,7 +133,8 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
 - Failures: a plain "I couldn't finish this one. Reply here and I'll try again" with the technical tail folded under
   "Technical details", label `stuck`.
 
-Labels: `working` while it runs. Model: `GFLO_FACTORY_MODEL` (default qwen4-35b until the role comparison picks one).
+Labels: `working` while it runs. Model: `GFLO_FACTORY_MODEL` (default qwen4-35b until the role comparison picks one), at its registry reasoning level
+(as in the benchmark; the base level "medium" is refused by qwen4-35b's template).
 Runs: `~/factory/runs/` on the rig. Manual test: `GFLO_IGNORE_BUSY=1 ops/controller/issues.sh`; the lab view alone:
 `ops/controller/infra_snapshot.sh DIR`. Tests: `tests/test_issue_loop.py` (fake Forgejo, ntfy, Prometheus and rig;
 needs jq, so it skips in `make check`'s image and runs on the rig or in a container with jq).

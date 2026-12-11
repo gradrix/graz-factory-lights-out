@@ -127,6 +127,8 @@ class IssueLoop(unittest.TestCase):
         self.assertIn([2], self.label_posts(calls, 5))  # the dropdown answer became the `question` label
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Answered: How much RAM?')])
         self.assertIn('--snapshot lab=', self.rig_log())
+        # the model runs at its registry reasoning level (qwen4-35b refuses the base "medium"; home-lab#3, 2026-12-10)
+        self.assertIn("/ops/models/registry.json '.model = $m | .reasoning = ($r[0].models[$m].reasoning // .reasoning)'", self.rig_log())
         # the next round sees the reply after the owner's message: nothing more is said or sent
         again = self.run_loop()
         self.assertEqual((self.posted(again, 5), self.pings(again)), ([], []))
