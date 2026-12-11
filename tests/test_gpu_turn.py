@@ -192,6 +192,37 @@ class SafePoint(Lease):
         with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name}):
             self.assertAlmostEqual(gpu_turn.paused_between(0, 1000, lid='j'), 15.0)
             self.assertAlmostEqual(gpu_turn.paused_between(108, 112, lid='j'), 4.0)
+
+    def test_an_open_pause_of_a_reused_pid_counts_nothing(self):
+        log = Path(self.dir.name) / 'pauses.jsonl'
+        me = os.getpid()  # alive, but started at another time than the process that logged the open pause
+        log.write_text(json.dumps({'lease': 'j', 'pid': me, 'pstart': gpu_turn._proc_start(me) + 1, 'from': time.time() - 5}) + '\n')
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name}):
+            self.assertEqual(gpu_turn.paused_between(0, time.time() + 1, lid='j'), 0.0)
+            log.write_text(json.dumps({'lease': 'j', 'pid': me, 'pstart': gpu_turn._proc_start(me), 'from': time.time() - 5}) + '\n')
+            self.assertGreater(gpu_turn.paused_between(0, time.time() + 1, lid='j'), 4.5)  # the same process: still waiting
+
+    def test_an_interrupted_wait_still_closes_its_pause(self):
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name, 'GPU_LEASE_BIN': str(LEASE), 'GPU_LEASE_ID': 'j'}), \
+                mock.patch.object(gpu_turn.subprocess, 'run', side_effect=KeyboardInterrupt), \
+                mock.patch.object(gpu_turn, '_clear', return_value=False):
+            with self.assertRaises(KeyboardInterrupt):
+                gpu_turn.safe_point()
+        records = [json.loads(line) for line in (Path(self.dir.name) / 'pauses.jsonl').read_text().splitlines()]
+        self.assertEqual(['to' in r for r in records], [False, True])
+
+    def test_a_reaped_lease_is_reported_once_and_safe_points_stop(self):
+        lease.Gpu(Path(self.dir.name)).request('someone', 'factory', pid=os.getpid())  # somebody waits: no fast path
+        done = subprocess.run([sys.executable, str(LEASE), 'checkpoint'], env=dict(self.env, GPU_LEASE_ID='gone'),
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 75)
+        calls = []
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name, 'GPU_LEASE_BIN': str(LEASE), 'GPU_LEASE_ID': 'gone'}), \
+                mock.patch.object(gpu_turn, '_lost', False), \
+                mock.patch.object(gpu_turn.subprocess, 'run', side_effect=lambda *a, **k: calls.append(1) or subprocess.CompletedProcess(a, 75)):
+            gpu_turn.safe_point()
+            gpu_turn.safe_point()
+        self.assertEqual(len(calls), 1)
     def test_a_model_call_takes_a_safe_point_and_a_get_does_not(self):
         worker = ModelWorker({'model': 'm', 'endpoint': 'http://127.0.0.1:9'}, None)
         with mock.patch.object(gpu_turn, 'safe_point') as point, mock.patch.object(worker, 'opener') as opener:
@@ -316,6 +347,27 @@ class TimingConsumers(unittest.TestCase):
         self.assertEqual(row['exit_code'], 0)
         self.assertGreater(row['paused_s'], 1.5)
         self.assertLess(row['elapsed_s'], 0.5)
+
+    def test_drive_measures_the_pause_before_it_kills_a_task_over_its_limit(self):
+        from argparse import Namespace
+        from ops.delivery import drive
+        popen, order = subprocess.Popen, []
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / 'tasks' / 'c1').mkdir(parents=True)
+            (root / 'tasks' / 'c1' / 'environment.txt').write_text('env\n')
+            (root / 'config.json').write_text('{}')
+            args = Namespace(config=str(root / 'config.json'), state=str(root / 'state'), tasks=str(root / 'tasks'),
+                             store='store', mined='mined', steps=None, timeout=1)
+            kill = drive.os.killpg
+            # the task's last pause (0.5 s) is still open: it counts while the task lives, and its record dies with it
+            with mock.patch.object(drive.subprocess, 'Popen', lambda command, **kw: popen(['sleep', '30'], **kw)), \
+                    mock.patch.object(drive.gpu_turn, 'paused_between', lambda *a, **k: 0.0 if order else 0.5), \
+                    mock.patch.object(drive.os, 'killpg', lambda *a: order.append('kill') or kill(*a)):
+                row = drive.run(args, 'c1', 'single')
+        self.assertEqual(row['exit_code'], 'timeout')
+        self.assertEqual(row['paused_s'], 0.5)  # measured before the kill
+
 
 class Handover(Lease):
     """Real processes: a batch job making model calls under `gpu-lease run` hands the GPU to a factory request at its

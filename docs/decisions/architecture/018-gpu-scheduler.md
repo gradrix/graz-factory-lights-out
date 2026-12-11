@@ -85,8 +85,13 @@ What changed:
   an open pause of a dead process counts nothing; a holder interrupted by a stricter request keeps the slice it had
   used; a lost lease is reported. Known small biases: while someone waits but nothing is due, each model call costs a
   checkpoint process (well under 0.5 s, counted as the job's time); the first call after a pause pays the model reload
-  and prompt rebuild (rows with `paused_s` can be left out; summaries do not yet). The pause log grows about 200 bytes
-  per handover.
+  and prompt rebuild (rows with `paused_s` can be left out; summaries do not yet). The pause log gets two short lines (about 250 bytes) for
+  every safe point that misses the fast path (every model call while someone waits); drive.py rereads it every 60 s.
+  Timeout rows from drive.py leave the interruption cleanup (up to about 2 min) out of `elapsed_s`, unlike rows before
+  2026-12-11. The mini-swe-agent coder's own 30-minute wall limit is not extended by pauses (opt-in worker).
+- Second QA pass (ed61756): PASS; its low findings fixed after: the close record is written even when the wait is
+  interrupted, open pauses carry the process start time (a reused pid does not keep one open), a reaped lease makes
+  `checkpoint` exit 75 and the job stops asking.
 
 Expected wait for a factory question behind a benchmark: one model call plus a model reload (seconds to about two
 minutes), instead of up to a whole task.

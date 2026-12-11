@@ -281,6 +281,9 @@ def main(argv=None):
         gpu.release(args.id)
         return 0
     if args.cmd == 'checkpoint':
+        if parent and not gpu.known(parent):  # reaped already: say so (exit 75) instead of carrying on silently
+            say('this lease is gone (reaped)')
+            return LOST
         # if this process dies while waiting, the `run` that holds the lease takes its turn back for it
         # gives way when due, or waits too when another process of this job already gave the GPU away (safe points
         # before every model call, unit 28c, can run in several processes of one job)

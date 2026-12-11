@@ -51,19 +51,35 @@ def _log(record):
         pass
 
 
+def _proc_start(pid):
+    """The process's start time (clock ticks since boot), so a reused pid is not taken for the process that logged."""
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+_lost = False  # this job's lease was reaped: no more safe points (it runs unleased, as gate.py's checkpoint does)
+
+
 def safe_point():
     """Give the GPU away here if the lease asks for it; returns the seconds waited (0 outside a lease)."""
-    global _paused
+    global _paused, _lost
     lid = os.environ.get('GPU_LEASE_ID')
-    if not lid or not os.access(lease_bin(), os.X_OK) or _clear(lid):
+    if not lid or _lost or not os.access(lease_bin(), os.X_OK) or _clear(lid):
         return 0.0
-    start, wall = time.monotonic(), round(time.time(), 3)
-    # an open record first, so a parent measuring this job (drive.py) counts the pause while it lasts
-    _log({'lease': lid, 'pid': os.getpid(), 'from': wall})
-    code = subprocess.run([lease_bin(), 'checkpoint'], check=False).returncode
-    waited = time.monotonic() - start
-    _log({'lease': lid, 'pid': os.getpid(), 'from': wall, 'to': round(wall + waited, 3)})
+    start, wall, me = time.monotonic(), round(time.time(), 3), {'lease': lid, 'pid': os.getpid(), 'pstart': _proc_start(os.getpid())}
+    # an open record first, so a parent measuring this job (drive.py) counts the pause while it lasts; closed even when
+    # the wait is interrupted (drive.py's SIGINT)
+    _log(dict(me, **{'from': wall}))
+    code = None
+    try:
+        code = subprocess.run([lease_bin(), 'checkpoint'], check=False).returncode
+    finally:
+        waited = time.monotonic() - start
+        _log(dict(me, **{'from': wall, 'to': round(wall + waited, 3)}))
     if code == 75:
+        _lost = True
         print('gpu-lease: this job lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
     if waited < NOTICEABLE_S:
         return 0.0
@@ -71,14 +87,14 @@ def safe_point():
     return waited
 
 
-def _alive(pid):
+def _alive(pid, pstart=None):
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    return True
+        pass
+    return pstart is None or _proc_start(pid) == pstart
 
 
 def paused_between(start, end, lid=None):
@@ -100,11 +116,11 @@ def paused_between(start, end, lid=None):
         if pause.get('lease') == lid:
             key = (pause.get('pid'), pause['from'])
             if 'to' in pause or key not in spans:
-                spans[key] = pause.get('to')
+                spans[key] = (pause.get('to'), pause.get('pstart'))
     now, intervals = time.time(), []
-    for (pid, begin), finish in spans.items():
-        if finish is None:  # open: still waiting if its process lives, else it was cut off (count nothing)
-            if pid is None or not _alive(pid):
+    for (pid, begin), (finish, pstart) in spans.items():
+        if finish is None:  # open: still waiting if its process lives (same start time), else cut off: count nothing
+            if pid is None or not _alive(pid, pstart):
                 continue
             finish = now
         if finish - begin >= NOTICEABLE_S:
