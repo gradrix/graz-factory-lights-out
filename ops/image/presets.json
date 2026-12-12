@@ -166,6 +166,7 @@
    "models": ["z-image-turbo"],
    "repo": "thutes-gbr25/NSFW-MASTER-Z-IMAGE-TURBO",
    "file": "NSFW_master_ZIT_000008766.safetensors",
+   "sha256": "c9040d1f3e5fa9c4fba88747f2a62ed9596f3ad866fe3c02ea5b60594fdfaf20",
    "scale": 0.8,
    "note": "recommended weight 0.8 by its author; licence not stated"
   },
@@ -174,6 +175,7 @@
    "models": ["z-image-turbo"],
    "repo": "forbiddenmichael/uncensored-studio-adapters",
    "file": "pornmaster_zit_v35m_r64.safetensors",
+   "sha256": "4b63dc915d29440e7d29caa0b6f0eeacefacb31beca1a2b8f154818391355337",
    "scale": 1.0,
    "note": "extracted from the PornMaster checkpoint, about half of its signal kept; Civitai terms: no selling"
   },
@@ -182,6 +184,7 @@
    "models": ["z-image-turbo"],
    "repo": "forbiddenmichael/uncensored-studio-adapters",
    "file": "cyberrealistic_zit_v5_r64.safetensors",
+   "sha256": "172321b3e3e8eeced8ec5d4ccf34d134e7102407d525764f8e209e3620ebe3bc",
    "scale": 1.0,
    "note": "photographic realism look, 90% of the checkpoint's signal kept"
   }
