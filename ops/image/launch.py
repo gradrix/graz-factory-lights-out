@@ -97,6 +97,9 @@ def verify():
         if spec.get('transformer_file'):
             if not (MODELS / spec['dir'] / spec['transformer_file']).exists():
                 sys.exit(f'{name}: {spec["transformer_file"]} is missing: launch.py fetch')
+            got = subprocess.run(['sha256sum', str(MODELS / spec['dir'] / spec['transformer_file'])], capture_output=True, text=True, check=True).stdout.split()[0]
+            if got != spec['sha256']:
+                sys.exit(f'{name}: sha256 {got} differs from the pinned {spec["sha256"]}')
             continue
         if spec['family'] != 'qwen21':
             for needed in ('model_index.json', 'transformer', 'text_encoder', 'vae'):

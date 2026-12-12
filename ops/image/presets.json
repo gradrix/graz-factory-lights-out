@@ -87,6 +87,7 @@
    "repo": "Nurburgring/BEYOND_REALITY_Z_IMAGE",
    "dir": "beyond-reality-z",
    "transformer_file": "BEYOND REALITY SUPER Z IMAGE 3.0 淡妆浓抹 BF16.safetensors",
+   "sha256": "9474b16ff3af80f397ad7c4819d8991a9cd888def6f2cd86a16532f99118463b",
    "base": "z-image-turbo",
    "patterns": [
     "BEYOND REALITY SUPER Z IMAGE 3.0 淡妆浓抹 BF16.safetensors"
