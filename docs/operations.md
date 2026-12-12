@@ -304,10 +304,11 @@ tests `tests/test_image_service.py`, `tests/test_image_launch.py`, `tests/test_r
 - Install (from the committed tree): `ops/image/install.sh build`, `install.sh fetch` (about 26 GB into `~/llm-models/image`,
   checked against the repository's SHA256SUMS), then `install.sh up`. `up` refuses without
   `~/.local/state/gflo-image/immich.env` on the rig (mode 600: `IMMICH_URL`, `IMMICH_API_KEY` with `asset.upload`,
-  `album.create`, `album.read`, `albumAsset.create`, optional `IMMICH_ALBUM`).
+  `album.create`, `album.read`, `albumAsset.create`, and `asset.delete` for the page's Delete button; optional `IMMICH_ALBUM`).
 - Name and route: `ops/controller/route.sh add image 18200 /health '{"path":"/","status":200,"contains":"Image"}'` (decision 007
   path: DNS, Caddy, revert on failure). The container listens on the mesh address `100.64.0.5:18200` only.
-- Look: `install.sh status`, `install.sh logs`; jobs and prompts `~/.local/state/gflo-image/data/jobs.jsonl`; photos kept for
+- Delete (page button or `DELETE /api/jobs/ID`): the photo goes to Immich's trash first (recoverable there, not forced), then the local copy and the list entry go; when Immich refuses (key without `asset.delete`) nothing is removed and the reason is shown. Verified live 2026-12-12: album 3 to 2 assets.
+- Look: `install.sh status`, `install.sh logs`; jobs, prompts, seeds and Immich links `~/.local/state/gflo-image/data/jobs.jsonl` (append-only, one line per state change, survives restarts; the prompt is not stored in Immich); photos kept for
   the last 50 jobs in `data/out/`. A job that shows "upload failed" keeps its photo: fix Immich or the key, press Retry.
 - Measured 2026-12-12 (RTX 5090, WSL2): with the router holding 31.5 GB, an image request took the lease, the router unloaded (VRAM 31.5 to 1.8 GB), the fast preset made a 1024x1024 image in about 80 s including the model load, the quality preset (35 steps, 1152x768) in about 2 min, the GPU was back at 2.4 GB afterwards. Each lease loads the pipeline again (about 50 s); images queued while one is being made share the load.
 - Needs on the rig: `torch` cu128 wheels (Blackwell), `/etc/passwd` mounted read-only (the rig uid must resolve), host pid and network namespaces (lease tracks waiters by pid, the hook reaches the router on 127.0.0.1).

@@ -33,7 +33,7 @@ image is made. Reachable from inside the network only. A simple page to generate
   without GPU, secrets or more than 1 GB; this service is owner-installed code that needs all three. Like the router it runs
   from a committed snapshot (`ops/image/install.sh`). It uses the host's pid namespace (the lease tracks waiters by pid) and
   network (its hook reaches the router on 127.0.0.1), runs as the rig user, read-only, every capability dropped.
-- **Immich:** an API key with `asset.upload`, `album.create`, `album.read`, `albumAsset.create`, kept by the owner in
+- **Immich:** an API key with `asset.upload`, `album.create`, `album.read`, `albumAsset.create`, and `asset.delete` (the page's Delete moves the photo to Immich's trash, then removes the local copy and the entry; nothing is removed if Immich refuses), kept by the owner in
   `~/.local/state/gflo-image/immich.env` (mode 600) on the rig; the album ("Generated" unless set) is created on the first
   photo. A failed upload keeps the photo and shows a retry button.
 
