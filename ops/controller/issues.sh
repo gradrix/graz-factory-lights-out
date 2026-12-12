@@ -111,13 +111,18 @@ LEASE_WAIT_S=${GFLO_LEASE_WAIT_S:-3000}  # longer than one benchmark task (featu
 
 repos() { api "$API/repos/search?q=$TOPIC&topic=true&limit=50" | jq -r '.data[].full_name'; }
 
-thread() {  # REPO N → every comment of the issue as one JSON array; Forgejo returns at most 50 per page
-  local p=1 page all='[]'
-  while :; do
-    page=$(api "$API/repos/$1/issues/$2/comments?limit=50&page=$p") || return 1
-    all=$(jq -c --argjson a "$all" '$a + .' <<<"$page")
+thread() {  # REPO N → every comment of the issue as one JSON array. Forgejo serves at most 50, oldest first, and
+  # ignores `page` (2026-12-12: paging by page read control-plane#1's first 50 forever and hung the loop), so the next
+  # batch starts at the last one's time (`since` is inclusive: known ids are dropped); at most 40 batches
+  local all='[]' page new since="" n=0
+  while [ "$n" -lt 40 ]; do
+    n=$((n + 1))
+    page=$(api "$API/repos/$1/issues/$2/comments${since:+?since=$since}") || return 1
+    new=$(jq -c --argjson a "$all" '($a | map(.id)) as $known | [.[] | select(.id as $i | $known | index($i) | not)]' <<<"$page") || return 1
+    [ "$(jq length <<<"$new")" -gt 0 ] || break
+    all=$(jq -c --argjson a "$all" '$a + .' <<<"$new") || return 1
     [ "$(jq length <<<"$page")" -ge 50 ] || break
-    p=$((p + 1))
+    since=$(jq -r '.[-1].created_at // empty | @uri' <<<"$page"); [ -n "$since" ] || break
   done
   echo "$all"
 }

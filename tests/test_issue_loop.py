@@ -52,10 +52,15 @@ if '/api/v1/query' in url:
     if key not in routes:
         sys.exit(22)
     print(json.dumps({'data': {'result': routes[key]}})); sys.exit(0)
-if '/comments?' in url:  # a thread, paged as Forgejo pages it (at most 50 per page)
-    params = dict(p.split('=', 1) for p in url.split('?', 1)[1].split('&'))
-    limit, page = min(int(params.get('limit', 50)), 50), int(params.get('page', 1))
-    print(json.dumps(routes.get(url.split('/api/v1/')[1].split('?')[0], [])[(page - 1) * limit:page * limit])); sys.exit(0)
+if '/comments' in url and '/issues/' in url and not url.rstrip('/').endswith('/comments/'):  # a thread, as Forgejo
+    # serves it: at most 50, oldest first; `page` and `limit` are ignored (2026-12-12: a loop that paged by `page` read
+    # the same 50 forever); `since` keeps comments created at or after it
+    import urllib.parse
+    params = dict(p.split('=', 1) for p in url.split('?', 1)[1].split('&')) if '?' in url else {}
+    since = urllib.parse.unquote(params.get('since', ''))
+    rows = [dict({'id': i + 1, 'created_at': '2026-01-01T%02d:%02d:%02dZ' % (i // 3600, i // 60 % 60, i % 60)}, **c)
+            for i, c in enumerate(routes.get(url.split('/api/v1/')[1].split('?')[0], []))]
+    print(json.dumps([c for c in rows if c['created_at'] >= since][:50])); sys.exit(0)
 match = max((k for k in routes if k in url), key=len, default=None)
 if match is None or routes[match] is None:  # None: not found (a longer key can hide a shorter one)
     sys.exit(22)
@@ -986,6 +991,16 @@ class IssueLoop(unittest.TestCase):
         self.shipped()
         self.run_loop()
         self.assertEqual(self.shipped()[0][0]['interventions'], {'o/lab#1': 3})  # hand actions add to the comments
+
+    def test_a_thread_longer_than_one_api_page_is_read_whole_and_the_round_ends(self):
+        """Forgejo serves at most 50 comments and ignores `page`; control-plane#1 reached 50 on 2026-12-12 and the
+        loop read its first page forever."""
+        self.issue(1, 'Long talk', 'x', ['factory', 'question'])
+        self.routes['repos/o/lab/issues/1/comments'] = (
+            [{'user': {'login': 'factory'}, 'body': '<!-- gflo:reply -->\nanswer %d' % i} for i in range(119)]
+            + [{'user': {'login': 'o'}, 'body': 'and one more question'}])  # the 120th, past two full pages
+        calls = self.run_loop()  # within the test's timeout
+        self.assertEqual(self.kinds(calls, 1)[-1:], ['reply'])  # the owner's last comment was seen: answered
 
     def test_a_hand_intervention_is_counted_and_shipped(self):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake), XDG_RUNTIME_DIR=str(self.fake),
