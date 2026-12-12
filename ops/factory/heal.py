@@ -100,9 +100,15 @@ def classify(run):
     explore = read(run / 'explore' / 'explore.json', {}) or {}
     log = ''
     try:
-        log = (run / 'request.log').read_text()[-3000:]
+        full = (run / 'request.log').read_text()
+        # the run's timeline (timestamped lines: GPU lease waits, phases) and its end: 2026-12-12 a fixer given only the
+        # end could not see that the wall deadline was spent waiting for the GPU
+        timeline = [l for l in full.splitlines() if re.match(r'\d\d:\d\d:\d\d ', l)][-60:]
+        log = 'Run timeline:\n' + '\n'.join(timeline) + '\n\nEnd of the run log:\n' + full[-3000:]
     except OSError:
         pass
+    for ledger in sorted(run.parent.glob('request-budget*.json'))[-1:]:
+        log += '\n\nRequest budget ledger (' + ledger.name + '):\n' + ledger.read_text()[-2000:]
     error = status.get('error') or ''
     outcome = status.get('outcome')
     if status.get('phase') == 'failed' and FACTORY_ERRORS.search(error):
@@ -144,14 +150,18 @@ def scope_gate(files):
     return f'protected paths changed: {", ".join(touched)}' if touched else None
 
 
-SUITE = ('apt-get -qq update >/dev/null 2>&1 && apt-get -qq install -y jq >/dev/null 2>&1; useradd -m t; '
-         'cp -r /src /tmp/w && chown -R t /tmp/w && cd /tmp/w && su t -c "python -m unittest {} 2>&1" | tail -5')
+def suite_command(tree, modules, python='python'):
+    """The suite as ops/check.sh runs it (discover -s tests, the tree on PYTHONPATH; tests/ is no package)."""
+    args = ' '.join(modules) if modules else 'discover -s tests'
+    return f'cd {tree} && PYTHONPATH={tree} PYTHONDONTWRITEBYTECODE=1 {python} -m unittest {args} 2>&1 | tail -5; exit ${{PIPESTATUS[0]}}'
 
 
 def unittest_in_docker(tree, modules):
-    """The suite as the owner runs it, with jq. Returns (passed, tail)."""
-    command = SUITE.format(' '.join(modules) if modules else 'discover -s tests -t .')
-    code, out = sh(['docker', 'run', '--rm', '-v', f'{tree}:/src:ro', 'python:3.12', 'bash', '-c', command], timeout=2400)
+    """The suite as the owner runs it, with jq (so the issue loop's tests run). Returns (passed, tail)."""
+    command = ('apt-get -qq update >/dev/null 2>&1 && apt-get -qq install -y jq >/dev/null 2>&1; useradd -m t; '
+               'cp -r /src /tmp/w && chown -R t /tmp/w && su t -s /bin/bash -c "$0"')
+    code, out = sh(['docker', 'run', '--rm', '-v', f'{tree}:/src:ro', 'python:3.12', 'bash', '-c', command,
+                    suite_command('/tmp/w', modules)], timeout=2400)
     return code == 0 and re.search(r'^OK', out, re.M) is not None, out
 
 

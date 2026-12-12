@@ -3,6 +3,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -128,12 +129,34 @@ class Heal(unittest.TestCase):
         self.assertIn('KeyError: steps', clean)
 
 
+class Suite(unittest.TestCase):
+    def test_the_suite_command_runs_this_repositorys_layout_and_reports_failures(self):
+        """tests/ is no package; 2026-12-12 the first gate ran 'discover -t .' and failed on every fix."""
+        with tempfile.TemporaryDirectory() as tree:
+            (Path(tree) / 'tests').mkdir()
+            (Path(tree) / 'pkg').mkdir()
+            (Path(tree) / 'pkg' / '__init__.py').write_text('VALUE = 1\n')
+            test = 'import unittest\nimport pkg\nclass T(unittest.TestCase):\n    def test_v(self):\n        self.assertEqual(pkg.VALUE, {})\n'
+            (Path(tree) / 'tests' / 'test_good.py').write_text(test.format(1))
+            run = lambda modules: subprocess.run(['bash', '-c', heal.suite_command(tree, modules, sys.executable)],
+                                                 capture_output=True, text=True, timeout=120)
+            for modules in ([], ['tests.test_good']):
+                done = run(modules)
+                self.assertEqual(done.returncode, 0, done.stdout)
+                self.assertRegex(done.stdout, r'(?m)^OK')
+            (Path(tree) / 'tests' / 'test_bad.py').write_text(test.format(2))
+            for modules in ([], ['tests.test_bad']):
+                done = run(modules)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn('FAILED', done.stdout)
+
+
 class Classify(unittest.TestCase):
     def run_dir(self, status=None, record=None, explore=None, log=''):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        run = Path(tmp.name)
-        (run / 'engine').mkdir()
+        run = Path(tmp.name) / "o-lab-1" / "100"
+        (run / "engine").mkdir(parents=True)
         (run / 'explore').mkdir()
         if status is not None:
             (run / 'status.json').write_text(json.dumps(status))
@@ -159,6 +182,15 @@ class Classify(unittest.TestCase):
         for kwargs, cause in cases:
             with self.subTest(kwargs=kwargs):
                 self.assertEqual(heal.classify(self.run_dir(**kwargs))['cause'], cause)
+
+    def test_the_evidence_has_the_runs_timeline_and_its_budget(self):
+        log = '16:00:01 gpu-lease: waiting\n' + 'noise\n' * 2000 + '16:42:08 gpu-lease: giving way to another request\nend\n'
+        run = self.run_dir(status={'phase': 'failed', 'error': 'BudgetExceeded: request wall deadline exhausted'}, log=log)
+        (run.parent / 'request-budget-1.json').write_text('{"attempts": {"o-lab-1/100": {"deadline": 5400}}}')
+        evidence = heal.classify(run)['evidence']
+        self.assertIn('16:00:01 gpu-lease: waiting', evidence)  # long before the end of the log
+        self.assertIn('16:42:08 gpu-lease: giving way', evidence)
+        self.assertIn('"deadline": 5400', evidence)
 
     def test_the_same_failure_in_another_run_has_the_same_signature(self):
         a = heal.classify(self.run_dir(status={'phase': 'failed', 'error': 'BudgetExceeded: deadline 5400 s passed in /home/x/run/1797081246/'}))
