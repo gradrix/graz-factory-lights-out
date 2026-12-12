@@ -94,6 +94,10 @@ def verify():
         got = subprocess.run(['sha256sum', str(folder / name)], capture_output=True, text=True, check=True).stdout.split()[0]
         if got != sums[name]:
             sys.exit(f'{name}: sha256 {got} differs from SHA256SUMS {sums[name]}')
+    up = presets()['upscale']
+    got = subprocess.run(['sha256sum', str(MODELS / up['weights'])], capture_output=True, text=True, check=True).stdout.split()[0]
+    if got != up['sha256']:
+        sys.exit(f'{up["weights"]}: sha256 {got} differs from the pinned {up["sha256"]}')
     print('model files verified')
 
 

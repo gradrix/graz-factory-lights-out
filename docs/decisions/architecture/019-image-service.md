@@ -37,9 +37,26 @@ image is made. Reachable from inside the network only. A simple page to generate
   `~/.local/state/gflo-image/immich.env` (mode 600) on the rig; the album ("Generated" unless set) is created on the first
   photo. A failed upload keeps the photo and shows a retry button.
 
+## Added 2026-12-12: editing, 4K upscale, descriptions
+
+- **Image editing (image + text to image)** uses the same Omni model: the model card documents `image=[reference]` editing with the
+  same weights (uncensored, no extra download). Measured on the rig: a mug edited green in 16 s, the rest of the scene unchanged.
+- **4K upscale: Real-ESRGAN x4plus** (BSD-3-Clause, weights from `Comfy-Org/Real-ESRGAN`, sha256 pinned) loaded with `spandrel` in
+  plain PyTorch, tiled, then resized to a 3840 px long edge; 3 s for a 1152x768 image. Visible gain in fur and edge detail, slight
+  halos on high-contrast edges. **SeedVR2** (ByteDance, Apache-2.0, 3B and 7B, GGUF builds exist) is the community's best open
+  upscaler but `diffusers` 0.43 has no pipeline for it: it needs its own runtime (the ComfyUI node's CLI or the research repo), so
+  it is the next step if Real-ESRGAN's halos matter, not part of this one.
+- **Description:** prompt, then model and settings, set through the Immich API (`asset.update`) and embedded in the PNG as a
+  fallback that also travels with the file.
+- **Models looked at for later** (Hugging Face API and community lists, 2026-12-12; "uncensored" labels are community-reported, check
+  each model card's licence): Qwen-Image-2.1 variants (`AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF`, `Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1`),
+  `Tongyi-MAI/Z-Image-Turbo` (diffusers, Apache-2.0 per one guide, 12-16 GB), FLUX.2 klein / FLUX 3 klein (fast, edit-capable, with an
+  uncensored text encoder `AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF`), Krea2 NSFW fine-tunes, `Qwen-Image-Edit-2511` (+ Lightning 4-step)
+  as a dedicated editor. The service has one model today; a second one means a second pipeline class in `generator.py` and a model
+  choice in the presets, nothing else.
+
 ## Not done / assumptions
 
 - No login: anyone on the mesh can generate. The mesh is the owner's own devices; a login is a later step if that changes.
 - The prompt and seed are not written to Immich metadata; the job log on the rig (`~/.local/state/gflo-image/data/jobs.jsonl`) keeps them.
-- Image editing (the model supports it) is not offered.
 - WSL: a game or another GPU user outside the lease can still collide with an image (018, assumptions).

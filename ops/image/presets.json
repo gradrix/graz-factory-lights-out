@@ -45,7 +45,8 @@
   "file": "RealESRGAN_x4plus.safetensors",
   "weights": "realesrgan/RealESRGAN_x4plus.safetensors",
   "target_long_edge": 3840,
-  "max_input_pixels": 4194304
+  "max_input_pixels": 4194304,
+  "sha256": "37f9a931c215f040aa6d50f711f2cb115f713c46df1d0d6469a8bd7bfe9a60bb"
  },
  "edit_resolution": 1024
 }

@@ -461,6 +461,9 @@ class Http(Base):
         status, body, _ = self.call('GET', '/')
         self.assertEqual(status, 200)
         self.assertIn(b'<form id="form">', body)
+        csp = self.call('GET', '/')[2]['Content-Security-Policy']
+        self.assertIn('img-src \'self\' data: blob:', csp)  # the page previews a chosen file as a blob
+        self.assertIn("frame-ancestors 'none'", csp)
         self.assertEqual(json.loads(self.call('GET', '/api/presets')[1])['default_preset'], 'fast')
         self.assertEqual(self.call('GET', '/health')[0], 200)
         status, body, _ = self.call('POST', '/api/generate', {'prompt': 'a red kite', 'preset': 'quality', 'size': '768x1152', 'seed': 7})
