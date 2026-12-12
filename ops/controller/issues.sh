@@ -54,7 +54,10 @@ FACTORY_CONFIG=${GFLO_FACTORY_CONFIG:-$RIG_HOME/rolebench/base.json}
 GFLO=$(cd "$(dirname "$0")/../.." && pwd)
 STATE=${XDG_RUNTIME_DIR:-/tmp}
 ERR=$STATE/gflo-issues.err
-exec 9>"$STATE/gflo-issues.lock"; flock -n 9 || exit 0
+# a round already running: this one is skipped; a hand action (--intervention, --finish) waits for it instead (2026-12-12:
+# two --intervention calls during a round exited silently and were never counted)
+exec 9>"$STATE/gflo-issues.lock"
+case ${1:-} in --intervention|--finish) flock -w "${GFLO_HAND_WAIT_S:-900}" 9 || { echo "the issue loop is busy; try again" >&2; exit 1; } ;; *) flock -n 9 || exit 0 ;; esac
 
 api() { curl -sf -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
 as_bot() { api -H "Sudo: $BOT" "$@"; }

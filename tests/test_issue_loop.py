@@ -1002,6 +1002,26 @@ class IssueLoop(unittest.TestCase):
         rounds, events = self.shipped()
         self.assertEqual(rounds[-1]['interventions'], {'o/lab#7': 3})  # a hand release is a rescue too
         self.assertTrue(events[-1]['text'].endswith('(released by hand with --finish)'), events)
+        # a round holds the lock: the hand action waits for it rather than being dropped
+        holder = subprocess.Popen(['flock', str(self.fake / 'gflo-issues.lock'), 'sleep', '2'])
+        try:
+            import time
+            time.sleep(.3)
+            done = subprocess.run(['bash', str(LOOP), '--intervention', 'o/lab', '7', 'during a round'], env=env,
+                                  capture_output=True, text=True, timeout=60)
+        finally:
+            holder.wait()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.shipped()[0][-1]['interventions'], {'o/lab#7': 4})
+        busy = subprocess.Popen(['flock', str(self.fake / 'gflo-issues.lock'), 'sleep', '3'])
+        try:
+            time.sleep(.3)
+            done = subprocess.run(['bash', str(LOOP), '--intervention', 'o/lab', '7', 'x'], env=dict(env, GFLO_HAND_WAIT_S='1'),
+                                  capture_output=True, text=True, timeout=60)
+        finally:
+            busy.wait()
+        self.assertNotEqual(done.returncode, 0)  # never silent: a hand action that could not wait says so
+        self.assertIn('busy', done.stderr)
 
     def building(self, run_id):
         return {'user': {'login': 'factory'}, 'body': f'<!-- gflo:building -->\nGot it.\n\n<sub>GFLO factory · run `{run_id}`</sub>'}
