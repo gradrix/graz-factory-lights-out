@@ -354,8 +354,8 @@ The factory can build a static web app (HTML, CSS, JS, images; no server code) a
 
 `https://image.ts.vpn.lmgx.site` (mesh only): a page with three modes. *Text to image*: model, quality, size, seed, and under "Advanced" steps,
 CFG, negative prompt and how many images. *Edit an image*: a source (a file, or the Edit button on a result) plus an instruction. *Upscale only*.
-"Upscale the result" (any mode) runs Real-ESRGAN x4plus after the image is made, to a 2560, 3840, 5120 or 7680 px long edge (two passes
-when the target is more than 4x the source). Models (`ops/image/presets.json`, one at a time on the GPU):
+"Upscale the result" (any mode) runs an upscale engine after the image is made, to a 2560, 3840, 5120 or 7680 px long edge: Real-ESRGAN x4plus (default, two passes
+when the target is more than 4x the source) or SeedVR2 (below, up to 5120 px). Models (`ops/image/presets.json`, one at a time on the GPU):
 
 | id | model | does | licence | measured on the 5090 (warm) |
 |---|---|---|---|---|
@@ -363,6 +363,21 @@ when the target is more than 4x the source). Models (`ops/image/presets.json`, o
 | `z-image-turbo` | Z-Image-Turbo 6B | generate | Apache-2.0 | 1536x1024 in 47 s with the load (31 s of it) |
 | `z-image` | Z-Image 6B base (negative prompt, 30 steps CFG 4) | generate | Apache-2.0 | 768x1152 quality in 37 s with the load |
 | `flux2-klein-4b` | FLUX.2 klein 4B distilled | generate, edit | Apache-2.0 | 4 steps in 15 s with the load, edit 38 s |
+| `beyond-reality-z` | BEYOND REALITY Z-Image 3.0 (community fine-tune of Z-Image-Turbo by Nurburgring; single-file transformer on the Turbo parts, hash pinned) | generate | Apache-2.0 (card) | 12 steps CFG 1, 1024x1024 in 67 s with the load |
+
+**Community LoRAs** (`presets.json` `loras`, per model, up to 3 per job, weight per job; page: Advanced; safetensors only, sha256 pinned and
+checked by `launch.py verify`; files under `~/llm-models/image/loras/ID/`): for `z-image-turbo` NSFW MASTER (weight 0.8, licence not
+stated), PornMaster v3.5 and CyberRealistic v5 (rank-64 extracts of the Civitai checkpoints by `forbiddenmichael`; PornMaster's terms
+forbid selling). Files that carry Kohya-style `alpha` tensors load too: `Generator.lora_state` folds alpha/rank into the weight and drops
+the tensors (the Diffusers loader refuses them). Measured 2026-12-12: all three visibly change the same-seed result. They are the only
+"custom weights" path besides `beyond-reality-z`; adding another is a registry entry, a download and a hash.
+
+**Upscale engines** (`upscale.engines`, chosen per job): `esrgan` Real-ESRGAN x4plus (1 to 3 s a pass, smooth), `seedvr2-3b` and `seedvr2-7b`
+(SeedVR2, ByteDance, Apache-2.0: diffusion restoration that adds real skin, hair and lash detail; the numz standalone CLI pinned to commit
+`f736211` by tarball sha256 in the Dockerfile, run as a child process killed when the lease is lost; fp16 weights pinned by sha256; up to
+5120 px, VAE tiled). Measured on the 5090 for a 1024x1024 image: 3B to 3840 px in 76 s, 7B sharp to 5120 px in 254 s (both with the model
+load), Real-ESRGAN to 3840 px in 15 s. On a face crop Real-ESRGAN is smooth and waxy, 3B adds texture, 7B sharp is crispest. The image
+model is freed before either runs. `launch.py fetch` now downloads about 140 GB in all.
 
 Only Qwen Omni is an uncensored fine-tune; the others are the official releases (Z-Image is permissive, klein has a safety filter). The
 upscaler adds about 1 to 3 s per pass; a 7680x7680 result is a 53 MB PNG. Each image takes an `interactive` `media` GPU lease

@@ -80,6 +80,25 @@ image is made. Reachable from inside the network only. A simple page to generate
   needs network access) and a second process to supervise; adding a model here costs a registry entry. Revisit if we need ControlNet,
   LoRA stacks or video: then ComfyUI becomes a backend behind this same front door, not a replacement.
 
+## Added 2026-12-12 (night): SeedVR2, community LoRAs and a community fine-tune
+
+Asked: "SeedVR2 and the other frontier things for the 5090, NSFW first, custom non-official weights too".
+
+- **SeedVR2** is the upscaler the earlier detail-pass experiment pointed at. It has no Diffusers pipeline, so it runs as the numz
+  standalone CLI (Apache-2.0, 3000 stars), pinned to a commit with the tarball hash checked at build, as a child process of the generator:
+  the lease check can kill it, and its dependencies (einops, omegaconf, rotary_embedding_torch, opencv-headless) stay out of the service
+  process. Weights are the fp16 files with the CLI registry's sha256. Measured: it adds real detail where Real-ESRGAN is waxy; 3B in 76 s
+  (4K), 7B sharp in 254 s (5K). Capped at 5120 px per job (8K not tried; the VAE is tiled).
+- **Community weights, two routes.** (1) LoRAs, safetensors only, hash-pinned, weights per job: three for Z-Image-Turbo. (2) One full
+  fine-tune, BEYOND REALITY Z-Image 3.0, loaded as a single-file transformer on the Z-Image-Turbo parts (Diffusers has the converter).
+  Nothing is `pickle`-based, so a bad file cannot execute code on load. Not verified: any "uncensored" claim (the cards are the only source),
+  licences (two cards say "unknown" or "other"; PornMaster's Civitai terms forbid selling). Fine for a private mesh-only service; revisit
+  before anything is shared.
+- **Not added**: other Z-Image fine-tunes and GGUFs found on Hugging Face (lesliemore z-image-turbo-nsfw-v2, AtomicChat FLUX.2 klein
+  "uncensored" GGUFs, diroverflo klein 9B NSFW): unverified origin, and klein 9B is non-commercial; each is a registry entry plus a hash if
+  wanted. Qwen LoRAs: no format check done against Qwen-Image-2.1.
+- Found while testing: the NSFW MASTER file failed to load until `alpha` tensors were folded (fixed in `Generator.lora_state`).
+
 ## Not done / assumptions
 
 - No login: anyone on the mesh can generate. The mesh is the owner's own devices; a login is a later step if that changes.
