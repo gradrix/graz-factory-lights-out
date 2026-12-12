@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,15 @@ sys.path.insert(0, str(ROOT / 'ops' / 'image'))
 import service  # noqa: E402
 
 LEASE = f'{sys.executable} {ROOT / "ops/gpu/lease.py"}'
-PNG = b'\x89PNG\r\n\x1a\n' + b'fake image bytes'
+def make_png():
+    def chunk(kind, body):
+        return len(body).to_bytes(4, 'big') + kind + body + zlib.crc32(kind + body).to_bytes(4, 'big')
+    header = (1).to_bytes(4, 'big') * 2 + bytes([8, 2, 0, 0, 0])
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(b'\0\0\0\0')) + chunk(b'IEND', b'')
+
+
+REAL_PNG = make_png()
+PNG = b'\x89PNG\r\n\x1a\n'  # what every generated image starts with
 
 
 def wait_for(check, seconds=15):
@@ -38,6 +47,7 @@ class FakeImmich:
     def __init__(self, albums=None):
         self.calls, self.fail, self.albums = [], 0, list(albums or [])
         self.assets, self.gate, self.deny_delete, self.deleted = 0, None, False, []
+        self.deny_update, self.descriptions = False, []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,6 +70,11 @@ class FakeImmich:
                     outer.gate.wait(10)
                 if outer.fail:
                     return self.reply(outer.fail, {'message': 'down'})
+                if self.command == 'PUT' and re.fullmatch(r'/api/assets/[^/]+', self.path):
+                    if outer.deny_update:
+                        return self.reply(403, {'message': 'Missing required permission: asset.update'})
+                    outer.descriptions.append((self.path.rsplit('/', 1)[1], json.loads(body)['description']))
+                    return self.reply(200, {'id': self.path.rsplit('/', 1)[1]})
                 if (self.command, self.path) == ('DELETE', '/api/assets'):
                     if outer.deny_delete:
                         return self.reply(403, {'message': 'Missing required permission: asset.delete'})
@@ -94,21 +109,22 @@ class FakeImmich:
 class FakeGenerator:
     def __init__(self, lease_dir, events):
         self.lease_dir, self.events = lease_dir, events
-        self.fail_on, self.gate, self.holders, self.waiting, self.checked = None, None, [], [], 0
+        self.fail_on, self.gate, self.holders, self.waiting, self.checked, self.sources = None, None, [], [], 0, []
 
-    def generate(self, job, preset, check):
+    def generate(self, job, preset, check, source=None):
         status = json.loads(subprocess.run([*LEASE.split(), 'status'], capture_output=True, text=True, check=True,
                                            env=dict(os.environ, GPU_LEASE_DIR=self.lease_dir)).stdout)
         self.holders.append(status['holder'])
         self.waiting.append([w['name'] for w in status['waiting']])
         self.events.append(('generate', job['id']))
+        self.sources.append(source)
         if self.gate:
             self.gate.wait(10)
         check()
         self.checked += 1
         if self.fail_on and self.fail_on in job['prompt']:
             raise RuntimeError('CUDA out of memory')
-        return PNG + job['prompt'].encode()
+        return REAL_PNG
 
     def unload(self):
         self.events.append(('unload',))
@@ -167,13 +183,13 @@ class Flow(Base):
         self.assertEqual(self.events, [('generate', job['id']), ('unload',)])
         self.assertIsNone(self.lease_status()['holder'])
         methods = [(c[0], c[1]) for c in self.immich.calls]
-        self.assertEqual(methods, [('POST', '/api/assets'), ('GET', '/api/albums'), ('POST', '/api/albums')])
+        self.assertEqual(methods, [('POST', '/api/assets'), ('PUT', '/api/assets/asset1'), ('GET', '/api/albums'), ('POST', '/api/albums')])
         upload = self.immich.calls[0]
         self.assertEqual(upload[2], 'secret')
         self.assertTrue(upload[3].startswith('multipart/form-data; boundary='))
         for needle in (b'name="assetData"; filename="%s.png"' % job['id'].encode(), b'name="fileCreatedAt"', b'name="fileModifiedAt"', PNG):
             self.assertIn(needle, upload[4])
-        self.assertEqual(json.loads(self.immich.calls[2][4]), {'albumName': 'Generated', 'assetIds': ['asset1']})
+        self.assertEqual(json.loads(self.immich.calls[3][4]), {'albumName': 'Generated', 'assetIds': ['asset1']})
 
     def test_an_existing_album_is_reused(self):
         self.immich.albums.append({'id': 'existing', 'albumName': 'Generated'})
@@ -250,6 +266,113 @@ class Flow(Base):
         self.assertEqual(again.job(job['id'])['state'], 'failed')
         self.assertIn('restarted', again.job(job['id'])['error'])
         self.generator.gate.set()
+
+
+def itxt(png):
+    """{keyword: text} of the iTXt chunks of PNG, checking every chunk's CRC."""
+    found, pos = {}, 8
+    while pos < len(png):
+        length, kind = int.from_bytes(png[pos:pos + 4], 'big'), png[pos + 4:pos + 8]
+        body, crc = png[pos + 8:pos + 8 + length], png[pos + 8 + length:pos + 12 + length]
+        assert zlib.crc32(kind + body).to_bytes(4, 'big') == crc, kind
+        if kind == b'iTXt':
+            key, rest = body.split(b'\0', 1)
+            found[key.decode()] = rest[4:].decode('utf-8')  # compression flag and method, empty language and translation
+        pos += 12 + length
+    return found
+
+
+class Features(Base):
+    def test_the_description_carries_the_prompt_then_a_line_with_model_and_settings_in_immich_and_in_the_file(self):
+        job = self.done(self.service.submit({'prompt': 'a blue mug', 'preset': 'quality', 'size': '768x1152', 'seed': 42})['id'])
+        text = self.immich.descriptions[0][1]
+        self.assertEqual(self.immich.descriptions[0][0], 'asset1')
+        self.assertTrue(text.startswith('a blue mug\n\n'), text)
+        self.assertEqual(text.splitlines()[-1], 'Made with Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0) · quality (35 steps, CFG 5.0) · 768x1152 · seed 42')
+        in_file = itxt(self.service.image_path(job['id']).read_bytes())
+        self.assertEqual(in_file['Description'], text)
+        self.assertEqual(json.loads(in_file['gflo-image'])['seed'], 42)
+        self.assertTrue(self.immich.calls[0][4].count(b'iTXt') == 2)  # the uploaded bytes carry it
+
+    def test_a_key_that_may_not_set_descriptions_still_publishes_and_says_so(self):
+        self.immich.deny_update = True
+        job = self.done(self.service.submit({'prompt': 'x'})['id'])
+        self.assertIn('asset.update', job['warning'])
+        self.assertEqual(job['asset'], 'asset1')
+        self.assertIn('Description', itxt(self.service.image_path(job['id']).read_bytes()))
+
+    def test_png_text_leaves_other_bytes_alone(self):
+        self.assertEqual(service.png_text(b'not a png', {'a': 'b'}), b'not a png')
+        out = service.png_text(REAL_PNG, {'Description': 'häi 🦊'})
+        self.assertEqual(itxt(out)['Description'], 'häi 🦊')
+        self.assertTrue(out.startswith(REAL_PNG[:33]) and out.endswith(REAL_PNG[33:]))
+
+    def test_edit_sends_the_source_image_and_describes_the_change(self):
+        source = self.done(self.service.submit({'prompt': 'a red kite'})['id'])
+        job = self.done(self.service.submit({'mode': 'edit', 'prompt': 'make the kite green', 'source': {'job': source['id']}, 'seed': 5})['id'])
+        self.assertEqual(self.generator.sources[-1], self.service.image_path(source['id']).read_bytes())
+        text = self.immich.descriptions[-1][1]
+        self.assertIn('make the kite green', text)
+        self.assertIn(f'Edited with Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0) · fast (4 steps, CFG 1.0, Turbo LoRA) · seed 5 · from result {source["id"]}', text)
+        self.assertEqual(job['mode'], 'edit')
+
+    def test_an_edit_survives_deleting_its_source(self):
+        source = self.done(self.service.submit({'prompt': 'a red kite'})['id'])
+        saved = self.service.image_path(source['id']).read_bytes()
+        self.generator.gate = threading.Event()
+        job = self.service.submit({'mode': 'edit', 'prompt': 'greener', 'source': {'job': source['id']}})
+        self.service.delete(source['id'])
+        self.generator.gate.set()
+        self.done(job['id'])
+        self.assertEqual(self.generator.sources[-1], saved)
+
+    def test_upscale_keeps_the_source_prompt_and_names_the_method(self):
+        source = self.done(self.service.submit({'prompt': 'a red kite'})['id'])
+        job = self.done(self.service.submit({'mode': 'upscale', 'source': {'job': source['id']}})['id'])
+        self.assertEqual((job['prompt'], job['preset'], job['size']), ('a red kite', None, None))
+        text = self.immich.descriptions[-1][1]
+        self.assertTrue(text.startswith('a red kite\n\nUpscaled to 3840 px (4K) with Real-ESRGAN x4plus'), text)
+        self.assertEqual(self.generator.sources[-1], self.service.image_path(source['id']).read_bytes())
+
+    def test_an_uploaded_image_can_be_edited_or_upscaled(self):
+        ref = self.service.store_upload(REAL_PNG)
+        self.assertEqual(self.done(self.service.submit({'mode': 'upscale', 'source': ref})['id'])['mode'], 'upscale')
+        job = self.done(self.service.submit({'mode': 'edit', 'prompt': 'add snow', 'source': ref})['id'])
+        self.assertIn('from an uploaded image', self.immich.descriptions[-1][1])
+        self.assertEqual(job['state'], 'done')
+
+    def test_bad_modes_and_sources_are_refused(self):
+        source = self.done(self.service.submit({'prompt': 'x'})['id'])
+        bad = [{'mode': 'nope', 'prompt': 'x'}, {'mode': 'edit', 'prompt': 'x'}, {'mode': 'edit', 'source': {'job': source['id']}},
+               {'mode': 'edit', 'prompt': 'x', 'source': {'job': '000000000000'}}, {'mode': 'edit', 'prompt': 'x', 'source': {'upload': 'abcdefabcdef'}},
+               {'mode': 'edit', 'prompt': 'x', 'source': {'job': '../../etc/passwd'}}, {'mode': 'edit', 'prompt': 'x', 'source': 'abc'},
+               {'mode': 'edit', 'prompt': 'x', 'source': {'job': source['id'], 'upload': 'a'}}, {'mode': 'upscale'}, {'mode': 'upscale', 'source': {}}]
+        for body in bad:
+            with self.assertRaises(service.Refused, msg=str(body)):
+                self.service.submit(body)
+        failed = self.service.submit({'prompt': 'x'})  # a result that never produced an image cannot be a source
+        self.generator.fail_on = 'boom'
+        broken = self.done(self.service.submit({'prompt': 'boom'})['id'], ('failed',))
+        with self.assertRaises(service.Refused):
+            self.service.submit({'mode': 'upscale', 'source': {'job': broken['id']}})
+        self.done(failed['id'])
+
+    def test_uploads_must_be_images_of_a_sane_size(self):
+        for data, code in [(b'', 413), (b'GIF89a....', 415), (b'<html>', 415), (b'RIFF1234WAVE', 415), (b'x' * (service.MAX_UPLOAD + 1), 413)]:
+            with self.assertRaises(service.Refused) as caught:
+                self.service.store_upload(data)
+            self.assertEqual(caught.exception.code, code, data[:12])
+        for data in (REAL_PNG, b'\xff\xd8\xff\xe0' + b'0' * 20, b'RIFF1234WEBPVP8 '):
+            self.assertIn('upload', self.service.store_upload(data))
+
+    def test_failed_and_deleted_jobs_leave_no_source_copy_behind(self):
+        ref = self.service.store_upload(REAL_PNG)
+        self.generator.fail_on = 'boom'
+        failed = self.done(self.service.submit({'mode': 'edit', 'prompt': 'boom', 'source': ref})['id'], ('failed',))
+        ok = self.done(self.service.submit({'mode': 'edit', 'prompt': 'fine', 'source': ref})['id'])
+        self.service.delete(ok['id'])
+        self.assertEqual(list(self.service.src.glob('*.img')), [])
+        self.assertTrue(failed['id'])
 
 
 class Delete(Base):
@@ -380,6 +503,21 @@ class Http(Base):
         self.assertEqual(self.service.listing(), [])
         status, _, _ = self.call('POST', '/api/generate', ok, {'Origin': f'https://{service.PUBLIC_HOST}'})
         self.assertEqual(status, 202)
+
+    def test_upload_endpoint_takes_image_bytes_only_and_from_the_page_only(self):
+        post = lambda data, headers=None, ctype='image/png': self.call('POST', '/api/upload', raw=data, headers={'Content-Type': ctype, **(headers or {})})
+        status, body, _ = post(REAL_PNG)
+        self.assertEqual(status, 201)
+        ref = json.loads(body)
+        self.assertEqual(post(b'GIF89a....')[0], 415)
+        self.assertEqual(post(REAL_PNG, ctype='application/json')[0], 415)
+        self.assertEqual(post(REAL_PNG, {'Origin': 'https://evil.example'})[0], 403)
+        self.assertEqual(post(REAL_PNG, {'Host': 'evil.example'})[0], 403)
+        self.assertEqual(post(b'')[0], 413)
+        status, body, _ = self.call('POST', '/api/generate', {'mode': 'upscale', 'source': ref})
+        self.assertEqual(status, 202)
+        self.assertEqual(json.loads(body)['mode'], 'upscale')
+        self.done(json.loads(body)['id'])
 
     def test_the_queue_is_capped(self):
         self.generator.gate = threading.Event()

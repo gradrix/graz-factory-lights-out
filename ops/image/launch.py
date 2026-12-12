@@ -76,9 +76,10 @@ def fetch():
         'import json, sys\nfrom huggingface_hub import snapshot_download\nm = json.loads(sys.argv[1])\n'
         'snapshot_download(m["repo"], allow_patterns=[m["gguf_file"], m["turbo_lora_file"], "SHA256SUMS", "LICENSE"], '
         'local_dir="/models/qwen-image-2.1-uncensored-omni")\n'
-        'snapshot_download(m["base_repo"], allow_patterns=m["base_patterns"] + ["LICENSE"], local_dir="/models/" + m["base"])\n')
+        'snapshot_download(m["base_repo"], allow_patterns=m["base_patterns"] + ["LICENSE"], local_dir="/models/" + m["base"])\n'
+        'u = json.loads(sys.argv[2])\nsnapshot_download(u["repo"], allow_patterns=[u["file"], "README.md"], local_dir="/models/realesrgan")\n')
     sh('docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HF_HUB_OFFLINE=0', '-e', 'HF_HOME=/tmp/hf',
-       '-v', f'{target}:/models', f'{NAME}:{tag()}', 'python', '-c', code, json.dumps(model))
+       '-v', f'{target}:/models', f'{NAME}:{tag()}', 'python', '-c', code, json.dumps(model), json.dumps(presets()['upscale']))
     verify()
 
 
@@ -111,7 +112,7 @@ def settings():
 def up():
     env_file = settings()
     model = presets()['model']
-    for name in (model['gguf'], model['turbo_lora'], model['base'] + '/model_index.json'):
+    for name in (model['gguf'], model['turbo_lora'], model['base'] + '/model_index.json', presets()['upscale']['weights']):
         if not (MODELS / name).exists():
             sys.exit(f'{MODELS / name} is missing: launch.py fetch')
     for path in (LEASE_DIR, STATE / 'data'):

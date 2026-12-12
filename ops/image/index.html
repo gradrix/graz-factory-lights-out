@@ -18,13 +18,20 @@
   textarea { min-height: 110px; resize: vertical; }
   .row { display:grid; grid-template-columns: repeat(3, 1fr); gap:12px; }
   @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+  .modes { display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; }
+  .modes button { background:var(--bg); color:var(--fg); border:1px solid var(--line); }
+  .modes button[aria-pressed="true"] { background:var(--accent); color:#fff; border-color:var(--accent); }
+  @media (prefers-color-scheme: dark) { .modes button[aria-pressed="true"] { color:#10201b; } }
   button { font:inherit; border:0; border-radius:6px; padding:10px 16px; background:var(--accent); color:#fff; cursor:pointer; min-height:44px; }
   @media (prefers-color-scheme: dark) { button { color:#10201b; } }
   button:disabled { opacity:.5; cursor:default; }
-  button.link.danger { color: var(--bad); margin-left: 12px; }
-  .actions { margin-top: 6px; }
   button.link { background:none; color:var(--accent); padding:0; min-height:0; text-decoration:underline; }
+  button.link.danger { color: var(--bad); }
+  .actions { margin-top: 6px; display:flex; flex-wrap:wrap; gap:4px 14px; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #source { display:grid; grid-template-columns: 72px 1fr; gap:12px; align-items:center; }
+  #source img { width:72px; height:72px; object-fit:cover; border-radius:6px; background:var(--bg); border:1px solid var(--line); }
+  #source .none { width:72px; height:72px; border-radius:6px; border:1px dashed var(--line); }
   #msg { min-height: 1.3em; font-size:.9rem; color:var(--bad); }
   h2 { font-size:1rem; margin:28px 0 8px; }
   ul { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
@@ -37,19 +44,31 @@
   .state.failed { color:var(--bad); }
   .empty { color:var(--muted); font-size:.9rem; }
   a { color:var(--accent); }
+  [hidden] { display:none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>Image</h1>
-  <p class="sub">Qwen-Image-2.1 Uncensored Omni. Photos go to the Immich album. The GPU is taken at top priority, so factory work and benchmarks wait while an image is made.</p>
+  <p class="sub">Qwen-Image-2.1 Uncensored Omni. Photos go to the Immich album with the prompt and settings as their description. The GPU is taken at top priority, so factory work and benchmarks wait while an image is made.</p>
   <form id="form">
-    <label>Prompt
-      <textarea id="prompt" maxlength="2000" required placeholder="A blue ceramic mug on a wooden table by a window, soft morning light"></textarea>
+    <div class="modes" role="group" aria-label="What to do">
+      <button type="button" data-mode="generate" aria-pressed="true">Text to image</button>
+      <button type="button" data-mode="edit" aria-pressed="false">Edit an image</button>
+      <button type="button" data-mode="upscale" aria-pressed="false">Upscale to 4K</button>
+    </div>
+    <div id="source" hidden>
+      <div id="source-preview"><div class="none"></div></div>
+      <label>Source image (a file, or press Edit / Upscale on a result below)
+        <input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+      </label>
+    </div>
+    <label id="prompt-label">Prompt
+      <textarea id="prompt" maxlength="2000" placeholder="A blue ceramic mug on a wooden table by a window, soft morning light"></textarea>
     </label>
-    <div class="row">
+    <div class="row" id="settings">
       <label>Quality<select id="preset"></select></label>
-      <label>Size<select id="size"></select></label>
+      <label id="size-label">Size<select id="size"></select></label>
       <label>Seed (optional)<input id="seed" inputmode="numeric" pattern="[0-9]*" placeholder="random"></label>
     </div>
     <button id="go" type="submit">Generate</button>
@@ -61,9 +80,10 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const STATES = {queued:'Queued', waiting_gpu:'Waiting for the GPU', generating:'Generating', uploading:'Uploading to Immich', done:'In Immich', failed:'Failed', upload_failed:'Made, upload to Immich failed'};
+const STATES = {queued:'Queued', waiting_gpu:'Waiting for the GPU', generating:'Working', uploading:'Uploading to Immich', done:'In Immich', failed:'Failed', upload_failed:'Made, upload to Immich failed'};
 const LIVE = new Set(['queued','waiting_gpu','generating','uploading']);
-let timer = null;
+const GO = {generate:'Generate', edit:'Edit', upscale:'Upscale to 4K'};
+let timer = null, mode = 'generate', sourceRef = null;
 
 async function api(path, body, method) {
   const options = method ? {method} : body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)};
@@ -71,6 +91,51 @@ async function api(path, body, method) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || ('Error ' + response.status));
   return data;
+}
+
+function setMode(next) {
+  mode = next;
+  for (const b of document.querySelectorAll('.modes button')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  $('source').hidden = mode === 'generate';
+  $('prompt-label').hidden = mode === 'upscale';
+  $('prompt').placeholder = mode === 'edit' ? 'What to change: make the mug green, keep everything else' : 'A blue ceramic mug on a wooden table by a window, soft morning light';
+  $('settings').hidden = mode === 'upscale';
+  $('size-label').hidden = mode !== 'generate';
+  $('go').textContent = GO[mode];
+}
+for (const b of document.querySelectorAll('.modes button')) b.onclick = () => setMode(b.dataset.mode);
+
+function setSource(ref, url) {
+  sourceRef = ref;
+  const holder = $('source-preview');
+  holder.replaceChildren();
+  if (url) { const img = document.createElement('img'); img.alt = 'Source image'; img.src = url; holder.append(img); }
+  else { const d = document.createElement('div'); d.className = 'none'; holder.append(d); }
+}
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  if (!file) { setSource(null, null); return; }
+  setSource({file}, URL.createObjectURL(file));
+};
+
+function useResult(job, next) {
+  setMode(next);
+  $('file').value = '';
+  setSource({job: job.id}, '/api/jobs/' + job.id + '/image');
+  $('form').scrollIntoView({behavior: 'smooth'});
+  if (next === 'edit') $('prompt').focus();
+}
+
+function button(text, cls, handler) {
+  const b = document.createElement('button');
+  b.className = 'link' + (cls ? ' ' + cls : ''); b.type = 'button'; b.textContent = text; b.onclick = handler;
+  return b;
+}
+
+function label(job) {
+  if (job.mode === 'upscale') return (job.prompt ? job.prompt + ' · ' : '') + 'upscaled to 4K';
+  if (job.mode === 'edit') return 'Edit: ' + job.prompt;
+  return job.prompt;
 }
 
 function render(jobs) {
@@ -88,26 +153,27 @@ function render(jobs) {
       holder.append(img);
     } else { li.classList.add('plain'); }
     const meta = document.createElement('div'); meta.className = 'meta';
-    const prompt = document.createElement('div'); prompt.className = 'prompt'; prompt.textContent = job.prompt;
+    const prompt = document.createElement('div'); prompt.className = 'prompt'; prompt.textContent = label(job);
     const state = document.createElement('div');
     state.className = 'state' + (job.state === 'failed' || job.state === 'upload_failed' ? ' failed' : '');
-    state.textContent = (STATES[job.state] || job.state) + ' · ' + job.preset + ' · ' + job.size + ' · seed ' + job.seed + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
-    state.title = job.error || '';
+    const settings = [job.preset, job.size, job.mode === 'upscale' ? null : 'seed ' + job.seed].filter(Boolean).join(' · ');
+    state.textContent = (STATES[job.state] || job.state) + (settings ? ' · ' + settings : '') + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
+    state.title = job.error || job.warning || '';
     meta.append(prompt, state);
+    if (job.warning) { const w = document.createElement('div'); w.className = 'state'; w.textContent = 'Note: ' + (job.warning.length > 160 ? job.warning.slice(0, 160) + '…' : job.warning); meta.append(w); }
     const actions = document.createElement('div'); actions.className = 'actions';
+    if (job.state === 'done') {
+      actions.append(button('Edit', '', () => useResult(job, 'edit')), button('Upscale to 4K', '', () => useResult(job, 'upscale')));
+    }
     if (job.state === 'upload_failed') {
-      const retry = document.createElement('button'); retry.className = 'link'; retry.type = 'button'; retry.textContent = 'Retry upload';
-      retry.onclick = async () => { try { await api('/api/jobs/' + job.id + '/retry', {}); poll(); } catch (e) { $('msg').textContent = e.message; } };
-      actions.append(retry);
+      actions.append(button('Retry upload', '', async () => { try { await api('/api/jobs/' + job.id + '/retry', {}); poll(); } catch (e) { $('msg').textContent = e.message; } }));
     }
     if (job.state === 'done' || job.state === 'failed' || job.state === 'upload_failed') {
-      const del = document.createElement('button'); del.className = 'link danger'; del.type = 'button'; del.textContent = 'Delete';
-      del.setAttribute('aria-label', 'Delete this result');
-      del.onclick = async () => {
-        const what = job.asset ? 'Delete this result and move its photo to the Immich trash?' : 'Delete this result?';
-        if (!confirm(what)) return;
+      const del = button('Delete', 'danger', async () => {
+        if (!confirm(job.asset ? 'Delete this result and move its photo to the Immich trash?' : 'Delete this result?')) return;
         try { await api('/api/jobs/' + job.id, null, 'DELETE'); $('msg').textContent = ''; poll(); } catch (e) { $('msg').textContent = e.message; }
-      };
+      });
+      del.setAttribute('aria-label', 'Delete this result');
       actions.append(del);
     }
     if (actions.children.length) meta.append(actions);
@@ -129,13 +195,31 @@ async function poll() {
   }
 }
 
+async function upload(file) {
+  const response = await fetch('/api/upload', {method: 'POST', headers: {'Content-Type': file.type}, body: file});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ('Upload failed: ' + response.status));
+  return data;
+}
+
 $('form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('msg').textContent = '';
   $('go').disabled = true;
   try {
     const seed = $('seed').value.trim();
-    await api('/api/generate', {prompt: $('prompt').value, preset: $('preset').value, size: $('size').value, seed: seed === '' ? null : Number(seed)});
+    const body = {mode, preset: $('preset').value, size: $('size').value, seed: seed === '' ? null : Number(seed)};
+    if (mode !== 'upscale') {
+      body.prompt = $('prompt').value;
+      if (!body.prompt.trim()) throw new Error(mode === 'edit' ? 'Describe the change you want.' : 'A prompt is required.');
+    }
+    if (mode !== 'generate') {
+      if (!sourceRef) throw new Error('Choose a source image: a file, or press Edit / Upscale on a result.');
+      body.source = sourceRef.file ? await upload(sourceRef.file) : sourceRef;
+      delete body.size;
+    }
+    if (mode === 'upscale') { delete body.preset; delete body.seed; }
+    await api('/api/generate', body);
     $('prompt').value = '';
     poll();
   } catch (e) {
@@ -149,6 +233,7 @@ $('form').addEventListener('submit', async (event) => {
   const presets = await api('/api/presets');
   for (const [key, preset] of Object.entries(presets.presets)) $('preset').add(new Option(preset.label, key, false, key === presets.default_preset));
   for (const size of presets.sizes) $('size').add(new Option(size, size, false, size === presets.default_size));
+  setMode('generate');
   poll();
 })();
 </script>

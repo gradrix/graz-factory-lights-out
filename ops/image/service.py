@@ -14,7 +14,9 @@ then the photos are uploaded (an Immich outage never holds the GPU). A lease tha
 HTTP (all JSON except / and the image bytes):
   GET  /                      the page          GET /health            {"ok": true, ...}
   GET  /api/presets           presets and sizes GET /api/jobs          newest first (the last 50)
-  POST /api/generate          {prompt, preset?, size?, seed?} -> 202 {id, ...}
+  POST /api/generate          {mode?, prompt, preset?, size?, seed?, source?} -> 202 {id, ...}; mode generate (default),
+                              edit (prompt + source) or upscale (source); source is {"job": ID} or {"upload": ID}
+  POST /api/upload            the image bytes (image/png, jpeg or webp, up to 25 MB) -> 201 {"upload": ID}
   GET  /api/jobs/ID           one job           GET /api/jobs/ID/image the PNG (kept for the last 50 jobs)
   POST /api/jobs/ID/retry     upload again after `upload_failed`
   DELETE /api/jobs/ID         a finished job: the photo goes to Immich's trash (key needs asset.delete), then the local copy and the entry
@@ -37,6 +39,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,6 +52,10 @@ KEEP = 50
 LOST = 75  # gpu-lease exit code: the lease vanished
 FINAL = ('done', 'failed', 'upload_failed', 'deleted')
 DELETABLE = ('done', 'failed', 'upload_failed')
+MODES = ('generate', 'edit', 'upscale')
+MAX_UPLOAD = 25 * 1024 * 1024
+KEEP_UPLOADS = 20
+IMAGE_MAGIC = ((b'\x89PNG\r\n\x1a\n', 'png'), (b'\xff\xd8\xff', 'jpeg'), (b'RIFF', 'webp'))
 
 
 class Refused(Exception):
@@ -67,6 +74,47 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
+def image_kind(data):
+    """'png', 'jpeg' or 'webp' by the file's first bytes; None for anything else."""
+    for magic, kind in IMAGE_MAGIC:
+        if data.startswith(magic) and (kind != 'webp' or data[8:12] == b'WEBP'):
+            return kind
+    return None
+
+
+def png_text(png, items):
+    """The PNG with one UTF-8 text chunk (iTXt) per item right after the header, so the prompt and settings travel with
+    the file (Immich reads `Description` as the photo description; other tools show it as a comment)."""
+    if not png.startswith(b'\x89PNG\r\n\x1a\n') or png[12:16] != b'IHDR':
+        return png
+    out = b''
+    for key, value in items.items():
+        body = key.encode('latin-1') + b'\0\0\0\0\0' + value.encode('utf-8')  # keyword, no compression, no language, no translation
+        out += len(body).to_bytes(4, 'big') + b'iTXt' + body + zlib.crc32(b'iTXt' + body).to_bytes(4, 'big')
+    end = 8 + 12 + int.from_bytes(png[8:12], 'big')  # signature + the IHDR chunk
+    return png[:end] + out + png[end:]
+
+
+def describe(job, presets):
+    """The description every photo carries: the prompt, then one line with the model and settings."""
+    model = presets['model']['label']
+    preset = presets['presets'].get(job.get('preset') or '', {})
+    mode = job.get('mode', 'generate')
+    if mode == 'upscale':
+        up = presets['upscale']
+        line = f'Upscaled to {up["target_long_edge"]} px (4K) with {up["label"]}'
+    else:
+        steps = f'{preset["steps"]} steps, CFG {preset["cfg"]}' + (', Turbo LoRA' if preset.get('turbo') else '') if preset else ''
+        kind = 'Edited with' if mode == 'edit' else 'Made with'
+        line = f'{kind} {model} · {job.get("preset")} ({steps}) · ' + (f'{job["size"]} · ' if mode == 'generate' else '') + f'seed {job["seed"]}'
+    source = job.get('source')
+    if source and 'job' in source:
+        line += f' · from result {source["job"]}'
+    elif source:
+        line += ' · from an uploaded image'
+    return (job['prompt'].strip() + '\n\n' if job.get('prompt') else '') + line
+
+
 def load_presets(path=None):
     data = json.loads(Path(path or os.environ.get('IMAGE_PRESETS') or HERE / 'presets.json').read_text())
     for name, preset in data['presets'].items():
@@ -75,6 +123,9 @@ def load_presets(path=None):
     for size in data['sizes']:
         if not re.fullmatch(r'\d{3,4}x\d{3,4}', size):
             raise ValueError(f'size {size!r} is not WIDTHxHEIGHT')
+    up = data['upscale']
+    if not (isinstance(up.get('target_long_edge'), int) and 512 <= up['target_long_edge'] <= 16384 and up.get('weights')):
+        raise ValueError('upscale: target_long_edge (512-16384) and weights are required')
     if data['default_preset'] not in data['presets'] or data['default_size'] not in data['sizes']:
         raise ValueError('default preset or size is not listed')
     return data
@@ -175,10 +226,21 @@ class Immich:
                 raise RuntimeError(f'Immich did not add the photo to the album: {result.get("error")}')
         return album
 
-    def publish(self, filename, png, created):
-        """(asset id, album id). An asset that was uploaded stays; a retry after a failed album step finds it as a duplicate."""
+    def set_description(self, asset_id, text):
+        """The photo's description in Immich (needs asset.update; the PNG carries the same text as a fallback)."""
+        self._call('PUT', f'/assets/{asset_id}', {'description': text})
+
+    def publish(self, filename, png, created, description=None):
+        """(asset id, album id, warning). An asset that was uploaded stays; a retry after a failed album step finds it as a
+        duplicate. A refused description is a warning, not a failure: the photo is in the album with the text in its file."""
         asset = self.upload(filename, png, created)
-        return asset, self.add_to_album(asset)
+        warning = None
+        if description:
+            try:
+                self.set_description(asset, description)
+            except RuntimeError as error:
+                warning = f'the photo is in Immich but its description could not be set through the API: {error}'
+        return asset, self.add_to_album(asset), warning
 
     def delete_asset(self, asset_id):
         """Move the photo to Immich's trash (recoverable there; not forced). Needs the asset.delete permission."""
@@ -193,8 +255,9 @@ class Immich:
 class Service:
     def __init__(self, data_dir, presets, lease, immich, generator, pending_limit=MAX_PENDING):
         self.data, self.presets, self.lease, self.immich, self.generator = Path(data_dir), presets, lease, immich, generator
-        self.out = self.data / 'out'
-        self.out.mkdir(parents=True, exist_ok=True)
+        self.out, self.src, self.uploads = self.data / 'out', self.data / 'src', self.data / 'uploads'
+        for folder in (self.out, self.src, self.uploads):
+            folder.mkdir(parents=True, exist_ok=True)
         self.log_file = self.data / 'jobs.jsonl'
         self.limit = pending_limit
         self.jobs, self.lock, self.queue = {}, threading.RLock(), queue.Queue()
@@ -230,19 +293,54 @@ class Service:
             self._save(job)
 
     # --- requests
+    def store_upload(self, data):
+        """Keep an image the page uploaded as the source of an edit or an upscale; returns its id."""
+        if not 0 < len(data) <= MAX_UPLOAD:
+            raise Refused(f'the image must be 1 byte to {MAX_UPLOAD // 2 ** 20} MB', 413)
+        if image_kind(data) is None:
+            raise Refused('the file is not a PNG, JPEG or WebP image', 415)
+        upload_id = uuid.uuid4().hex[:12]
+        (self.uploads / f'{upload_id}.img').write_bytes(data)
+        for old in sorted(self.uploads.glob('*.img'), key=lambda p: p.stat().st_mtime, reverse=True)[KEEP_UPLOADS:]:
+            old.unlink(missing_ok=True)
+        return {'upload': upload_id}
+
+    def _source(self, ref):
+        """(bytes, the source reference, the source's prompt) for a finished result or an uploaded image."""
+        if not isinstance(ref, dict) or len(ref) != 1 or not isinstance(next(iter(ref.values())), str):
+            raise Refused('a source is needed: {"job": ID} or {"upload": ID}')
+        (kind, key), = ref.items()
+        if kind == 'job':
+            if not re.fullmatch(r'[0-9a-f]{12}', key):
+                raise Refused('unknown source result', 404)
+            data, prompt = self.image_path(key).read_bytes(), self.job(key).get('prompt', '')
+        elif kind == 'upload' and re.fullmatch(r'[0-9a-f]{12}', key) and (self.uploads / f'{key}.img').is_file():
+            data, prompt = (self.uploads / f'{key}.img').read_bytes(), ''
+        else:
+            raise Refused('unknown source image', 404)
+        return data, {kind: key}, prompt
+
     def submit(self, body):
-        prompt = body.get('prompt')
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise Refused('a prompt is required')
-        if len(prompt) > MAX_PROMPT:
-            raise Refused(f'the prompt is longer than {MAX_PROMPT} characters')
-        preset = body.get('preset') or self.presets['default_preset']
-        size = body.get('size') or self.presets['default_size']
-        if preset not in self.presets['presets']:
+        mode = body.get('mode') or 'generate'
+        if mode not in MODES:
+            raise Refused(f'unknown mode {mode!r}')
+        source, source_data, prompt = None, None, (body.get('prompt') if mode != 'upscale' else '')
+        if mode != 'upscale':
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise Refused('a prompt is required' if mode == 'generate' else 'describe the change you want')
+            if len(prompt) > MAX_PROMPT:
+                raise Refused(f'the prompt is longer than {MAX_PROMPT} characters')
+        if mode != 'generate':
+            source_data, source, source_prompt = self._source(body.get('source'))
+            if mode == 'upscale':
+                prompt = source_prompt  # the photo keeps the prompt it was made from
+        preset = (body.get('preset') or self.presets['default_preset']) if mode != 'upscale' else None
+        size = (body.get('size') or self.presets['default_size']) if mode == 'generate' else None
+        if preset is not None and preset not in self.presets['presets']:
             raise Refused(f'unknown preset {preset!r}')
-        if size not in self.presets['sizes']:
+        if size is not None and size not in self.presets['sizes']:
             raise Refused(f'unknown size {size!r}')
-        seed = body.get('seed')
+        seed = body.get('seed') if mode != 'upscale' else 0
         if seed in (None, ''):
             seed = int.from_bytes(os.urandom(4), 'big')
         elif type(seed) is not int or not 0 <= seed < 2 ** 32:
@@ -250,8 +348,11 @@ class Service:
         with self.lock:
             if sum(1 for j in self.jobs.values() if j['state'] not in FINAL) >= self.limit:
                 raise Refused('too many images are waiting; try again when some are done', 429)
-            job = {'id': uuid.uuid4().hex[:12], 'state': 'queued', 'prompt': prompt.strip(), 'preset': preset, 'size': size,
-                   'seed': seed, 'created': now(), 'updated': now()}
+            job = {'id': uuid.uuid4().hex[:12], 'state': 'queued', 'mode': mode, 'prompt': (prompt or '').strip(), 'preset': preset,
+                   'size': size, 'seed': seed, 'created': now(), 'updated': now()}
+            if source:
+                job['source'] = source
+                (self.src / f'{job["id"]}.img').write_bytes(source_data)  # the job keeps its own copy: deleting the source is fine
             self.jobs[job['id']] = job
             self._save(job)
         self.queue.put(job['id'])
@@ -287,6 +388,7 @@ class Service:
             except Exception as error:
                 raise Refused(f'the photo was not deleted in Immich, so nothing was removed: {error}', 502) from error
         (self.out / f'{job_id}.png').unlink(missing_ok=True)
+        (self.src / f'{job_id}.img').unlink(missing_ok=True)
         self.update(self.jobs[job_id], state='deleted', error=None)
         return {'deleted': job_id}
 
@@ -343,13 +445,17 @@ class Service:
         self.lease.check()
         self.update(job, state='generating', started=now())
         try:
-            png = self.generator.generate(job, self.presets['presets'][job['preset']], check=self.lease.check)
+            source = (self.src / f'{job["id"]}.img').read_bytes() if job.get('source') else None
+            png = self.generator.generate(job, self.presets['presets'].get(job['preset'] or ''), check=self.lease.check, source=source)
         except LeaseLost:
             raise
         except Exception as error:  # a bad prompt or an out-of-memory must not stop the worker
             self.update(job, state='failed', error=f'generation failed: {error}')
+            (self.src / f'{job["id"]}.img').unlink(missing_ok=True)
             return job['id']
         self.lease.check()
+        text = describe(job, self.presets)
+        png = png_text(png, {'Description': text, 'gflo-image': json.dumps({k: job.get(k) for k in ('mode', 'prompt', 'preset', 'size', 'seed', 'source')})})
         (self.out / f'{job["id"]}.png').write_bytes(png)
         self.update(job, state='uploading', generated=now())
         return job['id']
@@ -365,17 +471,18 @@ class Service:
         if job['state'] != 'uploading' or not path.exists():
             return
         try:
-            asset, album = self.immich.publish(f'{job["id"]}.png', path.read_bytes(), job['created'])
+            asset, album, warning = self.immich.publish(f'{job["id"]}.png', path.read_bytes(), job['created'], describe(job, self.presets))
         except Exception as error:
             self.update(job, state='upload_failed', error=str(error))
             return
-        self.update(job, state='done', error=None, asset=asset, album=album, link=self.immich.asset_link(asset))
+        self.update(job, state='done', error=None, warning=warning, asset=asset, album=album, link=self.immich.asset_link(asset))
 
     def _prune(self):
         files = sorted(self.out.glob('*.png'), key=lambda p: p.stat().st_mtime, reverse=True)
         for path in files[KEEP:]:
             if self.jobs.get(path.stem, {}).get('state') in FINAL and self.jobs[path.stem]['state'] != 'upload_failed':
                 path.unlink(missing_ok=True)
+                (self.src / f'{path.stem}.img').unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -401,7 +508,7 @@ def make_handler(service, hosts):
             self.end_headers()
             self.wfile.write(data)
 
-        def guard(self, post, body=True):
+        def guard(self, post, body=True):  # body: False = no JSON body expected (a delete, an upload)
             host = (self.headers.get('Host') or '').rsplit(':', 1)[0].lower()
             if host not in hosts:
                 raise Refused('unknown host name', 403)
@@ -414,9 +521,17 @@ def make_handler(service, hosts):
 
         def handle_any(self, post, delete=False):
             try:
-                self.guard(post or delete, body=not delete)
-                get = not post and not delete
                 path = self.path.split('?', 1)[0]
+                upload = post and path == '/api/upload'
+                self.guard(post or delete, body=not (delete or upload))
+                get = not post and not delete
+                if upload:
+                    length = int(self.headers.get('Content-Length') or 0)
+                    if not 0 < length <= MAX_UPLOAD:
+                        raise Refused(f'the image must be 1 byte to {MAX_UPLOAD // 2 ** 20} MB', 413)
+                    if not (self.headers.get('Content-Type') or '').startswith('image/'):
+                        raise Refused('send the image as its own content (image/png, image/jpeg or image/webp)', 415)
+                    return self.send(201, service.store_upload(self.rfile.read(length)))
                 if get and path == '/':
                     return self.send(200, page, 'text/html; charset=utf-8')
                 if get and path == '/health':

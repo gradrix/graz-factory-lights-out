@@ -1,5 +1,5 @@
 {
- "about": "Image service settings. model: files under the models directory (fetched by `launch.py fetch`); base: Qwen/Qwen-Image-2.1 text encoder, VAE and configs, which the quantized transformer needs. Presets: steps and true CFG scale per the model card (35 steps / CFG 5.0 with a single-space negative prompt; the 4-step Turbo LoRA from the same repository runs 4 steps / CFG 1.0 with shift_terminal off).",
+ "about": "Image service settings. model: files under the models directory (fetched by `launch.py fetch`); base: Qwen/Qwen-Image-2.1 text encoder, VAE and configs, which the quantized transformer needs. Presets: steps and true CFG scale per the model card (35 steps / CFG 5.0 with a single-space negative prompt; the 4-step Turbo LoRA from the same repository runs 4 steps / CFG 1.0 with shift_terminal off). upscale: Real-ESRGAN x4plus (BSD-3-Clause, spandrel loader) then resized to target_long_edge. edit: the same model with a reference image (output_resolution keeps the source's aspect ratio at about 1 megapixel).",
  "model": {
   "repo": "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
   "gguf": "qwen-image-2.1-uncensored-omni/qwen-image-2.1-step90000-Q8_0.gguf",
@@ -8,13 +8,44 @@
   "turbo_lora_file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
   "base_repo": "Qwen/Qwen-Image-2.1",
   "base": "qwen-image-2.1-base",
-  "base_patterns": ["model_index.json", "scheduler/*", "processor/*", "text_encoder/*", "vae/*", "transformer/config.json"]
+  "base_patterns": [
+   "model_index.json",
+   "scheduler/*",
+   "processor/*",
+   "text_encoder/*",
+   "vae/*",
+   "transformer/config.json"
+  ],
+  "label": "Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0)"
  },
  "default_preset": "fast",
  "default_size": "1024x1024",
- "sizes": ["1024x1024", "768x1152", "1152x768"],
+ "sizes": [
+  "1024x1024",
+  "768x1152",
+  "1152x768"
+ ],
  "presets": {
-  "fast": {"label": "Fast (4 steps, Turbo LoRA)", "steps": 4, "cfg": 1.0, "turbo": true},
-  "quality": {"label": "Quality (35 steps)", "steps": 35, "cfg": 5.0, "turbo": false}
- }
+  "fast": {
+   "label": "Fast (4 steps, Turbo LoRA)",
+   "steps": 4,
+   "cfg": 1.0,
+   "turbo": true
+  },
+  "quality": {
+   "label": "Quality (35 steps)",
+   "steps": 35,
+   "cfg": 5.0,
+   "turbo": false
+  }
+ },
+ "upscale": {
+  "label": "Real-ESRGAN x4plus",
+  "repo": "Comfy-Org/Real-ESRGAN",
+  "file": "RealESRGAN_x4plus.safetensors",
+  "weights": "realesrgan/RealESRGAN_x4plus.safetensors",
+  "target_long_edge": 3840,
+  "max_input_pixels": 4194304
+ },
+ "edit_resolution": 1024
 }
