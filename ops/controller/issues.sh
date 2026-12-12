@@ -16,11 +16,12 @@
 set -euo pipefail
 API=${FORGEJO_API:-https://git.ts.vpn.lmgx.site/api/v1}
 TOKEN=$(cat "${FORGEJO_TOKEN_FILE:-$HOME/.local/state/forgejo/gradrix-token}")
-TOPIC=gflo-factory
+TOPIC=${GFLO_TOPIC:-gflo-factory}
 BOT=factory
 RIG=${GFLO_RIG:-monster-gaming-pc.lan}
 RIG_HOME=${GFLO_RIG_HOME:-/home/gradrix}
 MODEL=${GFLO_FACTORY_MODEL:-qwen4-35b}  # researcher model until the role comparison picks one
+FACTORY_CONFIG=${GFLO_FACTORY_CONFIG:-$RIG_HOME/rolebench/base.json}
 GFLO=$(cd "$(dirname "$0")/../.." && pwd)
 STATE=${XDG_RUNTIME_DIR:-/tmp}
 ERR=$STATE/gflo-issues.err
@@ -29,6 +30,12 @@ exec 9>"$STATE/gflo-issues.lock"; flock -n 9 || exit 0
 api() { curl -sf -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
 as_bot() { api -H "Sudo: $BOT" "$@"; }
 rig() { ssh -n -o BatchMode=yes "$RIG" "$@"; }  # -n: never read the caller's stdin
+record_release() {  # TARGET RUN COMMIT CHECKS: facts from the trusted delivery controller, not an engine claim
+  jq -nc --arg repo "$1" --arg run "$2" --arg commit "$3" --arg checks "$4" \
+    '{event:"release",at:(now|floor),repo:$repo,run:$run,outcome:"released",evidence:{commit:$commit,checks:$checks}}' |
+    ssh -o BatchMode=yes "$RIG" "mkdir -p $RIG_HOME/factory && cat >> $RIG_HOME/factory/ledger.jsonl" ||
+    log "$1 could not retain successful delivery evidence" >&2
+}
 label_id() { api "$API/repos/$1/labels?limit=50" | jq -r --arg n "$2" '.[] | select(.name == $n) | .id'; }
 add_label() { as_bot -X POST "$API/repos/$1/issues/$2/labels" -d "{\"labels\":[$(label_id "$1" "$3")]}" >/dev/null || log "$1#$2 could not add label $3"; }
 drop_label() { as_bot -X DELETE "$API/repos/$1/issues/$2/labels/$(label_id "$1" "$3")" >/dev/null 2>&1 || true; }
@@ -183,20 +190,24 @@ LABAPPLY_RESULTS=${GFLO_LABAPPLY_RESULTS:-$HOME/.local/state/gflo/labapply-resul
 ROUTE=${GFLO_ROUTE:-$GFLO/ops/controller/route.sh}  # https names for deployed services (trusted, acer)
 CI_GRACE_S=${GFLO_CI_GRACE_S:-600}  # a pull request with no status after this long has no CI to wait for
 CI_WAIT_S=${GFLO_CI_WAIT_S:-3600}  # checks still pending this long after the pull request opened: reported, not merged
-deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is deployed on the rig (ops/apps/serve.py);
+deployed() {  # TARGET RUNDIR COMMIT: deploy the exact merged commit, never a later main.
   # prints merged (nothing to deploy) | waiting (deploy running or just started) | live URL | deploy-failed
-  local target=$1 dir=$2 out phase sha
-  api "$API/repos/$target/contents/deploy.json?ref=main" >/dev/null 2>&1 || { echo merged; return 0; }
+  local target=$1 dir=$2 release=${3:-} out phase sha
+  [ -n "$release" ] || { echo waiting; return 0; }
+  api "$API/repos/$target/contents/deploy.json?ref=$release" >/dev/null 2>&1 || { echo merged; return 0; }
   out=$(rig "jq -c . $dir/deploy/status.json 2>/dev/null || echo '{}'; kill -0 \$(cat $dir/deploy/pid 2>/dev/null) 2>/dev/null && echo alive || echo dead") || { echo waiting; return 0; }
   phase=$(sed -n 1p <<<"$out" | jq -r '.phase // ""')
   case $phase in
     live) local st rc=0 name=${target##*/}
       st=$(sed -n 1p <<<"$out")
+      [ "$(jq -r '.commit // ""' <<<"$st")" = "$release" ] || { echo deploy-failed; return 0; }
+      name=$(jq -r --arg fallback "$name" '.service // $fallback' <<<"$st")
       # the https name through Caddy on node-1 (route.sh: applied with checks, reverted when the lab stops answering)
       "$ROUTE" add "$name" "$(jq -r .host_port <<<"$st")" "$(jq -r '.health // "/"' <<<"$st")" \
         "$(jq -c '.smoke // null' <<<"$st")" 2>>"$ERR" || rc=$?
       case $rc in
-        0) echo "live https://$name.ts.vpn.lmgx.site/" ;;
+        0) record_release "$target" "$dir" "$release" 'CI, trusted paths, staging, mesh and HTTPS readiness/user operation'
+           echo "live https://$name.ts.vpn.lmgx.site/" ;;
         2) notify high "Needs you: lab check failed" "Routing $name changed node-1 and the lab did not answer after the automatic revert." "$WEB" >&2
            echo deploy-failed ;;
         *) log "$target routing or operation verification failed (rc $rc); not a completed release" >&2
@@ -208,7 +219,7 @@ deployed() {  # TARGET RUNDIR: after the merge, a repository with deploy.json is
     deploying) [ "$(sed -n 2p <<<"$out")" = alive ] && { echo waiting; return 0; }; echo deploy-failed; return 0 ;;
   esac
   sha=$(code_on_rig) || { echo waiting; return 0; }
-  rig "mkdir -p $dir/deploy && cd ~/gflo-mm/$sha && { nohup python3 ops/apps/serve.py deploy ${target##*/} --repo $target --out $dir/deploy > $dir/deploy/log 2>&1 < /dev/null & echo \$! > $dir/deploy/pid; }" \
+  rig "mkdir -p $dir/deploy && cd ~/gflo-mm/$sha && { nohup python3 ops/apps/serve.py deploy ${target##*/} --repo $target --commit $release --out $dir/deploy > $dir/deploy/log 2>&1 < /dev/null & echo \$! > $dir/deploy/pid; }" \
     && log "$target deploying" >&2 || log "$target could not start its deploy" >&2
   echo waiting
 }
@@ -227,7 +238,7 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   else echo review; return 0; fi
   info=$(api "$API/repos/$target/pulls/$idx") || { echo waiting; return 0; }
   if [ "$(jq -r .merged <<<"$info")" = true ]; then
-    if [ "$mode" = apply ]; then cat "$result" 2>/dev/null || echo merged; else deployed "$target" "$dir"; fi
+    if [ "$mode" = apply ]; then cat "$result" 2>/dev/null || echo merged; else deployed "$target" "$dir" "$(jq -r '.merge_commit_sha // ""' <<<"$info")"; fi
     return 0
   fi
   [ "$(jq -r '.user.login' <<<"$info")" = "$BOT" ] && [ "$(jq -r .state <<<"$info")" = open ] || { echo review; return 0; }
@@ -261,12 +272,21 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
       return 0
     fi
   done < <(tr ',' '\n' <<<"$required")
+  if [ "$target" = "${GFLO_SELF_REPO:-gradrix/gflo}" ] && ! jq -e \
+      '[.statuses[]? | select(.context == "trusted/outcomes")][0] | (.status // .state) == "success"' \
+      <<<"$state" >/dev/null; then
+    "${GFLO_QUALIFY:-$GFLO/ops/controller/qualify.sh}" "$target" "$head" >>"$ERR" 2>&1 || { echo ci-failed; return 0; }
+    echo waiting; return 0  # observe its recorded exact-head status on the next pass
+  fi
   if [ "$mode" = apply ]; then  # what it would change, and a dry run of it, before anything is merged
     check=$("$LABAPPLY" check "$head" 2>>"$ERR") || { echo "review $(tail -1 <<<"${check:-the dry run failed}")"; return 0; }
   fi
   api -X POST "$API/repos/$target/pulls/$idx/merge" -d "$(jq -n --arg t "$(jq -r .title <<<"$info")" \
     '{Do: "merge", MergeTitleField: $t, force_merge: true, delete_branch_after_merge: true}')" >/dev/null || { echo waiting; return 0; }
-  if [ "$mode" = merge ]; then deployed "$target" "$dir"; return 0; fi
+  if [ "$mode" = merge ]; then
+    sha=$(api "$API/repos/$target/pulls/$idx" | jq -r '.merge_commit_sha // ""') || { echo waiting; return 0; }
+    deployed "$target" "$dir" "$sha"; return 0
+  fi
   sha=$(api "$API/repos/$target/pulls/$idx" | jq -r '.merge_commit_sha // empty')
   mkdir -p "$LABAPPLY_RESULTS"
   [[ $sha =~ ^[0-9a-f]{7,40}$ ]] || { echo "not-applied the merge commit is unknown" | tee "$result"; return 0; }
@@ -284,7 +304,7 @@ start_run() {  # REPO N TARGET DIR SHA [PLANNED]: request.py in the background o
   local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${1//\//-}-$2 --class factory --"
   rig "cd ~/gflo-mm/$5 && { nohup $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json $([ "${6:-0}" = 1 ] && echo "--plan $4/plan.json") >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
 }
-MASTER_ON=${GFLO_MASTER_ON:-1}  # the last attempt on its own is planned by the hybrid master (decision 006)
+MASTER_ON=${GFLO_MASTER_ON:-0}  # legacy fallback is outside the shared budget; use budgeted hosted role slots instead
 MASTER=${GFLO_MASTER:-$GFLO/ops/factory/master_plan.sh}
 MASTER_DIR=${GFLO_MASTER_DIR:-$HOME/.local/state/gflo-issues/master}
 MASTER_WAIT_MIN=${GFLO_MASTER_WAIT_MIN:-40}
@@ -329,7 +349,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   if [ -z "$id" ]; then
     id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
     sha=$(code_on_rig)
-    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "reply" or .kind == "retry" or .kind == "stuck") | (if .kind == "owner" then "Owner: " else "Factory: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater messages in the thread:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
+    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or (.kind == "reply" and (.body | contains("Before building this, one question:")))) | (if .kind == "owner" then "Owner: " else "Factory clarification: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater requirements and clarifications:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
     # the last attempt the factory makes on its own gets its plan from the hybrid master (Codex on acer, in the background:
     # the master's plan is waited for, and a master that fails or times out leaves the plan to the local planner)
     local planned=0 attempt; attempt=$(( $(retries "$comments") + 1 ))
@@ -351,7 +371,8 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
       fi
       if [ -s "$mdir/plan.json" ]; then planned=1; else log "$repo#$n the master gave no plan ($(head -c 200 "$mdir/error" 2>/dev/null)), planning locally"; fi
     fi
-    rig "mkdir -p $dir && jq --arg m \"$MODEL\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning)' ~/rolebench/base.json > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
+    local generation; generation=$(jq '[.[] | select(.kind == "owner")] | length' <<<"$comments")
+    rig "mkdir -p $dir && jq --arg m \"$MODEL\" --arg b \"$RIG_HOME/factory/changes/${repo//\//-}-$n/request-budget-$generation.json\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning) | .budget_file = \$b' '$FACTORY_CONFIG' > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
     ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
     [ "$planned" = 0 ] || ssh -o BatchMode=yes "$RIG" "cat > $dir/plan.json" < "$mdir/plan.json" || { log "$repo#$n could not upload the master's plan"; return 0; }
@@ -524,6 +545,12 @@ handle() {  # REPO ISSUE_JSON
 }
 
 YIELD=0
+if [ "${1:-}" = --finish ]; then
+  shift
+  finish "$@"
+  exit 0
+fi
+
 while read -r repo; do
   while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory&limit=50" | jq -c '.[]')
 done < <(repos)

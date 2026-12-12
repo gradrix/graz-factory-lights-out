@@ -42,6 +42,8 @@ def launch(prompt, workspace, out, *, model, reasoning='medium', timeout=300, re
         raise
     finally:
         signal.signal(signal.SIGTERM, previous_term)
+    if not (out / 'meta.json').exists():
+        raise RuntimeError(f'Hosted launcher exited {process.returncode} before producing metadata; infrastructure failed, usage unknown')
     meta = json.loads((out / 'meta.json').read_text())
     meta['text'] = (out / 'last.md').read_text() if (out / 'last.md').exists() else ''
     return meta

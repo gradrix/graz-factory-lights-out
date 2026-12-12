@@ -119,7 +119,8 @@ def ask_json(client, config, system, payload, check, phase):
     """One JSON answer from the role's model; one corrective retry when it is malformed or fails CHECK. An answer cut
     off at the token budget (reasoning counts against it) is asked again with the budget doubled, up to MAX_TOKENS
     (control-plane#1: the final check's answer stopped mid-JSON at 4,096 tokens)."""
-    messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': payload}]
+    from gflo.worker import skill_prompt
+    messages = [{'role': 'system', 'content': system + skill_prompt(config)}, {'role': 'user', 'content': payload}]
     problem, tokens, corrections = None, START_TOKENS, 0
     while True:
         body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': tokens,
@@ -414,7 +415,7 @@ class Record:
 
 
 def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
-                web=None):
+                web=None, examples=()):
     """Run the existing request engine within one durable, cross-process budget."""
     from gflo.budget import Budget
     config = dict(config)
@@ -422,11 +423,11 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
     budget = Budget.from_config(config)
     with budget.deadline():
         return _run_request(text, repo, out, config=config, registry=registry, client_for=client_for,
-                            run_steps=run_steps, add_dependencies=add_dependencies, earlier=earlier, plan=plan, web=web)
+                            run_steps=run_steps, add_dependencies=add_dependencies, earlier=earlier, plan=plan, web=web, examples=examples)
 
 
 def _run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
-                 web=None):
+                 web=None, examples=()):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
     RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
     the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
@@ -437,10 +438,18 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
     (the research zone), offered to repairs (MAX_SEARCHES per repair); None: no search."""
     repo = Path(repo).resolve()
     record = Record(out)
+    import hashlib
+    from gflo.worker import skill_prompt
+    slots = modes.resolve(config, registry)
+    profiles = {name: {'model': slot.model, 'kind': slot.kind,
+                       'skill_sha256': hashlib.sha256(skill_prompt(modes.role_config(config, registry, name)).encode()).hexdigest()}
+                for name, slot in slots.items()}
     if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
         raise EngineError(f'{record.path} belongs to another request; use a new --out directory')
     if 'request' not in record.data:
-        record.save('request', text, repo=str(repo), status='started')
+        record.save('request', text, repo=str(repo), status='started', profiles=profiles)
+    elif record.data.get('profiles', profiles) != profiles:
+        raise EngineError('role model or skill changed since this request started; use a new run')
     if earlier and 'earlier' not in record.data:
         record.save('earlier', list(earlier))
     earlier = record.data.get('earlier', [])
@@ -471,7 +480,8 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
             else:
                 given = dict(plan, by='master')
         plan = given or ask_json(client, local, PLAN + (PLAN_AGAIN if earlier else ''),
-                        json.dumps({'change': brief, 'files': tree(repo), **({'earlier_attempts': earlier} if earlier else {})}),
+                        json.dumps({'change': brief, 'files': tree(repo), 'successful_experiences': list(examples),
+                                    **({'earlier_attempts': earlier} if earlier else {})}),
                         lambda a: check_plan(a) or check_different(a, earlier) or package_problems([d.strip() for d in a.get('dependencies', [])]), 'plan')
         # every change ends with a test that runs it as its user would (control-plane#1: the final check read the
         # code and accepted, and the main page's API returned a server error when the app was started)

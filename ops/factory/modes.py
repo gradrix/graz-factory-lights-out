@@ -36,6 +36,8 @@ def resolve(config, registry):
     unknown = set(roles) - set(ROLES)
     if unknown:
         raise ModeError(f'unknown role(s) {", ".join(sorted(unknown))}; known: {", ".join(ROLES)}')
+    if set(config.get('role_skills', {})) - set(ROLES):
+        raise ModeError('role_skills contains an unknown role')
     slots = {}
     for role in ROLES:
         name = roles.get(role) or (config.get('review_model') if role == 'qa' else None) or config.get('model')
@@ -65,6 +67,10 @@ def role_config(config, registry, role):
         out['mode'] = config['mode']
     out.update(model=('codex:' if slot.kind == 'hosted' else '') + slot.model,
                reasoning=slot.reasoning or config.get('reasoning', 'medium'))
+    skill = config.get('role_skills', {}).get(role, config.get('skill_file') if role == 'coder' else None)
+    out.pop('skill_file', None)
+    if skill:
+        out['skill_file'] = skill
     if slot.kind == 'hosted' and role == 'coder':
         out['worker'] = 'codex'
     qa = slots['qa']  # the coder's reviewer is the qa slot, including hosted per-step review
@@ -73,4 +79,6 @@ def role_config(config, registry, role):
         # live change build, control-plane#1, 2026-12-11)
         out.update(review_model=('codex:' if qa.kind == 'hosted' else '') + qa.model,
                    review_reasoning=qa.reasoning or config.get('reasoning', 'medium'))
+        if config.get('role_skills', {}).get('qa'):
+            out['review_skill_file'] = config['role_skills']['qa']
     return out

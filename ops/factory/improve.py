@@ -24,6 +24,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 import engine  # noqa: E402
 import modes  # noqa: E402
+import experience  # noqa: E402
 
 MAX_OPEN = 2       # factory self-proposals open at once
 MAX_RUNS = 40      # most recent troubled runs shown to the model
@@ -38,7 +39,12 @@ were building, that recurs in at least two runs and whose fix would let future r
 with one JSON object: {"problem": null when no such problem exists, or one sentence naming it, "key": a short stable
 kebab-case name for it, "runs": the run paths that show it (at least two), "title": an issue title, "objective": what
 must be true after the fix, naming the files to change when known, "acceptance": 1-5 checkable criteria, including a
-test that fails without the fix}. Prefer null to a weak or one-off problem."""
+test that fails without the fix}. Prefer null to a weak or one-off problem.
+Failure attribution is a hint, not a proven cause: confirm it from the evidence. Infrastructure interruptions,
+environment faults and evaluator errors are not evidence that the coder needs a new prompt. Target the responsible
+controller, environment or evaluator instead. Relevant successful experiences include only observed delivery checks;
+reuse their effective steps when relevant, without claiming their whole implementation was independently correct.
+Proposals never promote themselves: the trusted controller requires its separate outcome/regression gate."""
 
 
 def factory_files(root, limit=600, parts=('gflo', 'ops', 'tests', 'docs')):
@@ -52,8 +58,9 @@ def factory_files(root, limit=600, parts=('gflo', 'ops', 'tests', 'docs')):
 def troubled(ledger):
     """Finished runs that stopped, were rejected, failed or needed repairs, newest last."""
     path = Path(ledger).expanduser()
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
-    return [r for r in rows if r.get('outcome') != 'delivered' or r.get('repairs')][-MAX_RUNS:]
+    rows = experience.rows(path)
+    return [dict(r, failure_attribution=experience.classify(r)) for r in rows if r.get('event') != 'release' and
+            (r.get('outcome') != 'delivered' or r.get('repairs'))][-MAX_RUNS:]
 
 
 def check(answer, runs, known):
@@ -120,6 +127,7 @@ def run(args, *, client=None, forge=None):
         from gflo.worker import ModelWorker
         client = ModelWorker(local, None)
     payload = {'runs': entries, 'already_proposed': sorted(known | {i['title'] for i in open_issues}),
+               'successful_experiences': experience.successful(args.ledger, repo=args.repo),
                'files': factory_files(HERE.parents[1])}
     runs = {e['run'] for e in entries}
     answer = engine.ask_json(client, local, PROPOSE, json.dumps(payload), lambda a: check(a, runs, known), 'improve')

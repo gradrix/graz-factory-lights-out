@@ -180,6 +180,9 @@ def complete(client, system, payload, phase, timeout=120, schema=None):
     the worker's `model`. With config `constrained` and a SCHEMA, the server's grammar holds the answer to that schema
     (response_format json_schema) instead of any JSON object."""
     model = client.config.get('review_model') or client.config['model']
+    if client.config.get('review_skill_file'):
+        from .worker import skill_prompt
+        system += skill_prompt({'skill_file': client.config['review_skill_file']})
     client.observe(phase, model=model, timeout_s=timeout)
     response_format = {'type':'json_object'}
     if schema is not None and client.config.get('constrained'):

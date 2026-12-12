@@ -1,5 +1,6 @@
 """Qualification must establish its execution target before consuming model work."""
 import json
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -62,6 +63,7 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(receipt['check']['exit_code'], 0)
 
 
+@unittest.skipUnless(all(shutil.which(tool) for tool in ('bash', 'git', 'jq')), 'bash, git and jq needed')
 class TrustedPromotionTests(unittest.TestCase):
     """Controller oracle stays outside an exact remotely fetched candidate."""
 

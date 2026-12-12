@@ -64,6 +64,8 @@ class Improve(unittest.TestCase):
         result = improve.run(self.args(), client=model, forge=forge)
         self.assertEqual(result, {'proposed': 'frozen-manifest-edits', 'issue': 'https://forge/gflo/issues/9'})
         self.assertEqual([r['run'] for r in model.payloads[0]['runs']], ['/r/1', '/r/2'])  # clean deliveries left out
+        self.assertEqual(model.payloads[0]['runs'][0]['failure_attribution']['learning_target'], 'coder')
+        self.assertEqual(model.payloads[0]['successful_experiences'], [])  # model claims alone are not successes
         self.assertIn('ops/factory/improve.py', model.payloads[0]['files'])  # listed without git (a snapshot on the rig)
         path, data = forge.posted[0]
         self.assertEqual((path, data['labels']), ('repos/gradrix/gflo/issues', [1, 2, 4]))

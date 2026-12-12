@@ -29,6 +29,10 @@ query = [args[i + 1] for i, a in enumerate(args) if a == '--data-urlencode']
 with open(os.path.join(fake, 'calls.jsonl'), 'a') as log:
     log.write(json.dumps({'method': method, 'url': url, 'data': data, 'headers': headers, 'query': query}) + '\n')
 routes = json.load(open(os.path.join(fake, 'routes.json')))
+if method == 'POST' and url.endswith('/merge'):
+    key = url.split('/api/v1/')[1].removesuffix('/merge')
+    routes[key].update(merged=True, state='closed', merge_commit_sha=routes[key].get('merge_commit_sha', 'merged-sha'))
+    json.dump(routes, open(os.path.join(fake, 'routes.json'), 'w'))
 if method == 'POST' and url.endswith('/comments'):
     key = url.split('/api/v1/')[1]
     if os.path.exists(os.path.join(fake, 'failpost')) and f"/issues/{key.split('/')[-2]}/" in open(os.path.join(fake, 'failpost')).read():
@@ -296,18 +300,18 @@ class IssueLoop(unittest.TestCase):
         self.run_loop()
         self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
-        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'state': 'closed', 'user': {'login': 'factory'}, 'head': {'sha': 'abc'},
+        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'merge_commit_sha': 'merged-sha', 'state': 'closed', 'user': {'login': 'factory'}, 'head': {'sha': 'abc'},
                                               'title': 't', 'created_at': old}
         self.routes['repos/o/lab/contents/deploy.json'] = {'name': 'deploy.json'}
         calls = self.run_loop()  # merged, deploy.json: the deploy starts, nothing said yet
         self.assertEqual(self.kinds(calls, 1), [])
         starts = [l for l in self.rig_log().splitlines() if 'serve.py deploy' in l]
         self.assertEqual(len(starts), 1)
-        self.assertIn('python3 ops/apps/serve.py deploy lab --repo o/lab --out', starts[0])
+        self.assertIn('python3 ops/apps/serve.py deploy lab --repo o/lab --commit merged-sha --out', starts[0])
         (self.fake / 'deploy').write_text('{"phase": "deploying"}\nalive\n')
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
         self.assertEqual(sum('serve.py deploy' in l for l in self.rig_log().splitlines()), 1)  # one deploy at a time
-        (self.fake / 'deploy').write_text('{"phase": "live", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/health", "smoke": {"path":"/","status":200,"contains":"demo"}}\ndead\n')
+        (self.fake / 'deploy').write_text('{"phase": "live", "commit":"merged-sha", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/health", "smoke": {"path":"/","status":200,"contains":"demo"}}\ndead\n')
         calls = self.run_loop()
         self.assertIn('Done: built, tested, merged and live at https://lab.ts.vpn.lmgx.site/', self.posted(calls, 1)[0])
         self.assertEqual((self.fake / 'route.log').read_text(), 'add lab 18100 /health {"path":"/","status":200,"contains":"demo"}\n')
@@ -322,14 +326,14 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('deploying it failed', self.posted(calls, 2)[0])
         calls = self.run_loop()  # the fix build starts, with the failure in its request
         self.assertEqual((self.kinds(calls, 2), builds()), (['building'], before + 1))
-        self.assertIn('deploying it failed', (self.fake / 'request.txt').read_text())
+        self.assertNotIn('Factory:', (self.fake / 'request.txt').read_text())  # structured earlier_attempts carries failures
         calls = self.run_loop()  # that build delivers and its deploy fails again: now the owner is asked
         self.assertEqual(self.kinds(calls, 2), ['stuck'])
         self.assertIn('I tried 2 times on my own', self.posted(calls, 2)[0])
         self.assertEqual(len(self.pings(calls)), 1)
         self.routes['repos/o/lab/issues/2/comments'].append({'user': {'login': 'o'}, 'body': 'try again'})
         self.run_loop()  # the owner's rebuild sees why the last deploy failed
-        self.assertIn('I tried 2 times on my own', (self.fake / 'request.txt').read_text())
+        self.assertIn('Owner: try again', (self.fake / 'request.txt').read_text())
 
     def test_a_service_whose_intended_route_fails_is_not_reported_as_a_completed_release(self):
         import datetime
@@ -338,10 +342,10 @@ class IssueLoop(unittest.TestCase):
         self.run_loop()
         self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
         self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
-        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'state': 'closed', 'user': {'login': 'factory'}, 'head': {'sha': 'abc'},
+        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'merge_commit_sha': 'merged-sha', 'state': 'closed', 'user': {'login': 'factory'}, 'head': {'sha': 'abc'},
                                               'title': 't', 'created_at': old}
         self.routes['repos/o/lab/contents/deploy.json'] = {'name': 'deploy.json'}
-        (self.fake / 'deploy').write_text('{"phase": "live", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/"}\ndead\n')
+        (self.fake / 'deploy').write_text('{"phase": "live", "commit":"merged-sha", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/"}\ndead\n')
         (self.fake / 'route_rc').write_text('2')  # the lab did not answer after the revert
         calls = self.run_loop()
         self.assertIn('deploying it failed', self.posted(calls, 1)[0])
@@ -456,7 +460,7 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('attempt 2 of 3', self.posted(calls, 1)[0])
         self.assertEqual(self.kinds(self.run_loop(), 1), ['building'])
         self.assertEqual(builds(), 2)
-        self.assertIn('The dimmer is missing.', (self.fake / 'request.txt').read_text())  # the next attempt knows why
+        self.assertNotIn('Factory:', (self.fake / 'request.txt').read_text())  # failures stay in structured run history
         calls = self.run_loop()  # attempt 2 rejected too
         self.assertIn('attempt 3 of 3', self.posted(calls, 1)[0])
         self.run_loop()
@@ -623,7 +627,7 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()
         self.assertEqual(self.kinds(calls, 4), ['building'])
         sent = (self.fake / 'request.txt').read_text()  # the answer reaches the build, with the question it answers
-        self.assertIn('Later messages in the thread:\n\nFactory: Before building this, one question: Which repository?', sent)
+        self.assertIn('Factory clarification: Before building this, one question: Which repository?', sent)
         self.assertIn('Owner: home-lab', sent)
         start = [line for line in self.rig_log().splitlines() if 'request.py run' in line][-1]
         self.assertIn('--issue 4', start)

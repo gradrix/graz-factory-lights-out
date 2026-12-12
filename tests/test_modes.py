@@ -45,6 +45,13 @@ class Resolve(unittest.TestCase):
         with self.assertRaisesRegex(modes.ModeError, 'requires hosted'):
             modes.resolve({'mode':'frontier-only', 'model':'qwen4-35b'}, REGISTRY)
 
+    def test_role_skills_do_not_leak_between_coding_and_review(self):
+        config = {'model': 'qwen4-35b', 'role_skills': {'coder': '/skills/code.md', 'qa': '/skills/check.md'}}
+        self.assertEqual(modes.role_config(config, REGISTRY, 'coder')['skill_file'], '/skills/code.md')
+        self.assertEqual(modes.role_config(config, REGISTRY, 'coder')['review_skill_file'], '/skills/check.md')
+        self.assertEqual(modes.role_config(config, REGISTRY, 'qa')['skill_file'], '/skills/check.md')
+        self.assertNotIn('skill_file', modes.role_config(config, REGISTRY, 'planner'))
+
     def test_refusals(self):
         cases = [
             ({'model': 'qwen4-35b', 'roles': {'planner': 'codex:gpt-6.1-sol'}}, 'allowed only in hybrid'),

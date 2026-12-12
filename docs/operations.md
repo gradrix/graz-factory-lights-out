@@ -314,6 +314,57 @@ tests `tests/test_image_service.py`, `tests/test_image_launch.py`, `tests/test_r
 - Needs on the rig: `torch` cu128 wheels (Blackwell), `/etc/passwd` mounted read-only (the rig uid must resolve), host pid and network namespaces (lease tracks waiters by pid, the hook reaches the router on 127.0.0.1).
 - Roll back: `ops/image/launch.py down` on the rig and `route.sh remove image`.
 
+## Request budgets, hosted roles and runtime grants
+
+Factory modes use one engine: `local` refuses hosted slots, `hybrid` permits a mixture, and `frontier-only` requires
+hosted slots throughout. Set `roles.intent`, `planner`, `coder`, `qa` and `researcher` to registry names or
+`codex:MODEL`. `role_skills` maps the same slots to trusted local skill files; legacy `skill_file` applies only to
+the coder. Request records pin resolved models and skill content hashes and refuse a resume with changed profiles.
+Skills under `ops/skills/` are candidates for measured selection, not evidence that a release succeeded.
+
+`request_budget: {max_calls: 140, seconds: 5400}` and `budget_file` configure a persistent cross-process ledger.
+Automatic attempts for the same issue/owner-message generation share that file. Reservations are made before a
+model execution, so interrupted calls consume an invocation; unreported usage remains unknown. One hosted CLI
+execution can make several provider requests: the invocation limit is not a hard provider token or monetary cap.
+Wall time includes controller work and waits. `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration.
+The legacy last-attempt `master_plan.sh` defaults off (`GFLO_MASTER_ON=0`); use hosted role slots for budgeted work.
+
+Hosted execution uses `ops/factory/hosted_call.sh`: isolated workspace/dependencies, OpenAI-only proxy, bounded
+container and retained event/usage evidence. The owner login is copied without its refresh token; sandbox changes
+are never written back to that login. Refresh or reauthenticate through the owner's normal trusted login path
+before starting work if its access token will expire. A detached guardian reaps owned containers/networks after
+launcher death. The trusted controller's Docker socket and login paths must never enter a model sandbox.
+
+Runtime access is separate from build and staging. The owner may install a mode-600 repository-bound policy at
+`~/.config/gflo/runtime/OWNER-REPO.json` on the deployment host, naming a service, restricted `gflo-*` network,
+private `env_file` and read-only metadata mounts below `/run/gflo`. `ops/apps/runtime.py` validates it; generated
+`deploy.json` cannot grant access or override protected environment keys. Keep versioned env files available for
+rollback. For atomically refreshed metadata, bind its dedicated directory rather than the replaced file inode.
+
+`ops/apps/runtime_zone.sh up` creates the owner-managed isolated runtime network and fixed upstream proxy.
+It permits the configured Forgejo and Prometheus endpoints and denies other destinations. A Docker network name
+alone does not prove isolation; exercise permitted and denied routes before granting credentials. The optional
+`forgejo_gateway.py` sidecar keeps real read/issue PATs outside the app and exposes separate opaque capabilities:
+reads, and issue creation only under the configured owner, with existing `factory` plus one kind label. It refuses
+other mutations and redirects. Keep its private config out of app mounts; attach it without a published port.
+Set the app's Forgejo URL to the sidecar and bypass the proxy only for that internal hostname. An upstream create
+timeout can be ambiguous; reconcile the board before resubmitting to avoid duplicate issues.
+
+`runtime_snapshot.py HOME_LAB --out catalog.json` projects committed inventory and declarations into sanitized
+version-1 metadata; `--working-tree` is diagnostic. Declarations and unresolved selectors are not live-health
+evidence. Retain source commit, warnings and unknown states, and obtain health from actual telemetry.
+
+For self-change qualification, the owner runs `install_qualification.sh --revision FULL_SHA` from an accepted
+commit, with a pinned local checker image. The installed suite lives outside the candidate and is never replaced
+by a candidate build. `qualify.sh` checks the exact remote head and reports `trusted/outcomes`; the merge controller
+requires it in addition to CI and `trusted/paths` for its own repository. The suite is a regression oracle, not a
+proof against hostile candidate Python manipulating an in-process test runner.
+
+Experience retrieval distinguishes failures by likely layer and marks causal attribution as unresolved hints.
+Only trusted controller `release` events with delivery evidence qualify as successful examples; an engine's
+`delivered` flag alone does not. Keep sealed outcome probes outside candidate workspaces, and include all repairs,
+waits, infrastructure failures and human interventions when comparing local, hybrid and frontier-only modes.
+
 ## Use this checkout remotely
 
 Create `.gflo`, copy the private key through SSH, and forward only the model port:

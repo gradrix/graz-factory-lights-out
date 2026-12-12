@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 import engine  # noqa: E402
 from gflo.hosted import client_for  # noqa: E402
+import experience  # noqa: E402
 from gflo.prepare import manifest_names  # noqa: E402
 
 VAULT_MESSAGE = 'gflo: vault files emptied for the model (local only, never pushed)'
@@ -192,12 +193,15 @@ def remember(ledger, args, out, result):
     record = json.loads(path.read_text()) if path.exists() else {}
     steps = (record.get('steps') or {}).get('done', {})
     entry = {'at': round(time.time()), 'repo': args.repo, 'issue': str(args.issue), 'run': str(out),
+             'objective': (record.get('intent') or {}).get('objective', ''),
+             'plan': [s.get('objective', '')[:1000] for s in (record.get('plan') or {}).get('steps', [])],
              'outcome': result.get('outcome') or result.get('phase'), 'error': result.get('error'),
              'failed_steps': {k: {f: v.get(f) for f in ('status', 'detail', 'acceptance') if v.get(f)}
                               for k, v in steps.items() if not v.get('commit')},
              'repairs': [{k: r.get(k) for k in ('failed_step', 'diagnosis', 'action')} for r in record.get('repairs', [])],
              'unmet': [c.get('criterion') for c in (record.get('final') or {}).get('criteria', []) if not c.get('met')],
              'question': (record.get('outcome') or {}).get('question')}
+    entry['failure_attribution'] = experience.classify(entry)
     Path(ledger).expanduser().parent.mkdir(parents=True, exist_ok=True)
     with Path(ledger).expanduser().open('a') as f:
         f.write(json.dumps(entry) + '\n')
@@ -221,7 +225,7 @@ def build(args, *, run_request=None, opener=None):
     if state.get('phase') == 'done':
         return state
     try:
-        status(out, phase='cloning')
+        status(out, phase='cloning', remembered=False, error=None)
         base, model_head = prepare(url, out, token)
         status(out, phase='engine', base=base)
         config = json.loads(Path(args.config).read_text())
@@ -233,7 +237,9 @@ def build(args, *, run_request=None, opener=None):
             client_for=client_for,
             run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True,
             earlier=earlier_attempts(out), plan=json.loads(Path(args.plan).read_text()) if getattr(args, 'plan', None) else None,
-            web=zone_search if zone_up() else None)
+            web=zone_search if zone_up() else None,
+            examples=experience.successful(getattr(args, 'ledger', None) or LEDGER,
+                                           query=Path(args.request).read_text(), repo=args.repo))
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'], error=None)
         status(out, phase='pushing')

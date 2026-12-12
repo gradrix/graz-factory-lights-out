@@ -31,7 +31,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE.parent / 'factory'))
+from ops.apps import runtime as service_runtime  # noqa: E402
 
 MESH_IP = '100.64.0.5'                 # the rig on the mesh (home-lab inventory monster-gaming-pc)
 DOMAIN = 'ts.vpn.lmgx.site'
@@ -169,7 +171,8 @@ class Docker:
         if image is None:
             return
         code, out = run(['docker', 'run', '-d', '--name', f'gflo-svc-{name}', '--restart', 'unless-stopped', *LIMITS,
-                         '-p', f'{MESH_IP}:{host_port}:{spec["port"]}', *env_args(spec), image, *spec['command']])
+                         '-p', f'{MESH_IP}:{host_port}:{spec["port"]}', *service_runtime.arguments(spec.get('runtime')),
+                         *env_args(spec), image, *spec['command']])
         if code:
             raise ServeError(f'starting {image} failed: {out[-1000:]}')
 
@@ -181,16 +184,16 @@ def env_args(spec):
     return [a for key, value in spec['env'].items() for a in ('-e', f'{key}={value}')]
 
 
-def deploy(name, src, docker, *, state=STATE, release=None):
+def deploy(name, src, docker, *, state=STATE, release=None, runtime=None):
     """Build, stage, switch, check, roll back. Returns the log entry; raises ServeError when the new release is not live."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     with (state / 'deploy.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _deploy(name, src, docker, state=state, release=release)
+        return _deploy(name, src, docker, state=state, release=release, runtime=runtime)
 
 
-def _deploy(name, src, docker, *, state, release):
+def _deploy(name, src, docker, *, state, release, runtime):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     services_path = state / 'services.json'
@@ -205,6 +208,10 @@ def _deploy(name, src, docker, *, state, release):
 
     try:
         spec = manifest(src, name)
+        if runtime:
+            if set(spec['env']) & set(runtime.get('protected_env', [])):
+                raise ServeError('deploy.json cannot override an owner-supplied runtime setting')
+            spec['runtime'] = runtime  # owner grant, never read from generated deploy.json
     except ServeError as error:
         record('refused', output=str(error))
         raise
@@ -278,6 +285,7 @@ def main(argv=None):
     d.add_argument('--out', help='write the outcome here as status.json')
     d.add_argument('--api', default='https://git.ts.vpn.lmgx.site/api/v1')
     d.add_argument('--token-file', default='~/.local/state/forgejo/factory-token')
+    d.add_argument('--runtime-directory', default='~/.config/gflo/runtime', help='owner-managed repository grants; never a generated checkout')
     sub.add_parser('status')
     args = parser.parse_args(argv)
     if args.command == 'status':
@@ -289,11 +297,15 @@ def main(argv=None):
         out.mkdir(parents=True, exist_ok=True)
         (out / 'status.json').write_text(json.dumps({'phase': 'deploying'}) + '\n')
     try:
+        if not re.fullmatch(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+', args.repo):
+            raise ServeError('invalid repository name')
+        policy = service_runtime.load(Path(args.runtime_directory).expanduser() / (args.repo.replace('/', '-') + '.json'), args.repo)
+        name = policy['name'] if policy else args.name
         with tempfile.TemporaryDirectory() as scratch:
             token = Path(args.token_file).expanduser().read_text().strip()
             commit = checkout(args.repo, args.commit, Path(scratch) / 'src', token, args.api)
-            result = dict(deploy(args.name, Path(scratch) / 'src', Docker()), commit=commit, phase='live')
-    except (ServeError, subprocess.CalledProcessError, OSError) as error:
+            result = dict(deploy(name, Path(scratch) / 'src', Docker(), runtime=policy), commit=commit, phase='live')
+    except (ServeError, subprocess.CalledProcessError, OSError, ValueError) as error:
         detail = getattr(error, 'stderr', '') or str(error)
         result = {'phase': 'failed', 'error': (detail if isinstance(detail, str) else detail.decode(errors='replace'))[-1500:]}
     if out:

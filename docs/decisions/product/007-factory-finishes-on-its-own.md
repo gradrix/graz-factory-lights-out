@@ -61,5 +61,18 @@ Owner: the factory got stuck too easily; it should try again several times with 
 what was tried before and how it failed. Decision (Claude, under the owner's "do everything that is needed"): every
 failure of a change starts another attempt on its own, up to 2 more per owner message, each attempt handed the
 earlier runs and required to plan differently; the owner is paged once, when the budget is spent. The last attempt
-is planned by the hybrid master (Codex, `ops/factory/master_plan.sh`), and repairs may search the web for an error
-through the research zone, with queries limited to public software (both done the same evening).
+was initially planned by the hybrid master (Codex, `ops/factory/master_plan.sh`), and repairs may search the web for an
+error through the research zone, with queries limited to public software (both done the same evening).
+
+Updated 2026-12-12: the legacy master fallback defaults off because its execution is outside the shared request
+budget. Hosted intent, planning, coding and QA now run through the same engine as local roles, with a persistent
+invocation limit and wall deadline across retries. A successful engine run is a build result; a successful release
+also requires exact-head trusted checks, merge, staging, deployment and the intended HTTPS operation. Only the
+trusted delivery controller records a successful release for future experience retrieval. Self-changes additionally
+require `trusted/outcomes`, run from owner-installed checks outside the candidate repository. These regression
+checks do not establish containment of arbitrary malicious Python inside the test process.
+
+Role skills are explicit per-role configuration and pinned by content hash alongside the model in the request
+record. Resume refuses changed profiles. Existing full, lite and micro skills remain experimental candidates;
+default role skills stay empty until measured evidence justifies a selection. The sealed outcome suite is held
+out from skill search.

@@ -134,6 +134,10 @@ def read_seed(source):
             if identity(opened)!=identity(before):raise ValueError('Seed replaced before read')
             data=stream.read(65537)
             after=os.fstat(stream.fileno());regular(after)
+            # WSL can report identical timestamps for a same-size rewrite within one tick.
+            # Check content again through the pinned descriptor; timestamps alone are insufficient.
+            stream.seek(0)
+            repeated=stream.read(65537)
         final_parent=open_parent()
         try:
             current=os.fstat(final_parent)
@@ -143,7 +147,7 @@ def read_seed(source):
         finally:
             os.close(final_parent)
         if (identity(before)!=identity(after) or identity(before)!=identity(final) or
-                len(data)!=before.st_size or len(data)>65536):
+                len(data)!=before.st_size or len(data)>65536 or repeated!=data):
             raise ValueError('Seed changed during copy')
         return data
     finally:

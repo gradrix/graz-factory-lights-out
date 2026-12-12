@@ -156,6 +156,16 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.request()['status'], 'delivered')
         self.assertEqual([s for s, *_ in self.log[asked:]], ['final'])
 
+    def test_role_skill_content_is_pinned_for_a_resumed_request(self):
+        skill = self.root / 'planner.md'
+        skill.write_text('Inspect interfaces before splitting work.')
+        self.config['role_skills'] = {'planner': str(skill)}
+        record = self.request()
+        self.assertNotEqual(record['profiles']['planner']['skill_sha256'], record['profiles']['qa']['skill_sha256'])
+        skill.write_text('A different skill.')
+        with self.assertRaisesRegex(engine.EngineError, 'model or skill changed'):
+            self.request()
+
     def repair_evidence(self):
         return json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])['accepted']
 

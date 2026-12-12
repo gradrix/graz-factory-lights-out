@@ -8,31 +8,35 @@ network=$name-net proxy=$name-proxy outbound=$name-out
 auth=${GFLO_CODEX_AUTH:-$HOME/.codex/auth.json}
 bin=$(dirname "$(readlink -f "$(command -v codex)")")
 [ -r "$auth" ] || { echo "Codex login file is unavailable" >&2; exit 2; }
-before=$(sha256sum "$auth" | cut -d' ' -f1)
 work=$(mktemp -d)
+command -v setsid >/dev/null  # the detached cleanup guardian is a required executor capability
 cleanup() {
   set +e
   docker rm -f "$name" "$proxy" >/dev/null 2>&1 || true
   docker network rm "$network" "$outbound" >/dev/null 2>&1 || true
-  # Serialize this launcher's compare-and-replace; never overwrite another login's refresh.
-  (
-    flock -x 9
-    if [ -f "$work/home/auth.json" ] && [ -f "$auth" ] &&
-       [ "$(sha256sum "$auth" | cut -d' ' -f1)" = "$before" ] &&
-       [ "$(sha256sum "$work/home/auth.json" | cut -d' ' -f1)" != "$before" ] &&
-       jq -e '.tokens.refresh_token | type == "string" and length > 0' "$work/home/auth.json" >/dev/null 2>&1; then
-      install -m 600 "$work/home/auth.json" "$auth.gflo-new-$name"
-      mv "$auth.gflo-new-$name" "$auth"
-    fi
-  ) 9>"$auth.gflo.lock"
+  # Candidate tools can write their private login copy. Never propagate it to the owner.
   rm -rf "$work"
+  if [ -n "${guardian:-}" ]; then kill "$guardian" 2>/dev/null || true; wait "$guardian" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
+# Survive an abruptly killed launcher/controller: Docker containers outlive a disconnected CLI.
+parent_start=$(awk '{print $22}' "/proc/$$/stat")
+setsid bash -c '
+  trap "exit 0" TERM INT
+  while [ -r "/proc/$1/stat" ] && [ "$(awk '\''{print $22}'\'' "/proc/$1/stat")" = "$2" ]; do sleep 1; done
+  docker rm -f "$3" "$4" >/dev/null 2>&1 || true
+  docker network rm "$5" "$6" >/dev/null 2>&1 || true
+  rm -rf "$7"
+' -- "$$" "$parent_start" "$name" "$proxy" "$network" "$outbound" "$work" </dev/null >/dev/null 2>&1 &
+guardian=$!
 mkdir -p "$out"
 chmod 700 "$work"
 mkdir -m 700 "$work/home"
-install -m 600 "$auth" "$work/home/auth.json"
+# Only a short-lived access credential enters the sandbox, never the owner's refresh capability.
+# Refresh happens through the owner's normal trusted login, outside all candidate code.
+jq 'if .tokens then .tokens.refresh_token = "" else . end' "$auth" > "$work/home/auth.json"
+chmod 600 "$work/home/auth.json"
 printf 'model = "%s"\nmodel_reasoning_effort = "%s"\napproval_policy = "never"\n' "$model" "$effort" > "$work/home/config.toml"
 docker network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated "$network" >/dev/null
 docker network create "$outbound" >/dev/null

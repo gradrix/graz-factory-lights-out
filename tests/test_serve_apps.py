@@ -148,6 +148,28 @@ class Serve(unittest.TestCase):
             with self.subTest(smoke=smoke), self.assertRaisesRegex(serve.ServeError, 'smoke'):
                 self.deploy(FakeDocker())
 
+    def test_only_owner_runtime_grants_reach_production_and_cannot_be_overridden(self):
+        policy = {'network': 'gflo-test', 'env_file': '/owner/private.env', 'protected_env': ['API_TOKEN'], 'mounts': []}
+        spec = dict(SPEC, runtime={'env_file': '/untrusted.env'})
+        (self.src / 'deploy.json').write_text(json.dumps(spec))
+        self.assertNotIn('runtime', serve.manifest(self.src, 'control'))
+        seen = []
+
+        class Capture(FakeDocker):
+            def stage(self, name, image, spec):
+                seen.append(spec.get('runtime'))
+                return super().stage(name, image, spec)
+
+        serve.deploy('control', self.src, Capture(), state=self.root / 'state', runtime=policy)
+        self.assertEqual(seen, [policy])  # adapter's stage never passes runtime arguments to Docker
+        retained = json.loads((self.root / 'state' / 'services.json').read_text())['control']['spec']
+        self.assertEqual(retained['runtime'], policy)
+        self.assertNotIn('runtime', SPEC)
+        (self.src / 'deploy.json').write_text(json.dumps(dict(SPEC, env={'APP_MODE': 'override'})))
+        with self.assertRaisesRegex(serve.ServeError, 'cannot override'):
+            serve.deploy('other', self.src, FakeDocker(), state=self.root / 'other',
+                         runtime=dict(policy, protected_env=['APP_MODE']))
+
     def test_http_probe_requires_exact_success_and_the_operation_response(self):
         import http.server
         import subprocess
