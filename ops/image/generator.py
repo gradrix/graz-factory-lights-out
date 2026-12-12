@@ -10,7 +10,13 @@ benchmark get their VRAM back. Load code follows each model card's "Usage with D
 """
 import gc
 import io
+import sys
+import time
 from pathlib import Path
+
+
+def log(message):
+    print(f'generator: {message}', file=sys.stderr, flush=True)
 
 
 def round16(value):
@@ -159,7 +165,9 @@ class Generator:
                 self.refiner.set_progress_bar_config(disable=True)
             elif not (self.refiner is not None and self.name == up['refine']['model']):
                 self._free()  # the upscaler (and a separate refiner) want the VRAM the image model used
+        began = time.time()
         result = Image.fromarray(self._esrgan(image, check))
+        log(f'Real-ESRGAN pass 1 to {result.width}x{result.height} in {time.time() - began:.0f}s')
         if max(image.size) * 4 < target:  # a second pass: x4 again from the first result resized to a quarter of the target
             result = Image.fromarray(self._esrgan(fit(result, max(target // 4, 256)), check))
         result = fit(result, target)
@@ -175,11 +183,11 @@ class Generator:
         import numpy as np
         import torch
         cfg = self.presets['upscale']['refine']
+        self.upscaler = None  # Real-ESRGAN is done; its VRAM goes to the refiner
+        gc.collect()
+        torch.cuda.empty_cache()
         if self.refiner is None:
             from diffusers import ZImageImg2ImgPipeline
-            self.upscaler = None  # Real-ESRGAN is done; its VRAM goes to the refiner
-            gc.collect()
-            torch.cuda.empty_cache()
             self.refiner = ZImageImg2ImgPipeline.from_pretrained(str(self.root / self.presets['models'][cfg['model']]['dir']),
                                                                  torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')
             self.refiner.set_progress_bar_config(disable=True)
@@ -204,6 +212,7 @@ class Generator:
                 w[-overlap:] = np.minimum(w[-overlap:], np.linspace(1, 0.02, overlap))
             return w
 
+        began = time.time()
         for y0 in starts(height):
             for x0 in starts(width):
                 th, tw = min(tile, height - y0), min(tile, width - x0)
@@ -211,6 +220,7 @@ class Generator:
                 out = self.refiner(prompt=prompt or 'a sharp, highly detailed, high resolution photograph', image=crop, strength=strength,
                                    num_inference_steps=cfg['steps'], guidance_scale=0.0, height=th, width=tw,
                                    generator=torch.Generator('cpu').manual_seed(seed)).images[0]
+                log(f'detail tile {x0},{y0} {tw}x{th} done at {time.time() - began:.0f}s, {torch.cuda.memory_allocated() / 2 ** 30:.1f} GB allocated')
                 piece = np.asarray(out.convert('RGB')).astype('float32')
                 feather = (ramp(th, y0 > 0, y0 + th < height)[:, None] * ramp(tw, x0 > 0, x0 + tw < width)[None, :])[..., None]
                 total[y0:y0 + th, x0:x0 + tw] += piece * feather
