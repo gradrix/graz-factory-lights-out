@@ -200,6 +200,9 @@ def verdict(found, rows):
 
 
 def explore(url, request, record, config, out, limit=12, *, client=None, browse=crawl, ask=None):
+    # its own wall deadline, sharing the request's call cap: by the time a change is merged and deployed the build's
+    # attempt deadline has often passed (2026-12-12: the first trial ended "request wall deadline exhausted")
+    config = dict(config, budget_attempt=f'{config.get("budget_attempt") or "run"}/explore')
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.time()

@@ -53,6 +53,7 @@ class Judge(unittest.TestCase):
                 self.assertIsNone(check(self.proposals))
                 return self.proposals
             seen['payload'] = json.loads(payload)
+            seen['config'] = config
             answer = {'criteria': rows, 'summary': summary}
             self.assertIsNone(check(answer))
             return answer
@@ -97,6 +98,18 @@ class Judge(unittest.TestCase):
         self.assertEqual(result['verdict'], 'ok')
         self.assertEqual(seen['payload']['criteria'], self.CRITERIA)  # the engine's acceptance, in order
         self.assertEqual([r['criterion'] for r in result['criteria']], self.CRITERIA)
+
+    def test_the_exploration_has_its_own_wall_deadline_and_shares_the_call_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = {'model': 'm', 'budget_file': '/b.json', 'budget_attempt': 'o-lab-1/100'}
+            seen = {}
+            def ask(client, cfg, system, payload, check, phase):
+                seen.setdefault('configs', []).append(cfg)
+                return {'criteria': [{'verdict': 'met'}] * 3, 'summary': 's'} if system == explore.JUDGE else {'proposals': []}
+            explore.explore('https://c/', 'r', {'intent': {'acceptance': self.CRITERIA}}, config, tmp, client=object(),
+                            browse=lambda url, out, limit: [REAL], ask=ask)
+        self.assertEqual({(c['budget_file'], c['budget_attempt']) for c in seen['configs']}, {('/b.json', 'o-lab-1/100/explore')})
+        self.assertEqual(config['budget_attempt'], 'o-lab-1/100')  # the caller's config is untouched
 
     def test_a_criterion_not_met_or_partial_is_a_gap(self):
         for bad in ('not_met', 'partial'):
