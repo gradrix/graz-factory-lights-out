@@ -1,52 +1,187 @@
 {
- "about": "Image service settings. model: files under the models directory (fetched by `launch.py fetch`); base: Qwen/Qwen-Image-2.1 text encoder, VAE and configs, which the quantized transformer needs. Presets: steps and true CFG scale per the model card (35 steps / CFG 5.0 with a single-space negative prompt; the 4-step Turbo LoRA from the same repository runs 4 steps / CFG 1.0 with shift_terminal off). upscale: Real-ESRGAN x4plus (BSD-3-Clause, spandrel loader) then resized to target_long_edge. edit: the same model with a reference image (output_resolution keeps the source's aspect ratio at about 1 megapixel).",
- "model": {
-  "repo": "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
-  "gguf": "qwen-image-2.1-uncensored-omni/qwen-image-2.1-step90000-Q8_0.gguf",
-  "gguf_file": "qwen-image-2.1-step90000-Q8_0.gguf",
-  "turbo_lora": "qwen-image-2.1-uncensored-omni/chatrlabs-omni-turbo-4step-fp32.safetensors",
-  "turbo_lora_file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
-  "base_repo": "Qwen/Qwen-Image-2.1",
-  "base": "qwen-image-2.1-base",
-  "base_patterns": [
-   "model_index.json",
-   "scheduler/*",
-   "processor/*",
-   "text_encoder/*",
-   "vae/*",
-   "transformer/config.json"
-  ],
-  "label": "Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0)"
+ "about": "Image service settings (decision 019). models: each entry is a model the service can load (files under the models directory, fetched by `launch.py fetch`; family picks the loader in generator.py); presets are per model: steps and CFG as the model card recommends. sizes: WIDTHxHEIGHT choices, limited per model by max_pixels. upscale: Real-ESRGAN x4plus (BSD-3-Clause, spandrel loader) in one or two passes to the chosen long edge, optionally followed by a tiled low-strength Z-Image-Turbo img2img pass that adds real detail.",
+ "default_model": "qwen-omni",
+ "models": {
+  "qwen-omni": {
+   "label": "Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0)",
+   "family": "qwen21",
+   "modes": [
+    "generate",
+    "edit"
+   ],
+   "max_pixels": 2400000,
+   "license": "Qwen research licence (check before commercial use)",
+   "filter": "uncensored fine-tune of Qwen-Image-2.1 (community-labelled, not independently verified)",
+   "repo": "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
+   "dir": "qwen-image-2.1-uncensored-omni",
+   "gguf": "qwen-image-2.1-uncensored-omni/qwen-image-2.1-step90000-Q8_0.gguf",
+   "gguf_file": "qwen-image-2.1-step90000-Q8_0.gguf",
+   "turbo_lora": "qwen-image-2.1-uncensored-omni/chatrlabs-omni-turbo-4step-fp32.safetensors",
+   "turbo_lora_file": "chatrlabs-omni-turbo-4step-fp32.safetensors",
+   "base_repo": "Qwen/Qwen-Image-2.1",
+   "base": "qwen-image-2.1-base",
+   "base_patterns": [
+    "model_index.json",
+    "scheduler/*",
+    "processor/*",
+    "text_encoder/*",
+    "vae/*",
+    "transformer/config.json"
+   ],
+   "edit_resolution": 1024,
+   "default_preset": "fast",
+   "negative": " ",
+   "presets": {
+    "fast": {
+     "label": "Fast (4 steps, Turbo LoRA)",
+     "steps": 4,
+     "cfg": 1.0,
+     "turbo": true
+    },
+    "quality": {
+     "label": "Quality (35 steps)",
+     "steps": 35,
+     "cfg": 5.0,
+     "turbo": false
+    }
+   }
+  },
+  "z-image-turbo": {
+   "label": "Z-Image-Turbo (6B, Alibaba)",
+   "family": "zimage",
+   "modes": [
+    "generate"
+   ],
+   "max_pixels": 4200000,
+   "license": "Apache-2.0",
+   "filter": "the official model; photoreal, less restrictive than FLUX but not an uncensored fine-tune",
+   "repo": "Tongyi-MAI/Z-Image-Turbo",
+   "dir": "z-image-turbo",
+   "patterns": [
+    "model_index.json",
+    "scheduler/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "transformer/*",
+    "vae/*"
+   ],
+   "default_preset": "fast",
+   "negative": "",
+   "presets": {
+    "fast": {
+     "label": "Turbo (9 steps)",
+     "steps": 9,
+     "cfg": 0.0
+    }
+   }
+  },
+  "z-image": {
+   "label": "Z-Image (6B base, Alibaba)",
+   "family": "zimage",
+   "modes": [
+    "generate"
+   ],
+   "max_pixels": 4200000,
+   "license": "Apache-2.0",
+   "filter": "the official base model: slower, more varied, supports a negative prompt",
+   "repo": "Tongyi-MAI/Z-Image",
+   "dir": "z-image",
+   "patterns": [
+    "model_index.json",
+    "scheduler/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "transformer/*",
+    "vae/*"
+   ],
+   "default_preset": "quality",
+   "negative": "",
+   "presets": {
+    "quality": {
+     "label": "Quality (30 steps)",
+     "steps": 30,
+     "cfg": 4.0
+    },
+    "fast": {
+     "label": "Draft (20 steps)",
+     "steps": 20,
+     "cfg": 3.5
+    }
+   }
+  },
+  "flux2-klein-4b": {
+   "label": "FLUX.2 klein 4B (Black Forest Labs)",
+   "family": "flux2klein",
+   "modes": [
+    "generate",
+    "edit"
+   ],
+   "max_pixels": 4200000,
+   "license": "Apache-2.0",
+   "filter": "the official distilled model; generates and edits, with a built-in safety filter in its release",
+   "repo": "black-forest-labs/FLUX.2-klein-4B",
+   "dir": "flux2-klein-4b",
+   "patterns": [
+    "model_index.json",
+    "scheduler/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "transformer/*",
+    "vae/*"
+   ],
+   "edit_resolution": 1024,
+   "default_preset": "fast",
+   "negative": "",
+   "presets": {
+    "fast": {
+     "label": "Distilled (4 steps)",
+     "steps": 4,
+     "cfg": 1.0
+    },
+    "quality": {
+     "label": "Distilled, 8 steps",
+     "steps": 8,
+     "cfg": 1.0
+    }
+   }
+  }
  },
- "default_preset": "fast",
  "default_size": "1024x1024",
  "sizes": [
   "1024x1024",
   "768x1152",
-  "1152x768"
+  "1152x768",
+  "768x1344",
+  "1344x768",
+  "1024x1536",
+  "1536x1024",
+  "1536x1536",
+  "1152x2048",
+  "2048x1152",
+  "2048x2048"
  ],
- "presets": {
-  "fast": {
-   "label": "Fast (4 steps, Turbo LoRA)",
-   "steps": 4,
-   "cfg": 1.0,
-   "turbo": true
-  },
-  "quality": {
-   "label": "Quality (35 steps)",
-   "steps": 35,
-   "cfg": 5.0,
-   "turbo": false
-  }
- },
  "upscale": {
   "label": "Real-ESRGAN x4plus",
   "repo": "Comfy-Org/Real-ESRGAN",
   "file": "RealESRGAN_x4plus.safetensors",
   "weights": "realesrgan/RealESRGAN_x4plus.safetensors",
-  "target_long_edge": 3840,
   "max_input_pixels": 4194304,
-  "sha256": "37f9a931c215f040aa6d50f711f2cb115f713c46df1d0d6469a8bd7bfe9a60bb"
- },
- "edit_resolution": 1024
+  "sha256": "37f9a931c215f040aa6d50f711f2cb115f713c46df1d0d6469a8bd7bfe9a60bb",
+  "targets": [
+   2560,
+   3840,
+   5120,
+   7680
+  ],
+  "default_target": 3840,
+  "refine": {
+   "model": "z-image-turbo",
+   "label": "Z-Image-Turbo detail pass",
+   "steps": 9,
+   "max_strength": 0.5,
+   "default_strength": 0.25,
+   "tile": 1024,
+   "overlap": 128
+  }
+ }
 }

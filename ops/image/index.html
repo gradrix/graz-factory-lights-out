@@ -44,18 +44,26 @@
   .state.failed { color:var(--bad); }
   .empty { color:var(--muted); font-size:.9rem; }
   a { color:var(--accent); }
+  details { border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
+  details summary { cursor:pointer; font-size:.85rem; color:var(--muted); }
+  details .row { margin-top:10px; }
+  .check { display:flex; gap:8px; align-items:center; color:var(--fg); font-size:.95rem; }
+  .check input { width:auto; }
+  .hint { font-size:.8rem; color:var(--muted); margin:0; }
+  input[type=range] { padding:0; }
+  #upscale-box { display:grid; gap:10px; }
   [hidden] { display:none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>Image</h1>
-  <p class="sub">Qwen-Image-2.1 Uncensored Omni. Photos go to the Immich album with the prompt and settings as their description. The GPU is taken at top priority, so factory work and benchmarks wait while an image is made.</p>
+  <p class="sub">Text to image, image editing and 4K+ upscaling on the local GPU. Photos go to the Immich album with the prompt and settings as their description. The GPU is taken at top priority, so factory work and benchmarks wait while an image is made.</p>
   <form id="form">
     <div class="modes" role="group" aria-label="What to do">
       <button type="button" data-mode="generate" aria-pressed="true">Text to image</button>
       <button type="button" data-mode="edit" aria-pressed="false">Edit an image</button>
-      <button type="button" data-mode="upscale" aria-pressed="false">Upscale to 4K</button>
+      <button type="button" data-mode="upscale" aria-pressed="false">Upscale only</button>
     </div>
     <div id="source" hidden>
       <div id="source-preview"><div class="none"></div></div>
@@ -66,10 +74,31 @@
     <label id="prompt-label">Prompt
       <textarea id="prompt" maxlength="2000" placeholder="A blue ceramic mug on a wooden table by a window, soft morning light"></textarea>
     </label>
-    <div class="row" id="settings">
-      <label>Quality<select id="preset"></select></label>
-      <label id="size-label">Size<select id="size"></select></label>
-      <label>Seed (optional)<input id="seed" inputmode="numeric" pattern="[0-9]*" placeholder="random"></label>
+    <div id="settings" style="display:grid;gap:12px">
+      <label>Model<select id="model"></select></label>
+      <p class="hint" id="model-note"></p>
+      <div class="row">
+        <label>Quality<select id="preset"></select></label>
+        <label id="size-label">Size<select id="size"></select></label>
+        <label>Seed (optional)<input id="seed" inputmode="numeric" pattern="[0-9]*" placeholder="random"></label>
+      </div>
+      <details id="advanced">
+        <summary>Advanced: steps, CFG, negative prompt, how many</summary>
+        <div class="row">
+          <label>Steps<input id="steps" inputmode="numeric" pattern="[0-9]*" placeholder="model default"></label>
+          <label>CFG<input id="cfg" inputmode="decimal" placeholder="model default"></label>
+          <label id="count-label">Images (seeds count up)<select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        </div>
+        <label style="margin-top:10px">Negative prompt<input id="negative" maxlength="1000" placeholder="only used when CFG is above 1"></label>
+      </details>
+    </div>
+    <div id="upscale-box">
+      <label class="check" id="upscale-check"><input type="checkbox" id="upscale-on"> Upscale the result (Real-ESRGAN)</label>
+      <div id="upscale-opts" class="row" style="grid-template-columns:1fr 1fr">
+        <label>Long edge<select id="target"></select></label>
+        <label>Detail pass: <output id="refine-value">off</output><input id="refine" type="range" min="0" max="0.5" step="0.05" value="0"></label>
+      </div>
+      <p class="hint" id="upscale-note"></p>
     </div>
     <button id="go" type="submit">Generate</button>
     <div id="msg" role="status" aria-live="polite"></div>
@@ -82,8 +111,8 @@
 const $ = (id) => document.getElementById(id);
 const STATES = {queued:'Queued', waiting_gpu:'Waiting for the GPU', generating:'Working', uploading:'Uploading to Immich', done:'In Immich', failed:'Failed', upload_failed:'Made, upload to Immich failed'};
 const LIVE = new Set(['queued','waiting_gpu','generating','uploading']);
-const GO = {generate:'Generate', edit:'Edit', upscale:'Upscale to 4K'};
-let timer = null, mode = 'generate', sourceRef = null;
+const GO = {generate:'Generate', edit:'Edit', upscale:'Upscale'};
+let timer = null, mode = 'generate', sourceRef = null, presets = null;
 
 async function api(path, body, method) {
   const options = method ? {method} : body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)};
@@ -93,6 +122,39 @@ async function api(path, body, method) {
   return data;
 }
 
+function fillModels() {
+  const keep = $('model').value;
+  $('model').replaceChildren();
+  for (const [key, spec] of Object.entries(presets.models)) {
+    if (spec.modes.includes(mode)) $('model').add(new Option(spec.label, key, false, key === (keep || presets.default_model)));
+  }
+  fillPresets();
+}
+
+function fillPresets() {
+  const spec = presets.models[$('model').value];
+  if (!spec) return;
+  const keep = $('preset').value;
+  $('preset').replaceChildren();
+  for (const [key, preset] of Object.entries(spec.presets)) $('preset').add(new Option(preset.label, key, false, key === (spec.presets[keep] ? keep : spec.default_preset)));
+  const sizeKeep = $('size').value || presets.default_size;
+  $('size').replaceChildren();
+  for (const size of presets.sizes) {
+    const [w, h] = size.split('x').map(Number);
+    const option = new Option(size + (w * h > spec.max_pixels ? ' (too large for this model)' : ''), size, false, size === sizeKeep);
+    option.disabled = w * h > spec.max_pixels;
+    $('size').add(option);
+  }
+  if ($('size').selectedOptions[0] && $('size').selectedOptions[0].disabled) $('size').value = presets.default_size;
+  $('model-note').textContent = spec.filter + ' · ' + spec.license;
+  $('steps').placeholder = 'default ' + spec.presets[$('preset').value].steps;
+  $('cfg').placeholder = 'default ' + spec.presets[$('preset').value].cfg;
+}
+$('model').onchange = fillPresets;
+$('preset').onchange = fillPresets;
+$('refine').oninput = () => { $('refine-value').textContent = Number($('refine').value) === 0 ? 'off' : $('refine').value; };
+$('upscale-on').onchange = () => setMode(mode);
+
 function setMode(next) {
   mode = next;
   for (const b of document.querySelectorAll('.modes button')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
@@ -101,7 +163,12 @@ function setMode(next) {
   $('prompt').placeholder = mode === 'edit' ? 'What to change: make the mug green, keep everything else' : 'A blue ceramic mug on a wooden table by a window, soft morning light';
   $('settings').hidden = mode === 'upscale';
   $('size-label').hidden = mode !== 'generate';
+  $('count-label').hidden = mode === 'upscale';
+  $('upscale-check').hidden = mode === 'upscale';
+  $('upscale-opts').hidden = mode !== 'upscale' && !$('upscale-on').checked;
+  $('upscale-note').hidden = $('upscale-opts').hidden;
   $('go').textContent = GO[mode];
+  if (presets) fillModels();
 }
 for (const b of document.querySelectorAll('.modes button')) b.onclick = () => setMode(b.dataset.mode);
 
@@ -133,7 +200,7 @@ function button(text, cls, handler) {
 }
 
 function label(job) {
-  if (job.mode === 'upscale') return (job.prompt ? job.prompt + ' · ' : '') + 'upscaled to 4K';
+  if (job.mode === 'upscale') return (job.prompt ? job.prompt + ' · ' : '') + 'upscaled to ' + (job.upscale ? job.upscale.target : 3840) + ' px';
   if (job.mode === 'edit') return 'Edit: ' + job.prompt;
   return job.prompt;
 }
@@ -149,21 +216,23 @@ function render(jobs) {
     if (job.link) { holder.href = job.link; holder.target = '_blank'; holder.rel = 'noopener'; holder.setAttribute('aria-label', 'Open in Immich'); }
     if (hasImage) {
       const img = document.createElement('img');
-      img.className = 'thumb'; img.alt = ''; img.loading = 'lazy'; img.src = '/api/jobs/' + job.id + '/image';
+      img.className = 'thumb'; img.alt = ''; img.loading = 'lazy'; img.src = '/api/jobs/' + job.id + '/thumb';
       holder.append(img);
     } else { li.classList.add('plain'); }
     const meta = document.createElement('div'); meta.className = 'meta';
     const prompt = document.createElement('div'); prompt.className = 'prompt'; prompt.textContent = label(job);
     const state = document.createElement('div');
     state.className = 'state' + (job.state === 'failed' || job.state === 'upload_failed' ? ' failed' : '');
-    const settings = [job.preset, job.size, job.mode === 'upscale' ? null : 'seed ' + job.seed].filter(Boolean).join(' · ');
+    const model = job.model && presets && presets.models[job.model] ? presets.models[job.model].label.replace(/ \(.*$/, '') : null;
+    const up = job.upscale ? 'upscale ' + job.upscale.target + (job.upscale.refine ? ' + detail ' + job.upscale.refine : '') : null;
+    const settings = [model, job.preset, job.size, job.steps ? job.steps + ' steps' : null, job.mode === 'upscale' ? null : 'seed ' + job.seed, job.mode === 'upscale' ? null : up].filter(Boolean).join(' · ');
     state.textContent = (STATES[job.state] || job.state) + (settings ? ' · ' + settings : '') + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
     state.title = job.error || job.warning || '';
     meta.append(prompt, state);
     if (job.warning) { const w = document.createElement('div'); w.className = 'state'; w.textContent = 'Note: ' + (job.warning.length > 160 ? job.warning.slice(0, 160) + '…' : job.warning); meta.append(w); }
     const actions = document.createElement('div'); actions.className = 'actions';
     if (job.state === 'done') {
-      actions.append(button('Edit', '', () => useResult(job, 'edit')), button('Upscale to 4K', '', () => useResult(job, 'upscale')));
+      actions.append(button('Edit', '', () => useResult(job, 'edit')), button('Upscale', '', () => useResult(job, 'upscale')));
     }
     if (job.state === 'upload_failed') {
       actions.append(button('Retry upload', '', async () => { try { await api('/api/jobs/' + job.id + '/retry', {}); poll(); } catch (e) { $('msg').textContent = e.message; } }));
@@ -208,7 +277,13 @@ $('form').addEventListener('submit', async (event) => {
   $('go').disabled = true;
   try {
     const seed = $('seed').value.trim();
-    const body = {mode, preset: $('preset').value, size: $('size').value, seed: seed === '' ? null : Number(seed)};
+    const body = {mode, model: $('model').value, preset: $('preset').value, size: $('size').value, seed: seed === '' ? null : Number(seed)};
+    for (const [field, id] of [['steps', 'steps'], ['cfg', 'cfg']]) {
+      const text = $(id).value.trim();
+      if (text !== '') { body[field] = Number(text); if (Number.isNaN(body[field])) throw new Error('The ' + field + ' must be a number.'); }
+    }
+    if ($('negative').value.trim()) body.negative = $('negative').value;
+    if (mode === 'upscale' || $('upscale-on').checked) body.upscale = {target: Number($('target').value), refine: Number($('refine').value)};
     if (mode !== 'upscale') {
       body.prompt = $('prompt').value;
       if (!body.prompt.trim()) throw new Error(mode === 'edit' ? 'Describe the change you want.' : 'A prompt is required.');
@@ -218,8 +293,13 @@ $('form').addEventListener('submit', async (event) => {
       body.source = sourceRef.file ? await upload(sourceRef.file) : sourceRef;
       delete body.size;
     }
-    if (mode === 'upscale') { delete body.preset; delete body.seed; }
-    await api('/api/generate', body);
+    if (mode === 'upscale') { for (const key of ['model', 'preset', 'seed', 'steps', 'cfg', 'negative']) delete body[key]; }
+    const count = mode === 'upscale' ? 1 : Number($('count').value);
+    for (let i = 0; i < count; i++) {
+      const one = {...body};
+      if (i > 0 && one.seed !== null && one.seed !== undefined) one.seed = body.seed + i;
+      await api('/api/generate', one);
+    }
     $('prompt').value = '';
     poll();
   } catch (e) {
@@ -230,9 +310,12 @@ $('form').addEventListener('submit', async (event) => {
 });
 
 (async () => {
-  const presets = await api('/api/presets');
-  for (const [key, preset] of Object.entries(presets.presets)) $('preset').add(new Option(preset.label, key, false, key === presets.default_preset));
-  for (const size of presets.sizes) $('size').add(new Option(size, size, false, size === presets.default_size));
+  presets = await api('/api/presets');
+  const up = presets.upscale;
+  for (const t of up.targets) $('target').add(new Option((t === 2560 ? '2.5K' : t === 3840 ? '4K' : t === 5120 ? '5K' : t === 7680 ? '8K' : '') + ' (' + t + ' px)', t, false, t === up.default_target));
+  $('refine').max = up.refine.max_strength;
+  $('refine').value = 0;
+  $('upscale-note').textContent = 'Real-ESRGAN x4plus, one or two passes. The detail pass redraws the result in tiles with ' + up.refine.label.replace(' detail pass', '') + ' to add texture; above 0.3 it starts changing fine details.';
   setMode('generate');
   poll();
 })();

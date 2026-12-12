@@ -2,7 +2,7 @@
 """Install and run the image service on the rig (unit 28d, decision 019).
 
   launch.py build      build the image (copies ops/image and the lease from the committed tree) -> gflo-image:<sha>
-  launch.py fetch      download the model files into ~/llm-models/image (about 26 GB; HF_TOKEN not needed, repositories are public)
+  launch.py fetch      download the model files into ~/llm-models/image (about 100 GB for every model in presets.json; HF_TOKEN not needed, repositories are public)
   launch.py up         (re)start the container `gflo-image` on the mesh address
   launch.py down | status | logs
 
@@ -69,31 +69,40 @@ def presets():
 
 
 def fetch():
-    model = presets()['model']
+    """Every model in presets.json `models` plus the Real-ESRGAN weights, into ~/llm-models/image (public repositories, no token)."""
     target = MODELS
-    (target / 'qwen-image-2.1-uncensored-omni').mkdir(parents=True, exist_ok=True)
+    for spec in presets()['models'].values():
+        (target / spec['dir']).mkdir(parents=True, exist_ok=True)
     code = (
-        'import json, sys\nfrom huggingface_hub import snapshot_download\nm = json.loads(sys.argv[1])\n'
-        'snapshot_download(m["repo"], allow_patterns=[m["gguf_file"], m["turbo_lora_file"], "SHA256SUMS", "LICENSE"], '
-        'local_dir="/models/qwen-image-2.1-uncensored-omni")\n'
-        'snapshot_download(m["base_repo"], allow_patterns=m["base_patterns"] + ["LICENSE"], local_dir="/models/" + m["base"])\n'
+        'import json, sys\nfrom huggingface_hub import snapshot_download\n'
+        'for m in json.loads(sys.argv[1]).values():\n'
+        '    if m["family"] == "qwen21":\n'
+        '        snapshot_download(m["repo"], allow_patterns=[m["gguf_file"], m["turbo_lora_file"], "SHA256SUMS", "LICENSE"], local_dir="/models/" + m["dir"])\n'
+        '        snapshot_download(m["base_repo"], allow_patterns=m["base_patterns"] + ["LICENSE"], local_dir="/models/" + m["base"])\n'
+        '    else:\n'
+        '        snapshot_download(m["repo"], allow_patterns=m["patterns"], local_dir="/models/" + m["dir"])\n'
         'u = json.loads(sys.argv[2])\nsnapshot_download(u["repo"], allow_patterns=[u["file"], "README.md"], local_dir="/models/realesrgan")\n')
     sh('docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HF_HUB_OFFLINE=0', '-e', 'HF_HOME=/tmp/hf',
-       '-v', f'{target}:/models', f'{NAME}:{tag()}', 'python', '-c', code, json.dumps(model), json.dumps(presets()['upscale']))
+       '-v', f'{target}:/models', f'{NAME}:{tag()}', 'python', '-c', code, json.dumps(presets()['models']), json.dumps(presets()['upscale']))
     verify()
 
 
 def verify():
-    """The GGUF and the LoRA match the repository's SHA256SUMS."""
-    model = presets()['model']
-    folder = MODELS / 'qwen-image-2.1-uncensored-omni'
-    sums = dict(line.split()[::-1] for line in (folder / 'SHA256SUMS').read_text().splitlines() if line.strip())
-    for name in (model['gguf_file'], model['turbo_lora_file']):
-        if name not in sums:
-            sys.exit(f'{name} is not in SHA256SUMS')
-        got = subprocess.run(['sha256sum', str(folder / name)], capture_output=True, text=True, check=True).stdout.split()[0]
-        if got != sums[name]:
-            sys.exit(f'{name}: sha256 {got} differs from SHA256SUMS {sums[name]}')
+    """The Qwen GGUF and LoRA match the repository's SHA256SUMS, the Real-ESRGAN weights their pinned sha256, every other model has its pipeline files."""
+    for name, spec in presets()['models'].items():
+        if spec['family'] != 'qwen21':
+            for needed in ('model_index.json', 'transformer', 'text_encoder', 'vae'):
+                if not (MODELS / spec['dir'] / needed).exists():
+                    sys.exit(f'{name}: {MODELS / spec["dir"] / needed} is missing: launch.py fetch')
+            continue
+        folder = MODELS / spec['dir']
+        sums = dict(line.split()[::-1] for line in (folder / 'SHA256SUMS').read_text().splitlines() if line.strip())
+        for file in (spec['gguf_file'], spec['turbo_lora_file']):
+            if file not in sums:
+                sys.exit(f'{file} is not in SHA256SUMS')
+            got = subprocess.run(['sha256sum', str(folder / file)], capture_output=True, text=True, check=True).stdout.split()[0]
+            if got != sums[file]:
+                sys.exit(f'{file}: sha256 {got} differs from SHA256SUMS {sums[file]}')
     up = presets()['upscale']
     got = subprocess.run(['sha256sum', str(MODELS / up['weights'])], capture_output=True, text=True, check=True).stdout.split()[0]
     if got != up['sha256']:
@@ -115,8 +124,10 @@ def settings():
 
 def up():
     env_file = settings()
-    model = presets()['model']
-    for name in (model['gguf'], model['turbo_lora'], model['base'] + '/model_index.json', presets()['upscale']['weights']):
+    needed = [presets()['upscale']['weights']]
+    for spec in presets()['models'].values():
+        needed += [spec['dir'] + '/' + spec['gguf_file'], spec['base'] + '/model_index.json'] if spec['family'] == 'qwen21' else [spec['dir'] + '/model_index.json']
+    for name in needed:
         if not (MODELS / name).exists():
             sys.exit(f'{MODELS / name} is missing: launch.py fetch')
     for path in (LEASE_DIR, STATE / 'data'):

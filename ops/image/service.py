@@ -14,10 +14,12 @@ then the photos are uploaded (an Immich outage never holds the GPU). A lease tha
 HTTP (all JSON except / and the image bytes):
   GET  /                      the page          GET /health            {"ok": true, ...}
   GET  /api/presets           presets and sizes GET /api/jobs          newest first (the last 50)
-  POST /api/generate          {mode?, prompt, preset?, size?, seed?, source?} -> 202 {id, ...}; mode generate (default),
-                              edit (prompt + source) or upscale (source); source is {"job": ID} or {"upload": ID}
+  POST /api/generate          {mode?, prompt, model?, preset?, size?, seed?, steps?, cfg?, negative?, upscale?, source?} -> 202 {id, ...};
+                              mode generate (default), edit (prompt + source) or upscale (source); source is {"job": ID} or
+                              {"upload": ID}; model is a key of presets.json `models`; upscale is {target, refine} (long edge in px,
+                              detail pass strength) and is also applied to a generate or edit result when present
   POST /api/upload            the image bytes (image/png, jpeg or webp, up to 25 MB) -> 201 {"upload": ID}
-  GET  /api/jobs/ID           one job           GET /api/jobs/ID/image the PNG (kept for the last 50 jobs)
+  GET  /api/jobs/ID           one job           GET /api/jobs/ID/image the PNG (kept for the last 50 jobs), /thumb a small JPEG
   POST /api/jobs/ID/retry     upload again after `upload_failed`
   DELETE /api/jobs/ID         a finished job: the photo goes to Immich's trash (key needs asset.delete), then the local copy and the entry
 
@@ -95,39 +97,70 @@ def png_text(png, items):
     return png[:end] + out + png[end:]
 
 
+def model_spec(presets, name=None):
+    return presets['models'][name or presets['default_model']]
+
+
+def settings_of(job, presets):
+    """(model spec, preset dict, steps, cfg, negative) a job was made with; jobs written before the model registry fall back to the default model."""
+    spec = model_spec(presets, job.get('model'))
+    preset = spec['presets'].get(job.get('preset') or '', {})
+    steps = job.get('steps') if job.get('steps') is not None else preset.get('steps')
+    cfg = job.get('cfg') if job.get('cfg') is not None else preset.get('cfg')
+    return spec, preset, steps, cfg, job.get('negative') if job.get('negative') is not None else spec.get('negative', '')
+
+
 def describe(job, presets):
-    """The description every photo carries: the prompt, then one line with the model and settings."""
-    model = presets['model']['label']
-    preset = presets['presets'].get(job.get('preset') or '', {})
+    """The description every photo carries: the prompt, then a line with the model and settings (and one with the upscale)."""
     mode = job.get('mode', 'generate')
-    if mode == 'upscale':
+    lines = []
+    if mode != 'upscale':
+        spec, preset, steps, cfg, negative = settings_of(job, presets)
+        detail = f'{steps} steps, CFG {cfg}' + (', Turbo LoRA' if preset.get('turbo') else '')
+        line = f'{"Edited with" if mode == "edit" else "Made with"} {spec["label"]} · {job.get("preset")} ({detail}) · ' \
+               + (f'{job["size"]} · ' if mode == 'generate' else '') + f'seed {job["seed"]}'
+        if negative.strip():
+            line += f' · negative prompt: {negative.strip()}'
+        lines.append(line)
+    options = job.get('upscale') or ({'target': 3840, 'refine': 0} if mode == 'upscale' else None)
+    if options:
         up = presets['upscale']
-        line = f'Upscaled to {up["target_long_edge"]} px (4K) with {up["label"]}'
-    else:
-        steps = f'{preset["steps"]} steps, CFG {preset["cfg"]}' + (', Turbo LoRA' if preset.get('turbo') else '') if preset else ''
-        kind = 'Edited with' if mode == 'edit' else 'Made with'
-        line = f'{kind} {model} · {job.get("preset")} ({steps}) · ' + (f'{job["size"]} · ' if mode == 'generate' else '') + f'seed {job["seed"]}'
+        line = f'Upscaled to {options["target"]} px on the long edge with {up["label"]}'
+        if options.get('refine'):
+            line += f', then a {up["refine"]["label"]} at strength {options["refine"]}'
+        lines.append(line)
     source = job.get('source')
     if source and 'job' in source:
-        line += f' · from result {source["job"]}'
+        lines[-1] += f' · from result {source["job"]}'
     elif source:
-        line += ' · from an uploaded image'
-    return (job['prompt'].strip() + '\n\n' if job.get('prompt') else '') + line
+        lines[-1] += ' · from an uploaded image'
+    return (job['prompt'].strip() + '\n\n' if job.get('prompt') else '') + '\n'.join(lines)
 
 
 def load_presets(path=None):
     data = json.loads(Path(path or os.environ.get('IMAGE_PRESETS') or HERE / 'presets.json').read_text())
-    for name, preset in data['presets'].items():
-        if not (isinstance(preset.get('steps'), int) and 1 <= preset['steps'] <= 100 and isinstance(preset.get('cfg'), (int, float))):
-            raise ValueError(f'preset {name}: steps (1-100) and cfg are required')
+    if data['default_model'] not in data['models']:
+        raise ValueError('default_model is not listed')
+    for name, spec in data['models'].items():
+        if spec.get('family') not in ('qwen21', 'zimage', 'flux2klein') or not set(spec.get('modes', ())) <= {'generate', 'edit'} or not spec.get('modes'):
+            raise ValueError(f'model {name}: a known family and modes (generate, edit) are required')
+        if not (isinstance(spec.get('max_pixels'), int) and spec['max_pixels'] >= 262144 and spec.get('dir') and spec.get('label')):
+            raise ValueError(f'model {name}: label, dir and max_pixels are required')
+        if spec['default_preset'] not in spec['presets']:
+            raise ValueError(f'model {name}: default preset is not listed')
+        for pname, preset in spec['presets'].items():
+            if not (isinstance(preset.get('steps'), int) and 1 <= preset['steps'] <= 100 and isinstance(preset.get('cfg'), (int, float))):
+                raise ValueError(f'model {name} preset {pname}: steps (1-100) and cfg are required')
     for size in data['sizes']:
-        if not re.fullmatch(r'\d{3,4}x\d{3,4}', size):
-            raise ValueError(f'size {size!r} is not WIDTHxHEIGHT')
+        if not re.fullmatch(r'\d{3,4}x\d{3,4}', size) or any(int(n) % 16 for n in size.split('x')):
+            raise ValueError(f'size {size!r} is not WIDTHxHEIGHT in multiples of 16')
     up = data['upscale']
-    if not (isinstance(up.get('target_long_edge'), int) and 512 <= up['target_long_edge'] <= 16384 and up.get('weights')):
-        raise ValueError('upscale: target_long_edge (512-16384) and weights are required')
-    if data['default_preset'] not in data['presets'] or data['default_size'] not in data['sizes']:
-        raise ValueError('default preset or size is not listed')
+    if not (up.get('weights') and up.get('targets') and all(isinstance(t, int) and 512 <= t <= 16384 for t in up['targets']) and up.get('default_target') in up['targets']):
+        raise ValueError('upscale: weights, targets (512-16384) and a default_target from them are required')
+    if up['refine']['model'] not in data['models'] or data['models'][up['refine']['model']]['family'] != 'zimage':
+        raise ValueError('upscale.refine.model must be a Z-Image model')
+    if data['default_size'] not in data['sizes']:
+        raise ValueError('default size is not listed')
     return data
 
 
@@ -325,6 +358,20 @@ class Service:
             raise Refused('unknown source image', 404)
         return data, {kind: key}, prompt
 
+    def _upscale_options(self, raw, required):
+        """{'target': long edge in px, 'refine': 0 or the detail pass strength}, or None when the job is not upscaled."""
+        up = self.presets['upscale']
+        if not raw and not required:
+            return None
+        raw = raw if isinstance(raw, dict) else {}
+        target = raw.get('target', up['default_target'])
+        if target not in up['targets']:
+            raise Refused(f'the upscale size must be one of {up["targets"]}')
+        refine = raw.get('refine') or 0
+        if isinstance(refine, bool) or not isinstance(refine, (int, float)) or not (refine == 0 or 0.05 <= refine <= up['refine']['max_strength']):
+            raise Refused(f'the detail strength must be 0 (off) or 0.05 to {up["refine"]["max_strength"]}')
+        return {'target': target, 'refine': round(float(refine), 2)}
+
     def submit(self, body):
         mode = body.get('mode') or 'generate'
         if mode not in MODES:
@@ -339,12 +386,39 @@ class Service:
             source_data, source, source_prompt = self._source(body.get('source'))
             if mode == 'upscale':
                 prompt = source_prompt  # the photo keeps the prompt it was made from
-        preset = (body.get('preset') or self.presets['default_preset']) if mode != 'upscale' else None
-        size = (body.get('size') or self.presets['default_size']) if mode == 'generate' else None
-        if preset is not None and preset not in self.presets['presets']:
-            raise Refused(f'unknown preset {preset!r}')
-        if size is not None and size not in self.presets['sizes']:
-            raise Refused(f'unknown size {size!r}')
+        fields = {'model': None, 'preset': None, 'size': None, 'steps': None, 'cfg': None, 'negative': None}
+        if mode != 'upscale':
+            name = body.get('model') or self.presets['default_model']
+            spec = self.presets['models'].get(name)
+            if spec is None:
+                raise Refused(f'unknown model {name!r}')
+            if mode not in spec['modes']:
+                raise Refused(f'{spec["label"]} cannot do "{mode}"')
+            preset = body.get('preset') or spec['default_preset']
+            if preset not in spec['presets']:
+                raise Refused(f'unknown preset {preset!r} for {spec["label"]}')
+            size = (body.get('size') or self.presets['default_size']) if mode == 'generate' else None
+            if size is not None:
+                if size not in self.presets['sizes']:
+                    raise Refused(f'unknown size {size!r}')
+                width, height = (int(n) for n in size.split('x'))
+                if width * height > spec['max_pixels']:
+                    raise Refused(f'{spec["label"]} makes at most {spec["max_pixels"] / 1e6:.1f} megapixels; pick a smaller size (upscale afterwards)')
+            steps, cfg, negative = body.get('steps'), body.get('cfg'), body.get('negative')
+            if steps in (None, ''):
+                steps = spec['presets'][preset]['steps']
+            elif type(steps) is not int or not 1 <= steps <= 100:
+                raise Refused('steps must be a whole number from 1 to 100')
+            if cfg in (None, ''):
+                cfg = spec['presets'][preset]['cfg']
+            elif isinstance(cfg, bool) or not isinstance(cfg, (int, float)) or not 0 <= cfg <= 20:
+                raise Refused('CFG must be a number from 0 to 20')
+            if negative in (None, ''):
+                negative = spec.get('negative', '')
+            elif not isinstance(negative, str) or len(negative) > 1000:
+                raise Refused('the negative prompt must be text of at most 1000 characters')
+            fields = {'model': name, 'preset': preset, 'size': size, 'steps': steps, 'cfg': float(cfg), 'negative': negative}
+        upscale = self._upscale_options(body.get('upscale'), required=mode == 'upscale')
         seed = body.get('seed') if mode != 'upscale' else 0
         if seed in (None, ''):
             seed = int.from_bytes(os.urandom(4), 'big')
@@ -353,8 +427,8 @@ class Service:
         with self.lock:
             if sum(1 for j in self.jobs.values() if j['state'] not in FINAL) >= self.limit:
                 raise Refused('too many images are waiting; try again when some are done', 429)
-            job = {'id': uuid.uuid4().hex[:12], 'state': 'queued', 'mode': mode, 'prompt': (prompt or '').strip(), 'preset': preset,
-                   'size': size, 'seed': seed, 'created': now(), 'updated': now()}
+            job = {'id': uuid.uuid4().hex[:12], 'state': 'queued', 'mode': mode, 'prompt': (prompt or '').strip(), **fields,
+                   'upscale': upscale, 'seed': seed, 'created': now(), 'updated': now()}
             if source:
                 job['source'] = source
                 (self.src / f'{job["id"]}.img').write_bytes(source_data)  # the job keeps its own copy: deleting the source is fine
@@ -373,9 +447,9 @@ class Service:
         with self.lock:
             return sorted((dict(j) for j in self.jobs.values() if j['state'] != 'deleted'), key=lambda j: j['created'], reverse=True)[:KEEP]
 
-    def image_path(self, job_id):
+    def image_path(self, job_id, thumb=False):
         self.job(job_id)
-        path = self.out / f'{job_id}.png'
+        path = self.out / f'{job_id}.jpg' if thumb and (self.out / f'{job_id}.jpg').is_file() else self.out / f'{job_id}.png'
         if not path.is_file():
             raise Refused('the image is not kept (or not made yet)', 404)
         return path
@@ -392,8 +466,8 @@ class Service:
                 self.immich.delete_asset(job['asset'])
             except Exception as error:
                 raise Refused(f'the photo was not deleted in Immich, so nothing was removed: {error}', 502) from error
-        (self.out / f'{job_id}.png').unlink(missing_ok=True)
-        (self.src / f'{job_id}.img').unlink(missing_ok=True)
+        for path in (self.out / f'{job_id}.png', self.out / f'{job_id}.jpg', self.src / f'{job_id}.img'):
+            path.unlink(missing_ok=True)
         self.update(self.jobs[job_id], state='deleted', error=None)
         return {'deleted': job_id}
 
@@ -451,7 +525,9 @@ class Service:
         self.update(job, state='generating', started=now())
         try:
             source = (self.src / f'{job["id"]}.img').read_bytes() if job.get('source') else None
-            png = self.generator.generate(job, self.presets['presets'].get(job['preset'] or ''), check=self.lease.check, source=source)
+            preset = settings_of(job, self.presets)[1] if job.get('mode') != 'upscale' else None
+            png = self.generator.generate(job, preset, check=self.lease.check, source=source)
+            thumb = self.generator.thumbnail(png) if hasattr(self.generator, 'thumbnail') else None
         except LeaseLost:
             raise
         except Exception as error:  # a bad prompt or an out-of-memory must not stop the worker
@@ -462,6 +538,8 @@ class Service:
         text = describe(job, self.presets)
         png = png_text(png, {'Description': text, 'gflo-image': json.dumps({k: job.get(k) for k in ('mode', 'prompt', 'preset', 'size', 'seed', 'source')})})
         (self.out / f'{job["id"]}.png').write_bytes(png)
+        if thumb:
+            (self.out / f'{job["id"]}.jpg').write_bytes(thumb)
         self.update(job, state='uploading', generated=now())
         return job['id']
 
@@ -487,6 +565,7 @@ class Service:
         for path in files[KEEP:]:
             if self.jobs.get(path.stem, {}).get('state') in FINAL and self.jobs[path.stem]['state'] != 'upload_failed':
                 path.unlink(missing_ok=True)
+                (self.out / f'{path.stem}.jpg').unlink(missing_ok=True)
                 (self.src / f'{path.stem}.img').unlink(missing_ok=True)
 
 
@@ -556,13 +635,16 @@ def make_handler(service, hosts):
                     if not isinstance(body, dict):
                         raise Refused('the body must be a JSON object')
                     return self.send(202, service.submit(body))
-                match = re.fullmatch(r'/api/jobs/([0-9a-f]{12})(/image|/retry)?', path)
+                match = re.fullmatch(r'/api/jobs/([0-9a-f]{12})(/image|/thumb|/retry)?', path)
                 if match:
                     job_id, tail = match.groups()
                     if get and tail is None:
                         return self.send(200, service.job(job_id))
                     if get and tail == '/image':
                         return self.send(200, service.image_path(job_id).read_bytes(), 'image/png')
+                    if get and tail == '/thumb':
+                        path = service.image_path(job_id, thumb=True)
+                        return self.send(200, path.read_bytes(), 'image/jpeg' if path.suffix == '.jpg' else 'image/png')
                     if post and tail == '/retry':
                         return self.send(202, service.retry(job_id))
                     if delete and tail is None:

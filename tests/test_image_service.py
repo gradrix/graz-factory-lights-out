@@ -109,7 +109,7 @@ class FakeImmich:
 class FakeGenerator:
     def __init__(self, lease_dir, events):
         self.lease_dir, self.events = lease_dir, events
-        self.fail_on, self.gate, self.holders, self.waiting, self.checked, self.sources = None, None, [], [], 0, []
+        self.fail_on, self.gate, self.holders, self.waiting, self.checked, self.sources, self.jobs_seen = None, None, [], [], 0, [], []
 
     def generate(self, job, preset, check, source=None):
         status = json.loads(subprocess.run([*LEASE.split(), 'status'], capture_output=True, text=True, check=True,
@@ -118,6 +118,7 @@ class FakeGenerator:
         self.waiting.append([w['name'] for w in status['waiting']])
         self.events.append(('generate', job['id']))
         self.sources.append(source)
+        self.jobs_seen.append(dict(job))
         if self.gate:
             self.gate.wait(10)
         check()
@@ -125,6 +126,9 @@ class FakeGenerator:
         if self.fail_on and self.fail_on in job['prompt']:
             raise RuntimeError('CUDA out of memory')
         return REAL_PNG
+
+    def thumbnail(self, png):
+        return b'\xff\xd8\xff thumbnail of ' + str(len(png)).encode()
 
     def unload(self):
         self.events.append(('unload',))
@@ -338,7 +342,7 @@ class Features(Base):
         job = self.done(self.service.submit({'mode': 'upscale', 'source': {'job': source['id']}})['id'])
         self.assertEqual((job['prompt'], job['preset'], job['size']), ('a red kite', None, None))
         text = self.immich.descriptions[-1][1]
-        self.assertTrue(text.startswith('a red kite\n\nUpscaled to 3840 px (4K) with Real-ESRGAN x4plus'), text)
+        self.assertTrue(text.startswith('a red kite\n\nUpscaled to 3840 px on the long edge with Real-ESRGAN x4plus'), text)
         self.assertEqual(self.generator.sources[-1], self.service.image_path(source['id']).read_bytes())
 
     def test_an_uploaded_image_can_be_edited_or_upscaled(self):
@@ -441,6 +445,74 @@ class Priority(Base):
         self.assertEqual(waiting.wait(10), 0, 'and got the GPU when the image was done')
 
 
+class Models(Base):
+    """The model registry: choice per job, settings overrides, and the upscale option on any job."""
+
+    def test_each_model_is_stored_with_its_effective_settings_and_described(self):
+        job = self.done(self.service.submit({'prompt': 'a fox', 'model': 'z-image-turbo'})['id'])
+        self.assertEqual((job['model'], job['preset'], job['steps'], job['cfg']), ('z-image-turbo', 'fast', 9, 0.0))
+        self.assertEqual(self.generator.jobs_seen[-1]['model'], 'z-image-turbo')
+        self.assertIn('Made with Z-Image-Turbo (6B, Alibaba) · fast (9 steps, CFG 0.0) · 1024x1024 · seed', self.immich.descriptions[-1][1])
+        default = self.done(self.service.submit({'prompt': 'a fox'})['id'])
+        self.assertEqual((default['model'], default['preset'], default['steps'], default['cfg'], default['negative']), ('qwen-omni', 'fast', 4, 1.0, ' '))
+        self.assertIn('Turbo LoRA', self.immich.descriptions[-1][1])
+
+    def test_overrides_are_validated_and_reach_the_generator_and_the_description(self):
+        job = self.done(self.service.submit({'prompt': 'a fox', 'model': 'z-image', 'preset': 'quality', 'steps': 40, 'cfg': 6.5,
+                                             'negative': 'blurry, text'})['id'])
+        seen = self.generator.jobs_seen[-1]
+        self.assertEqual((seen['steps'], seen['cfg'], seen['negative']), (40, 6.5, 'blurry, text'))
+        text = self.immich.descriptions[-1][1]
+        self.assertIn('quality (40 steps, CFG 6.5)', text)
+        self.assertIn('negative prompt: blurry, text', text)
+        for bad in ({'steps': 0}, {'steps': 101}, {'steps': 1.5}, {'steps': True}, {'cfg': -1}, {'cfg': 21}, {'cfg': 'x'}, {'cfg': False},
+                    {'negative': 'x' * 1001}, {'negative': 5}, {'model': 'sdxl'}, {'preset': 'ultra'}, {'model': 'z-image', 'preset': 'turbo'}):
+            with self.assertRaises(service.Refused, msg=str(bad)):
+                self.service.submit({'prompt': 'a fox', **bad})
+        self.assertEqual(job['state'], 'done')
+
+    def test_a_model_that_cannot_edit_or_is_too_small_for_the_size_is_refused(self):
+        source = self.done(self.service.submit({'prompt': 'a fox'})['id'])
+        with self.assertRaises(service.Refused) as refused:
+            self.service.submit({'mode': 'edit', 'prompt': 'greener', 'model': 'z-image-turbo', 'source': {'job': source['id']}})
+        self.assertIn('cannot do "edit"', str(refused.exception))
+        edit = self.done(self.service.submit({'mode': 'edit', 'prompt': 'greener', 'model': 'flux2-klein-4b', 'source': {'job': source['id']}})['id'])
+        self.assertEqual(edit['model'], 'flux2-klein-4b')
+        with self.assertRaises(service.Refused) as refused:
+            self.service.submit({'prompt': 'a fox', 'size': '2048x2048'})  # Qwen: at most 2.4 megapixels
+        self.assertIn('megapixels', str(refused.exception))
+        self.assertEqual(self.service.submit({'prompt': 'a fox', 'size': '2048x2048', 'model': 'z-image-turbo'})['size'], '2048x2048')
+
+    def test_upscale_is_an_option_of_a_generate_or_edit_job_and_validated(self):
+        job = self.done(self.service.submit({'prompt': 'a fox', 'upscale': {'target': 7680, 'refine': 0.3}})['id'])
+        self.assertEqual(job['upscale'], {'target': 7680, 'refine': 0.3})
+        self.assertEqual(self.generator.jobs_seen[-1]['upscale'], {'target': 7680, 'refine': 0.3})
+        text = self.immich.descriptions[-1][1]
+        self.assertIn('Made with Qwen-Image-2.1', text)
+        self.assertIn('Upscaled to 7680 px on the long edge with Real-ESRGAN x4plus, then a Z-Image-Turbo detail pass at strength 0.3', text)
+        plain = self.done(self.service.submit({'prompt': 'a fox'})['id'])
+        self.assertIsNone(plain['upscale'])
+        self.assertNotIn('Upscaled', self.immich.descriptions[-1][1])
+        only = self.done(self.service.submit({'mode': 'upscale', 'source': {'job': plain['id']}, 'upscale': {'target': 2560}})['id'])
+        self.assertEqual(only['upscale'], {'target': 2560, 'refine': 0.0})
+        for bad in ({'target': 1234}, {'target': '3840'}, {'refine': 0.9}, {'refine': 0.01}, {'refine': -0.1}, {'refine': 'x'}, {'refine': True}):
+            with self.assertRaises(service.Refused, msg=str(bad)):
+                self.service.submit({'prompt': 'a fox', 'upscale': {'target': 3840, **bad}})
+
+    def test_a_small_thumbnail_is_kept_served_and_removed_with_the_result(self):
+        job = self.done(self.service.submit({'prompt': 'a fox'})['id'])
+        self.assertTrue(self.service.image_path(job['id'], thumb=True).name.endswith('.jpg'))
+        self.assertTrue(self.service.image_path(job['id']).name.endswith('.png'))
+        self.service.delete(job['id'])
+        self.assertEqual(list(self.service.out.glob(f'{job["id"]}.*')), [])
+
+    def test_jobs_written_before_the_registry_still_describe_and_retry(self):
+        old = {'id': 'aaaaaaaaaaaa', 'state': 'upload_failed', 'mode': 'generate', 'prompt': 'old fox', 'preset': 'quality', 'size': '1024x1024',
+               'seed': 5, 'created': service.now(), 'updated': service.now()}
+        self.assertIn('Made with Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0) · quality (35 steps, CFG 5.0) · 1024x1024 · seed 5', service.describe(old, presets()))
+        self.assertIn('Upscaled to 3840 px', service.describe({**old, 'mode': 'upscale', 'preset': None, 'prompt': ''}, presets()))
+
+
 class Http(Base):
     def setUp(self):
         super().setUp()
@@ -471,7 +543,7 @@ class Http(Base):
         csp = self.call('GET', '/')[2]['Content-Security-Policy']
         self.assertIn('img-src \'self\' data: blob:', csp)  # the page previews a chosen file as a blob
         self.assertIn("frame-ancestors 'none'", csp)
-        self.assertEqual(json.loads(self.call('GET', '/api/presets')[1])['default_preset'], 'fast')
+        self.assertEqual(json.loads(self.call('GET', '/api/presets')[1])['default_model'], 'qwen-omni')
         self.assertEqual(self.call('GET', '/health')[0], 200)
         status, body, _ = self.call('POST', '/api/generate', {'prompt': 'a red kite', 'preset': 'quality', 'size': '768x1152', 'seed': 7})
         self.assertEqual(status, 202)
@@ -580,15 +652,28 @@ class Startup(unittest.TestCase):
 
     def test_presets_file_is_valid_and_rejects_nonsense(self):
         data = service.load_presets()
-        self.assertEqual(set(data['presets']), {'fast', 'quality'})
+        self.assertEqual(set(data['models']['qwen-omni']['presets']), {'fast', 'quality'})
+        self.assertEqual({m['family'] for m in data['models'].values()}, {'qwen21', 'zimage', 'flux2klein'})
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp) / 'p.json'
-            bad.write_text(json.dumps({**data, 'presets': {'x': {'steps': 0, 'cfg': 1}}, 'default_preset': 'x'}))
-            with self.assertRaises(ValueError):
-                service.load_presets(bad)
-            bad.write_text(json.dumps({**data, 'sizes': ['1024x1024; rm'], 'default_size': '1024x1024; rm'}))
-            with self.assertRaises(ValueError):
-                service.load_presets(bad)
+
+            def broken(**changes):
+                models = json.loads(json.dumps(data['models']))
+                models['qwen-omni'].update(changes.pop('qwen', {}))
+                bad.write_text(json.dumps({**data, 'models': models, **changes}))
+                with self.assertRaises(ValueError):
+                    service.load_presets(bad)
+
+            broken(qwen={'presets': {'x': {'steps': 0, 'cfg': 1}}, 'default_preset': 'x'})
+            broken(qwen={'family': 'sdxl'})
+            broken(qwen={'modes': []})
+            broken(qwen={'max_pixels': 10})
+            broken(qwen={'default_preset': 'nope'})
+            broken(default_model='nope')
+            broken(sizes=['1024x1024; rm'], default_size='1024x1024; rm')
+            broken(sizes=['1000x1000'], default_size='1000x1000')  # not a multiple of 16
+            broken(upscale={**data['upscale'], 'targets': [3840, 99999], 'default_target': 3840})
+            broken(upscale={**data['upscale'], 'refine': {**data['upscale']['refine'], 'model': 'qwen-omni'}})
 
 
 if __name__ == '__main__':
