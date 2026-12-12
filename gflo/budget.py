@@ -15,21 +15,31 @@ class BudgetExceeded(RuntimeError):
 
 
 class Budget:
-    def __init__(self, path, *, max_calls=300, seconds=5400):
+    def __init__(self, path, *, max_calls=300, seconds=5400, attempt=None):
+        """`attempt` (a run id): the wall deadline counts per attempt, the invocation cap across all attempts that
+        share the file (2026-12-12: retries of one issue shared a 1.5 h deadline, so every retry after the first long
+        attempt died at once). Without it the deadline is shared, as before."""
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if type(max_calls) is not int or max_calls < 1 or seconds <= 0:
             raise ValueError('request budget requires positive max_calls and seconds')
+        self.attempt = None if attempt is None else str(attempt)
         with self.locked() as data:
             if not data:
                 data.update(version=1, max_calls=max_calls, deadline=time.time() + seconds, calls=[])
+            if self.attempt is not None:
+                data.setdefault('attempts', {}).setdefault(self.attempt, time.time() + seconds)
+
+    def _deadline(self, data):
+        return data['attempts'][self.attempt] if self.attempt is not None else data['deadline']
 
     @classmethod
     def from_config(cls, config):
         if not config.get('budget_file'):
             return None
         limits = config.get('request_budget', {})
-        return cls(config['budget_file'], max_calls=limits.get('max_calls', 300), seconds=limits.get('seconds', 5400))
+        return cls(config['budget_file'], max_calls=limits.get('max_calls', 300), seconds=limits.get('seconds', 5400),
+                   attempt=config.get('budget_attempt'))
 
     @contextmanager
     def locked(self):
@@ -43,14 +53,14 @@ class Budget:
 
     def remaining(self):
         with self.locked() as data:
-            left = data['deadline'] - time.time()
+            left = self._deadline(data) - time.time()
             if left <= 0:
                 raise BudgetExceeded('request wall deadline exhausted')
             return left
 
     def reserve(self, model):
         with self.locked() as data:
-            if time.time() >= data['deadline']:
+            if time.time() >= self._deadline(data):
                 raise BudgetExceeded('request wall deadline exhausted')
             if len(data['calls']) >= data['max_calls']:
                 raise BudgetExceeded('request model invocation budget exhausted')

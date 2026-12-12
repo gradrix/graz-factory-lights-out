@@ -389,7 +389,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
       if [ -s "$mdir/plan.json" ]; then planned=1; else log "$repo#$n the master gave no plan ($(head -c 200 "$mdir/error" 2>/dev/null)), planning locally"; fi
     fi
     local generation; generation=$(jq '[.[] | select(.kind == "owner")] | length' <<<"$comments")
-    rig "mkdir -p $dir && jq --arg m \"$MODEL\" --arg b \"$RIG_HOME/factory/changes/${repo//\//-}-$n/request-budget-$generation.json\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning) | .budget_file = \$b' '$FACTORY_CONFIG' > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
+    rig "mkdir -p $dir && jq --arg m \"$MODEL\" --arg b \"$RIG_HOME/factory/changes/${repo//\//-}-$n/request-budget-$generation.json\" --slurpfile r ~/gflo-mm/$sha/ops/models/registry.json '.model = \$m | .reasoning = (\$r[0].models[\$m].reasoning // .reasoning) | .budget_file = \$b | .budget_attempt = \"$id\"' '$FACTORY_CONFIG' > $dir/config.json" || { log "$repo#$n could not prepare a build"; return 0; }
     ssh -o BatchMode=yes "$RIG" "cat > $dir/request.txt" <<<"$text" &&
       ssh -o BatchMode=yes "$RIG" "cat > $dir/title.txt" <<<"$title" || { log "$repo#$n could not upload the request"; return 0; }
     [ "$planned" = 0 ] || ssh -o BatchMode=yes "$RIG" "cat > $dir/plan.json" < "$mdir/plan.json" || { log "$repo#$n could not upload the master's plan"; return 0; }

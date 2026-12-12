@@ -42,6 +42,25 @@ class BudgetTests(unittest.TestCase):
             with self.assertRaises(BudgetExceeded):
                 Budget(path, seconds=100).remaining()
 
+    def test_each_attempt_has_its_own_deadline_and_attempts_share_the_call_cap(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'budget.json'
+            first = Budget(path, max_calls=3, seconds=.03, attempt='o-r-1/100')
+            first.reserve('m')
+            time.sleep(.05)
+            with self.assertRaises(BudgetExceeded):
+                first.remaining()  # the first attempt ran out of time
+            second = Budget(path, max_calls=3, seconds=100, attempt='o-r-1/200')
+            self.assertGreater(second.remaining(), 50)  # a retry gets its own time
+            second.reserve('m'); second.reserve('m')
+            with self.assertRaisesRegex(BudgetExceeded, 'invocation'):
+                second.reserve('m')  # but not more calls: the cap is shared by the attempts
+            with self.assertRaises(BudgetExceeded):
+                Budget(path, seconds=100, attempt='o-r-1/100').remaining()  # a resumed attempt keeps its deadline
+            config = {'budget_file': str(path), 'budget_attempt': 'o-r-1/300', 'request_budget': {'seconds': 100}}
+            self.assertGreater(Budget.from_config(config).remaining(), 50)
+
     def test_http_and_hosted_review_share_budget(self):
         from gflo.worker import ModelWorker
         from unittest.mock import patch

@@ -550,6 +550,7 @@ class IssueLoop(unittest.TestCase):
             self.assertEqual(starts()[-1].split('--out ')[1].split()[0], starts()[0].split('--out ')[1].split()[0])
         calls = self.run_loop()  # it keeps vanishing: now it counts as a failed attempt
         self.assertEqual(self.kinds(calls, 1), ['retry'])
+        self.assertIn('.budget_attempt = "o-lab-1/', next(l for l in self.rig_log().splitlines() if 'budget_file' in l))
 
     def test_the_last_attempt_on_its_own_is_planned_by_the_master_and_planned_locally_when_it_fails(self):
         self.auto_attempts, self.master = '1', '1'
