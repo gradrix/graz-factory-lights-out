@@ -160,6 +160,32 @@
   "2048x1152",
   "2048x2048"
  ],
+ "loras": {
+  "nsfw-master-zit": {
+   "label": "NSFW MASTER (community LoRA)",
+   "models": ["z-image-turbo"],
+   "repo": "thutes-gbr25/NSFW-MASTER-Z-IMAGE-TURBO",
+   "file": "NSFW_master_ZIT_000008766.safetensors",
+   "scale": 0.8,
+   "note": "recommended weight 0.8 by its author; licence not stated"
+  },
+  "pornmaster-zit": {
+   "label": "PornMaster v3.5 (rank-64 extract)",
+   "models": ["z-image-turbo"],
+   "repo": "forbiddenmichael/uncensored-studio-adapters",
+   "file": "pornmaster_zit_v35m_r64.safetensors",
+   "scale": 1.0,
+   "note": "extracted from the PornMaster checkpoint, about half of its signal kept; Civitai terms: no selling"
+  },
+  "cyberrealistic-zit": {
+   "label": "CyberRealistic v5 (rank-64 extract)",
+   "models": ["z-image-turbo"],
+   "repo": "forbiddenmichael/uncensored-studio-adapters",
+   "file": "cyberrealistic_zit_v5_r64.safetensors",
+   "scale": 1.0,
+   "note": "photographic realism look, 90% of the checkpoint's signal kept"
+  }
+ },
  "upscale": {
   "label": "Real-ESRGAN x4plus",
   "repo": "Comfy-Org/Real-ESRGAN",
@@ -173,6 +199,33 @@
    5120,
    7680
   ],
-  "default_target": 3840
+  "default_target": 3840,
+  "default_engine": "esrgan",
+  "engines": {
+   "esrgan": {
+    "label": "Real-ESRGAN x4plus",
+    "note": "fast (1-3 s), faithful, a little soft"
+   },
+   "seedvr2-3b": {
+    "label": "SeedVR2 3B (diffusion restoration)",
+    "dit": "seedvr2_ema_3b_fp16.safetensors",
+    "sha256": "2fd0e03a3dad24e07086750360727ca437de4ecd456f769856e960ae93e2b304",
+    "max_target": 5120,
+    "note": "adds real detail; about a minute"
+   },
+   "seedvr2-7b": {
+    "label": "SeedVR2 7B sharp (diffusion restoration)",
+    "dit": "seedvr2_ema_7b_sharp_fp16.safetensors",
+    "sha256": "20a93e01ff24beaeebc5de4e4e5be924359606c356c9c51509fba245bd2d77dd",
+    "max_target": 5120,
+    "note": "best detail, sharpest; a few minutes"
+   }
+  },
+  "seedvr2": {
+   "repo": "numz/SeedVR2_comfyUI",
+   "dir": "seedvr2",
+   "vae": "ema_vae_fp16.safetensors",
+   "vae_sha256": "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1"
+  }
  }
 }

@@ -34,10 +34,12 @@ class Generator:
         self.presets, self.root = presets, Path(models_dir)
         self.name, self.pipe = None, None
         self.upscaler = None
+        self.adapters = set()
 
     # ------------------------------------------------------------ loading
     def _free(self):
         self.name = self.pipe = None
+        self.adapters = set()
         gc.collect()
         try:
             import torch
@@ -86,6 +88,20 @@ class Generator:
                 result = self._upscale(result, job['upscale'], check)
         return result
 
+    def _set_loras(self, pipe, chosen):
+        """Community LoRAs (safetensors only, files fetched and hash-checked by launch.py): load each once per model load, then
+        switch on the chosen ones at their weights and every other loaded one off."""
+        loras = self.presets.get('loras', {})
+        for item in chosen:
+            if item['id'] not in self.adapters:
+                spec = loras[item['id']]
+                pipe.load_lora_weights(str(self.root / 'loras' / item['id'] / spec['file']), adapter_name=item['id'].replace('-', '_'))
+                self.adapters.add(item['id'])
+        if self.adapters:
+            weights = {i['id']: i['scale'] for i in chosen}
+            names = sorted(self.adapters)
+            pipe.set_adapters([n.replace('-', '_') for n in names], [weights.get(n, 0.0) for n in names])
+
     def _draw(self, job, preset, check, source):
         import torch
         from PIL import Image
@@ -111,6 +127,7 @@ class Generator:
             if edit:  # the output keeps the reference's aspect ratio at about edit_resolution squared pixels
                 options.update(image=[reference], output_resolution=int(spec.get('edit_resolution', 1024)))
         else:
+            self._set_loras(pipe, job.get('loras') or [])
             options.update(guidance_scale=float(job['cfg']))
             if spec['family'] == 'zimage' and job['negative'] and job['cfg'] > 1:
                 options['negative_prompt'] = job['negative']
@@ -151,6 +168,38 @@ class Generator:
                 check()
         return out
 
+    def _seedvr2(self, image, engine, target, check):
+        """SeedVR2 (ByteDance, Apache-2.0; the pinned numz standalone CLI under /opt/seedvr2) as a child process, so a lost lease can kill it.
+        Output: the image restored to `target` px on the long edge (short side scaled alike)."""
+        import os
+        import subprocess
+        import tempfile
+        up, small = self.presets['upscale'], min(image.size)
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR') or None) as tmp:
+            source, result = Path(tmp) / 'in.png', Path(tmp) / 'out.png'
+            image.save(source)
+            command = [sys.executable, '/opt/seedvr2/inference_cli.py', str(source), '--output', str(result), '--output_format', 'png',
+                       '--model_dir', str(self.root / up['seedvr2']['dir']), '--dit_model', up['engines'][engine]['dit'],
+                       '--resolution', str(max(256, round(target * small / max(image.size)))), '--max_resolution', str(target),
+                       '--batch_size', '1', '--color_correction', 'lab', '--attention_mode', 'sdpa',
+                       '--vae_encode_tiled', '--vae_decode_tiled', '--blocks_to_swap', str(up['engines'][engine].get('blocks_to_swap', 0))]
+            logfile = open(Path(tmp) / 'log.txt', 'wb')
+            child = subprocess.Popen(command, cwd='/opt/seedvr2', stdout=logfile, stderr=subprocess.STDOUT)
+            try:
+                while child.poll() is None:
+                    time.sleep(1)
+                    check()
+                logfile.close()
+                output = (Path(tmp) / 'log.txt').read_text(errors='replace')
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+            if child.returncode != 0 or not result.exists():
+                raise RuntimeError(f'SeedVR2 failed (exit {child.returncode}): {output[-600:]}')
+            from PIL import Image
+            return Image.open(result).convert('RGB')
+
     def _upscale(self, source, options, check):
         from PIL import Image
         up, target = self.presets['upscale'], options['target']
@@ -165,6 +214,15 @@ class Generator:
 
         self._free()  # the image model goes first: with it resident the upscaler thrashed (60 s instead of 3 s, 19 GB extra allocated)
         began = time.time()
+        engine = options.get('engine') or up['default_engine']
+        if engine != 'esrgan':
+            self.upscaler = None
+            self._free()
+            result = fit(self._seedvr2(image, engine, target, check), target)
+            log(f'{engine} to {result.width}x{result.height} in {time.time() - began:.0f}s')
+            buffer = io.BytesIO()
+            result.save(buffer, format='PNG')
+            return buffer.getvalue()
         result = Image.fromarray(self._esrgan(image, check))
         log(f'Real-ESRGAN pass 1 to {result.width}x{result.height} in {time.time() - began:.0f}s')
         vram('after Real-ESRGAN')

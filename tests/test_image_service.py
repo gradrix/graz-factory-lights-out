@@ -485,8 +485,8 @@ class Models(Base):
 
     def test_upscale_is_an_option_of_a_generate_or_edit_job_and_validated(self):
         job = self.done(self.service.submit({'prompt': 'a fox', 'upscale': {'target': 7680}})['id'])
-        self.assertEqual(job['upscale'], {'target': 7680})
-        self.assertEqual(self.generator.jobs_seen[-1]['upscale'], {'target': 7680})
+        self.assertEqual(job['upscale'], {'target': 7680, 'engine': 'esrgan'})
+        self.assertEqual(self.generator.jobs_seen[-1]['upscale'], {'target': 7680, 'engine': 'esrgan'})
         text = self.immich.descriptions[-1][1]
         self.assertIn('Made with Qwen-Image-2.1', text)
         self.assertIn('Upscaled to 7680 px on the long edge with Real-ESRGAN x4plus', text)
@@ -494,10 +494,33 @@ class Models(Base):
         self.assertIsNone(plain['upscale'])
         self.assertNotIn('Upscaled', self.immich.descriptions[-1][1])
         only = self.done(self.service.submit({'mode': 'upscale', 'source': {'job': plain['id']}, 'upscale': {'target': 2560}})['id'])
-        self.assertEqual(only['upscale'], {'target': 2560})
+        self.assertEqual(only['upscale'], {'target': 2560, 'engine': 'esrgan'})
         for bad in ({'target': 1234}, {'target': '3840'}, {'target': True}, {'target': None, 'x': 1}):
             with self.assertRaises(service.Refused, msg=str(bad)):
                 self.service.submit({'prompt': 'a fox', 'upscale': bad})
+
+    def test_upscale_engine_is_validated_stored_and_described(self):
+        job = self.done(self.service.submit({'prompt': 'a fox', 'upscale': {'target': 5120, 'engine': 'seedvr2-7b'}})['id'])
+        self.assertEqual(job['upscale'], {'target': 5120, 'engine': 'seedvr2-7b'})
+        self.assertIn('Upscaled to 5120 px on the long edge with SeedVR2 7B sharp', self.immich.descriptions[-1][1])
+        for bad in ({'target': 7680, 'engine': 'seedvr2-3b'}, {'target': 3840, 'engine': 'nope'}, {'target': 3840, 'engine': ['esrgan']}):
+            with self.assertRaises(service.Refused, msg=str(bad)):
+                self.service.submit({'prompt': 'a fox', 'upscale': bad})
+        self.assertEqual(self.service.submit({'prompt': 'a fox', 'upscale': {'target': 7680}})['upscale']['engine'], 'esrgan')
+
+    def test_loras_are_validated_per_model_stored_and_described(self):
+        job = self.done(self.service.submit({'prompt': 'a fox', 'model': 'z-image-turbo', 'loras': [{'id': 'nsfw-master-zit'}, {'id': 'cyberrealistic-zit', 'scale': 0.5}]})['id'])
+        self.assertEqual(job['loras'], [{'id': 'nsfw-master-zit', 'scale': 0.8}, {'id': 'cyberrealistic-zit', 'scale': 0.5}])
+        self.assertEqual(self.generator.jobs_seen[-1]['loras'], job['loras'])
+        self.assertIn('LoRA NSFW MASTER (community LoRA) 0.8, CyberRealistic v5 (rank-64 extract) 0.5', self.immich.descriptions[-1][1])
+        self.assertEqual(self.done(self.service.submit({'prompt': 'a fox'})['id'])['loras'], [])
+        zit = {'prompt': 'a fox', 'model': 'z-image-turbo'}
+        for bad in ([{'id': 'nsfw-master-zit'}] * 2, [{'id': 'nope'}], [{'id': 'nsfw-master-zit', 'scale': 2}], [{'id': 'nsfw-master-zit', 'scale': True}],
+                    [{'id': 'nsfw-master-zit', 'scale': 0}], 'nsfw-master-zit', [{'id': 'pornmaster-zit'}] * 4):
+            with self.assertRaises(service.Refused, msg=str(bad)):
+                self.service.submit({**zit, 'loras': bad})
+        with self.assertRaises(service.Refused):  # a Z-Image-Turbo LoRA does not fit Qwen
+            self.service.submit({'prompt': 'a fox', 'loras': [{'id': 'nsfw-master-zit'}]})
 
     def test_a_small_thumbnail_is_kept_served_and_removed_with_the_result(self):
         job = self.done(self.service.submit({'prompt': 'a fox'})['id'])
@@ -673,6 +696,9 @@ class Startup(unittest.TestCase):
             broken(sizes=['1024x1024; rm'], default_size='1024x1024; rm')
             broken(sizes=['1000x1000'], default_size='1000x1000')  # not a multiple of 16
             broken(upscale={**data['upscale'], 'targets': [3840, 99999], 'default_target': 3840})
+            broken(upscale={**data['upscale'], 'default_engine': 'nope'})
+            broken(loras={'x': {**next(iter(data['loras'].values())), 'file': 'x.ckpt'}})
+            broken(loras={'x': {**next(iter(data['loras'].values())), 'models': ['nope']}})
 
 
 if __name__ == '__main__':

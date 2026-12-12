@@ -83,19 +83,20 @@
         <label>Seed (optional)<input id="seed" inputmode="numeric" pattern="[0-9]*" placeholder="random"></label>
       </div>
       <details id="advanced">
-        <summary>Advanced: steps, CFG, negative prompt, how many</summary>
+        <summary>Advanced: steps, CFG, negative prompt, LoRAs, how many</summary>
         <div class="row">
           <label>Steps<input id="steps" inputmode="numeric" pattern="[0-9]*" placeholder="model default"></label>
           <label>CFG<input id="cfg" inputmode="decimal" placeholder="model default"></label>
           <label id="count-label">Images (seeds count up)<select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
         </div>
         <label style="margin-top:10px">Negative prompt<input id="negative" maxlength="1000" placeholder="only used when CFG is above 1"></label>
+        <fieldset id="loras-box" hidden><legend>Community LoRAs (up to 3)</legend><div id="loras"></div></fieldset>
       </details>
     </div>
     <div id="upscale-box">
-      <label class="check" id="upscale-check"><input type="checkbox" id="upscale-on"> Upscale the result (Real-ESRGAN)</label>
-      <div id="upscale-opts"><label>Long edge<select id="target"></select></label></div>
-      <p class="hint" id="upscale-note">Real-ESRGAN x4plus, one or two passes (photographic detail; it can leave slight halos on hard edges).</p>
+      <label class="check" id="upscale-check"><input type="checkbox" id="upscale-on"> Upscale the result</label>
+      <div id="upscale-opts" class="row"><label>Engine<select id="engine"></select></label><label>Long edge<select id="target"></select></label></div>
+      <p class="hint" id="upscale-note"></p>
     </div>
     <button id="go" type="submit">Generate</button>
     <div id="msg" role="status" aria-live="polite"></div>
@@ -144,9 +145,44 @@ function fillPresets() {
   }
   if ($('size').selectedOptions[0] && $('size').selectedOptions[0].disabled) $('size').value = presets.default_size;
   $('model-note').textContent = spec.filter + ' · ' + spec.license;
+  fillLoras();
   $('steps').placeholder = 'default ' + spec.presets[$('preset').value].steps;
   $('cfg').placeholder = 'default ' + spec.presets[$('preset').value].cfg;
 }
+function fillLoras() {
+  const model = $('model').value, kept = {};
+  for (const row of $('loras').children) kept[row.dataset.id] = {on: row.querySelector('input[type=checkbox]').checked, scale: row.querySelector('input[type=number]').value};
+  $('loras').replaceChildren();
+  for (const [id, lora] of Object.entries(presets.loras || {})) {
+    if (!lora.models.includes(model)) continue;
+    const row = document.createElement('div');
+    row.className = 'row'; row.dataset.id = id;
+    const label = document.createElement('label'); label.className = 'check';
+    const box = document.createElement('input'); box.type = 'checkbox'; box.checked = !!(kept[id] && kept[id].on);
+    label.append(box, ' ' + lora.label);
+    const scale = document.createElement('input'); scale.type = 'number'; scale.step = '0.05'; scale.min = '0.05'; scale.max = '1.5';
+    scale.value = kept[id] ? kept[id].scale : lora.scale; scale.title = 'weight';
+    const note = document.createElement('p'); note.className = 'hint'; note.textContent = lora.note;
+    row.append(label, scale, note);
+    $('loras').append(row);
+  }
+  $('loras-box').hidden = !$('loras').children.length || mode !== 'generate';
+}
+
+function fillEngines() {
+  const up = presets.upscale, keep = $('engine').value || up.default_engine;
+  $('engine').replaceChildren();
+  for (const [key, engine] of Object.entries(up.engines)) $('engine').add(new Option(engine.label, key, false, key === keep));
+  limitTargets();
+}
+
+function limitTargets() {
+  const up = presets.upscale, engine = up.engines[$('engine').value];
+  for (const option of $('target').options) option.disabled = Number(option.value) > (engine.max_target || Infinity);
+  if ($('target').selectedOptions[0].disabled) $('target').value = String(engine.max_target);
+  $('upscale-note').textContent = engine.note;
+}
+$('engine').onchange = limitTargets;
 $('model').onchange = fillPresets;
 $('preset').onchange = fillPresets;
 $('upscale-on').onchange = () => setMode(mode);
@@ -220,7 +256,7 @@ function render(jobs) {
     const state = document.createElement('div');
     state.className = 'state' + (job.state === 'failed' || job.state === 'upload_failed' ? ' failed' : '');
     const model = job.model && presets && presets.models[job.model] ? presets.models[job.model].label.replace(/ \(.*$/, '') : null;
-    const up = job.upscale ? 'upscale ' + job.upscale.target : null;
+    const up = job.upscale ? 'upscale ' + job.upscale.target + (job.upscale.engine && job.upscale.engine !== 'esrgan' ? ' ' + job.upscale.engine : '') : null;
     const settings = [model, job.preset, job.size, job.steps ? job.steps + ' steps' : null, job.mode === 'upscale' ? null : 'seed ' + job.seed, job.mode === 'upscale' ? null : up].filter(Boolean).join(' · ');
     state.textContent = (STATES[job.state] || job.state) + (settings ? ' · ' + settings : '') + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
     state.title = job.error || job.warning || '';
@@ -279,7 +315,10 @@ $('form').addEventListener('submit', async (event) => {
       if (text !== '') { body[field] = Number(text); if (Number.isNaN(body[field])) throw new Error('The ' + field + ' must be a number.'); }
     }
     if ($('negative').value.trim()) body.negative = $('negative').value;
-    if (mode === 'upscale' || $('upscale-on').checked) body.upscale = {target: Number($('target').value)};
+    if (mode === 'upscale' || $('upscale-on').checked) body.upscale = {target: Number($('target').value), engine: $('engine').value};
+    const loras = [...$('loras').children].filter((row) => row.querySelector('input[type=checkbox]').checked)
+      .map((row) => ({id: row.dataset.id, scale: Number(row.querySelector('input[type=number]').value)}));
+    if (mode === 'generate' && loras.length) body.loras = loras;
     if (mode !== 'upscale') {
       body.prompt = $('prompt').value;
       if (!body.prompt.trim()) throw new Error(mode === 'edit' ? 'Describe the change you want.' : 'A prompt is required.');
@@ -309,6 +348,7 @@ $('form').addEventListener('submit', async (event) => {
   presets = await api('/api/presets');
   const up = presets.upscale;
   for (const t of up.targets) $('target').add(new Option((t === 2560 ? '2.5K' : t === 3840 ? '4K' : t === 5120 ? '5K' : t === 7680 ? '8K' : '') + ' (' + t + ' px)', t, false, t === up.default_target));
+  fillEngines();
   setMode('generate');
   poll();
 })();

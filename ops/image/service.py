@@ -49,6 +49,7 @@ HERE = Path(__file__).resolve().parent
 PUBLIC_HOST = 'image.ts.vpn.lmgx.site'
 MAX_PROMPT = 2000
 MAX_PENDING = 20
+MAX_LORAS = 3
 KEEP = 50
 LOST = 75  # gpu-lease exit code: the lease vanished
 FINAL = ('done', 'failed', 'upload_failed', 'deleted')
@@ -118,13 +119,16 @@ def describe(job, presets):
         detail = f'{steps} steps, CFG {cfg}' + (', Turbo LoRA' if preset.get('turbo') else '')
         line = f'{"Edited with" if mode == "edit" else "Made with"} {spec["label"]} · {job.get("preset")} ({detail}) · ' \
                + (f'{job["size"]} · ' if mode == 'generate' else '') + f'seed {job["seed"]}'
+        if job.get('loras'):
+            line += ' · LoRA ' + ', '.join(f'{presets["loras"][l["id"]]["label"]} {l["scale"]:g}' for l in job['loras'] if l['id'] in presets.get('loras', {}))
         if negative.strip():
             line += f' · negative prompt: {negative.strip()}'
         lines.append(line)
     options = job.get('upscale') or ({'target': 3840} if mode == 'upscale' else None)
     if options:
         up = presets['upscale']
-        line = f'Upscaled to {options["target"]} px on the long edge with {up["label"]}'
+        engine = up['engines'].get(options.get('engine') or up['default_engine'], up['engines'][up['default_engine']])
+        line = f'Upscaled to {options["target"]} px on the long edge with {engine["label"]}'
         lines.append(line)
     source = job.get('source')
     if source and 'job' in source:
@@ -154,6 +158,15 @@ def load_presets(path=None):
     up = data['upscale']
     if not (up.get('weights') and up.get('targets') and all(isinstance(t, int) and 512 <= t <= 16384 for t in up['targets']) and up.get('default_target') in up['targets']):
         raise ValueError('upscale: weights, targets (512-16384) and a default_target from them are required')
+    if up.get('default_engine') not in up.get('engines', {}):
+        raise ValueError('upscale: engines and a default_engine from them are required')
+    for ename, engine in up['engines'].items():
+        if not engine.get('label') or (ename != up['default_engine'] and not (engine.get('dit') and engine.get('sha256') and engine.get('max_target') in up['targets'])):
+            raise ValueError(f'upscale engine {ename}: label, dit, sha256 and a max_target from the targets are required')
+    for lname, lora in data.get('loras', {}).items():
+        if not (lora.get('repo') and str(lora.get('file', '')).endswith('.safetensors') and lora.get('label') and lora.get('models')
+                and set(lora['models']) <= set(data['models']) and isinstance(lora.get('scale'), (int, float)) and 0 < lora['scale'] <= 1.5):
+            raise ValueError(f'LoRA {lname}: label, repo, a .safetensors file, known models and a scale are required')
     if data['default_size'] not in data['sizes']:
         raise ValueError('default size is not listed')
     return data
@@ -359,10 +372,35 @@ class Service:
         if not raw and not required:
             return None
         raw = raw if isinstance(raw, dict) else {}
-        target = raw.get('target', up['default_target'])
+        target, engine = raw.get('target', up['default_target']), raw.get('engine', up['default_engine'])
         if target not in up['targets']:
             raise Refused(f'the upscale size must be one of {up["targets"]}')
-        return {'target': target}
+        if not isinstance(engine, str) or engine not in up['engines']:
+            raise Refused(f'the upscale engine must be one of {list(up["engines"])}')
+        if target > up['engines'][engine].get('max_target', max(up['targets'])):
+            raise Refused(f'{up["engines"][engine]["label"]} upscales to at most {up["engines"][engine]["max_target"]} px; pick a smaller size or Real-ESRGAN')
+        return {'target': target, 'engine': engine}
+
+    def _loras(self, raw, name):
+        """[{'id', 'scale'}] for the community LoRAs asked for on model `name` (none when absent)."""
+        known = self.presets.get('loras', {})
+        if raw in (None, ''):
+            return []
+        if not isinstance(raw, list) or len(raw) > MAX_LORAS:
+            raise Refused(f'loras must be a list of at most {MAX_LORAS} entries')
+        chosen = []
+        for item in raw:
+            item = item if isinstance(item, dict) else {}
+            lora = known.get(item.get('id'))
+            if lora is None or name not in lora['models']:
+                raise Refused(f'LoRA {item.get("id")!r} is unknown or does not fit this model')
+            scale = item.get('scale', lora['scale'])
+            if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0 < scale <= 1.5:
+                raise Refused('a LoRA weight must be a number above 0 and at most 1.5')
+            if any(c['id'] == item['id'] for c in chosen):
+                raise Refused(f'LoRA {item["id"]!r} is listed twice')
+            chosen.append({'id': item['id'], 'scale': float(scale)})
+        return chosen
 
     def submit(self, body):
         mode = body.get('mode') or 'generate'
@@ -409,7 +447,8 @@ class Service:
                 negative = spec.get('negative', '')
             elif not isinstance(negative, str) or len(negative) > 1000:
                 raise Refused('the negative prompt must be text of at most 1000 characters')
-            fields = {'model': name, 'preset': preset, 'size': size, 'steps': steps, 'cfg': float(cfg), 'negative': negative}
+            fields = {'model': name, 'preset': preset, 'size': size, 'steps': steps, 'cfg': float(cfg), 'negative': negative,
+                      'loras': self._loras(body.get('loras'), name)}
         upscale = self._upscale_options(body.get('upscale'), required=mode == 'upscale')
         seed = body.get('seed') if mode != 'upscale' else 0
         if seed in (None, ''):

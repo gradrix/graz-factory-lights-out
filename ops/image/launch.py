@@ -81,9 +81,13 @@ def fetch():
         '        snapshot_download(m["base_repo"], allow_patterns=m["base_patterns"] + ["LICENSE"], local_dir="/models/" + m["base"])\n'
         '    else:\n'
         '        snapshot_download(m["repo"], allow_patterns=m["patterns"], local_dir="/models/" + m["dir"])\n'
-        'u = json.loads(sys.argv[2])\nsnapshot_download(u["repo"], allow_patterns=[u["file"], "README.md"], local_dir="/models/realesrgan")\n')
+        'u = json.loads(sys.argv[2])\nsnapshot_download(u["repo"], allow_patterns=[u["file"], "README.md"], local_dir="/models/realesrgan")\n'
+        's = u["seedvr2"]\nsnapshot_download(s["repo"], allow_patterns=[s["vae"]] + [e["dit"] for e in u["engines"].values() if "dit" in e], local_dir="/models/" + s["dir"])\n'
+        'for k, l in json.loads(sys.argv[3]).items():\n'
+        '    snapshot_download(l["repo"], allow_patterns=[l["file"]], local_dir="/models/loras/" + k)\n')
     sh('docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HF_HUB_OFFLINE=0', '-e', 'HF_HOME=/tmp/hf',
-       '-v', f'{target}:/models', f'{NAME}:{tag()}', 'python', '-c', code, json.dumps(presets()['models']), json.dumps(presets()['upscale']))
+       '-v', f'{target}:/models', f'{NAME}:{tag()}', 'python', '-c', code, json.dumps(presets()['models']), json.dumps(presets()['upscale']),
+       json.dumps(presets().get('loras', {})))
     verify()
 
 
@@ -107,6 +111,16 @@ def verify():
     got = subprocess.run(['sha256sum', str(MODELS / up['weights'])], capture_output=True, text=True, check=True).stdout.split()[0]
     if got != up['sha256']:
         sys.exit(f'{up["weights"]}: sha256 {got} differs from the pinned {up["sha256"]}')
+    seed = up['seedvr2']
+    pinned = [(f'{seed["dir"]}/{seed["vae"]}', seed['vae_sha256'])] + [(f'{seed["dir"]}/{e["dit"]}', e['sha256']) for e in up['engines'].values() if 'dit' in e]
+    pinned += [(f'loras/{k}/{l["file"]}', l['sha256']) for k, l in presets().get('loras', {}).items() if l.get('sha256')]
+    for name, want in pinned:
+        got = subprocess.run(['sha256sum', str(MODELS / name)], capture_output=True, text=True, check=True).stdout.split()[0]
+        if got != want:
+            sys.exit(f'{name}: sha256 {got} differs from the pinned {want}')
+    for k, l in presets().get('loras', {}).items():
+        if not l.get('sha256'):
+            print(f'warning: LoRA {k} has no pinned sha256 yet (file {MODELS / "loras" / k / l["file"]})')
     print('model files verified')
 
 
@@ -125,6 +139,9 @@ def settings():
 def up():
     env_file = settings()
     needed = [presets()['upscale']['weights']]
+    needed += [f'loras/{k}/{l["file"]}' for k, l in presets().get('loras', {}).items()]
+    seed = presets()['upscale']['seedvr2']
+    needed += [f'{seed["dir"]}/{seed["vae"]}'] + [f'{seed["dir"]}/{e["dit"]}' for e in presets()['upscale']['engines'].values() if 'dit' in e]
     for spec in presets()['models'].values():
         needed += [spec['dir'] + '/' + spec['gguf_file'], spec['base'] + '/model_index.json'] if spec['family'] == 'qwen21' else [spec['dir'] + '/model_index.json']
     for name in needed:
