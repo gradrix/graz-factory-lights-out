@@ -106,3 +106,13 @@ place in line (and its used slice), keeps working on the CPU, and waits at its n
 the mark before the model call. Its `run` wrapper takes the turn back when it comes. A one-off "give way at the start of
 CPU work" was rejected: the request usually arrives during the work, not before it. Not covered: environment
 preparation (`gflo/prepare.py`) and Harbor jobs.
+
+## Update 2026-12-12: media leases are live (units 28c, 28d)
+
+The router-unload hook (`ops/gpu/router_unload.py`) and the first media user, the image service
+([019](019-image-service.md)), ran on the rig: with the router holding 31.5 GB an image request took an `interactive` `media`
+lease, the router unloaded (VRAM down to 1.8 GB), the image was made, the pipeline was dropped and the lease released
+(2.4 GB used afterwards). The hook is set by the container that requests the lease (`GPU_LEASE_HOOK` in `ops/image/launch.py`):
+the requester grants itself, so the hook runs in its process. A requester in a container needs the host pid namespace,
+because the lease tracks waiters by pid. Not yet exercised live: an image request arriving while a benchmark job runs
+(covered by `tests/test_image_service.py` with the real lease CLI: the image goes before a waiting factory run).

@@ -293,6 +293,26 @@ The factory can build a static web app (HTML, CSS, JS, images; no server code) a
 - **Remove or roll back by hand**: on azure-vm, `/srv/apps/HOST/current` is a link to `releases/ID`; point it at an older release, or delete `/srv/apps/HOST` to take the app down.
 - Tested 2026-12-08: `hello.apps.lmgx.site` deployed through all steps; a drill release that passed staging and failed in production was rolled back automatically and the old release answered.
 
+## Image service: photos into Immich (unit 28d, [decision 019](decisions/architecture/019-image-service.md))
+
+`https://image.ts.vpn.lmgx.site` (mesh only): a page with a prompt, quality (fast 4-step Turbo LoRA, quality 35-step), size
+and seed. Each image takes an `interactive` `media` GPU lease (benchmarks give way at their next safe point, factory runs
+wait; the router's model is unloaded first), is made with Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0), then uploaded to the
+Immich album "Generated". Code `ops/image/` (service, generator, page, `launch.py`, `install.sh`), hook `ops/gpu/router_unload.py`,
+tests `tests/test_image_service.py`, `tests/test_image_launch.py`, `tests/test_router_unload.py`.
+
+- Install (from the committed tree): `ops/image/install.sh build`, `install.sh fetch` (about 26 GB into `~/llm-models/image`,
+  checked against the repository's SHA256SUMS), then `install.sh up`. `up` refuses without
+  `~/.local/state/gflo-image/immich.env` on the rig (mode 600: `IMMICH_URL`, `IMMICH_API_KEY` with `asset.upload`,
+  `album.create`, `album.read`, `albumAsset.create`, optional `IMMICH_ALBUM`).
+- Name and route: `ops/controller/route.sh add image 18200 /health '{"path":"/","status":200,"contains":"Image"}'` (decision 007
+  path: DNS, Caddy, revert on failure). The container listens on the mesh address `100.64.0.5:18200` only.
+- Look: `install.sh status`, `install.sh logs`; jobs and prompts `~/.local/state/gflo-image/data/jobs.jsonl`; photos kept for
+  the last 50 jobs in `data/out/`. A job that shows "upload failed" keeps its photo: fix Immich or the key, press Retry.
+- Measured 2026-12-12 (RTX 5090, WSL2): with the router holding 31.5 GB, an image request took the lease, the router unloaded (VRAM 31.5 to 1.8 GB), the fast preset made a 1024x1024 image in about 80 s including the model load, the quality preset (35 steps, 1152x768) in about 2 min, the GPU was back at 2.4 GB afterwards. Each lease loads the pipeline again (about 50 s); images queued while one is being made share the load.
+- Needs on the rig: `torch` cu128 wheels (Blackwell), `/etc/passwd` mounted read-only (the rig uid must resolve), host pid and network namespaces (lease tracks waiters by pid, the hook reaches the router on 127.0.0.1).
+- Roll back: `ops/image/launch.py down` on the rig and `route.sh remove image`.
+
 ## Use this checkout remotely
 
 Create `.gflo`, copy the private key through SSH, and forward only the model port:

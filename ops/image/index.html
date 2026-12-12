@@ -27,6 +27,7 @@
   h2 { font-size:1rem; margin:28px 0 8px; }
   ul { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
   li { display:grid; grid-template-columns: 96px 1fr; gap:12px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px; }
+  li.plain { grid-template-columns: 1fr; }
   .thumb { width:96px; height:96px; border-radius:6px; background:var(--bg); object-fit:cover; display:block; }
   .meta { min-width:0; }
   .prompt { overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
@@ -76,24 +77,28 @@ function render(jobs) {
   $('none').hidden = jobs.length > 0;
   for (const job of jobs) {
     const li = document.createElement('li');
+    const hasImage = job.state === 'done' || job.state === 'upload_failed' || job.state === 'uploading';
     const holder = document.createElement(job.link ? 'a' : 'div');
     if (job.link) { holder.href = job.link; holder.target = '_blank'; holder.rel = 'noopener'; holder.setAttribute('aria-label', 'Open in Immich'); }
-    const img = document.createElement('img');
-    img.className = 'thumb'; img.alt = ''; img.loading = 'lazy';
-    if (job.state === 'done' || job.state === 'upload_failed' || job.state === 'uploading') img.src = '/api/jobs/' + job.id + '/image';
-    holder.append(img);
+    if (hasImage) {
+      const img = document.createElement('img');
+      img.className = 'thumb'; img.alt = ''; img.loading = 'lazy'; img.src = '/api/jobs/' + job.id + '/image';
+      holder.append(img);
+    } else { li.classList.add('plain'); }
     const meta = document.createElement('div'); meta.className = 'meta';
     const prompt = document.createElement('div'); prompt.className = 'prompt'; prompt.textContent = job.prompt;
     const state = document.createElement('div');
     state.className = 'state' + (job.state === 'failed' || job.state === 'upload_failed' ? ' failed' : '');
-    state.textContent = (STATES[job.state] || job.state) + ' · ' + job.preset + ' · ' + job.size + ' · seed ' + job.seed + (job.error ? ' · ' + job.error : '');
+    state.textContent = (STATES[job.state] || job.state) + ' · ' + job.preset + ' · ' + job.size + ' · seed ' + job.seed + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
+    state.title = job.error || '';
     meta.append(prompt, state);
     if (job.state === 'upload_failed') {
       const retry = document.createElement('button'); retry.className = 'link'; retry.type = 'button'; retry.textContent = 'Retry upload';
       retry.onclick = async () => { try { await api('/api/jobs/' + job.id + '/retry', {}); poll(); } catch (e) { $('msg').textContent = e.message; } };
       meta.append(retry);
     }
-    li.append(holder, meta);
+    if (hasImage) li.append(holder);
+    li.append(meta);
     list.append(li);
   }
 }
