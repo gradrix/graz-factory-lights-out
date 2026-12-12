@@ -32,10 +32,12 @@ ship_round() {
   [ "$ROUND" = 1 ] || return 0
   local summary known
   known=$(cat "$INTERVENTIONS_FILE" 2>/dev/null || echo '{}')
+  # per issue {comments: the most seen in its thread, hand: recorded hand actions}; reported as their sum
   known=$(jq -c -n --argjson k "$known" --argjson now "$(printf '%s' "$INTERVENTIONS" | jq -s 'add // {}')" \
-    '$k * ($now | with_entries(select(.value > ($k[.key] // 0))))' 2>/dev/null) || known='{}'
+    'reduce ($now | to_entries[]) as $e ($k; .[$e.key].comments = ([.[$e.key].comments // 0, $e.value] | max))' 2>/dev/null) || known='{}'
   mkdir -p "$(dirname "$INTERVENTIONS_FILE")" && printf '%s\n' "$known" > "$INTERVENTIONS_FILE"
-  summary=$(jq -nc --arg at "$(date -Is)" --argjson rc "$1" --arg failed "${LOOP_FAILED:-}" --argjson iv "$known" \
+  summary=$(jq -nc --arg at "$(date -Is)" --argjson rc "$1" --arg failed "${LOOP_FAILED:-}" \
+    --argjson iv "$(jq -c 'map_values((.comments // 0) + (.hand // 0))' <<<"$known")" \
     '{at: $at, rc: $rc, failed_at: (if $rc == 0 then null else $failed end), interventions: $iv}')
   { printf '%s\n' "$summary"; cat "$EVENTS" 2>/dev/null; } | timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=10 "$RIG" \
     'mkdir -p ~/factory/loop && read -r s && printf "%s\n" "$s" > ~/factory/loop/round.json.new && mv ~/factory/loop/round.json.new ~/factory/loop/round.json && cat >> ~/factory/loop/events.jsonl' \
@@ -603,7 +605,7 @@ YIELD=0
 if [ "${1:-}" = --intervention ]; then  # REPO N TEXT: a hand action on an issue, for the rescue counter
   shift; known=$(cat "$INTERVENTIONS_FILE" 2>/dev/null || echo '{}')
   mkdir -p "$(dirname "$INTERVENTIONS_FILE")"
-  jq -c --arg i "$1#$2" '.[$i] = ((.[$i] // 0) + 1)' <<<"$known" > "$INTERVENTIONS_FILE.new" && mv "$INTERVENTIONS_FILE.new" "$INTERVENTIONS_FILE"
+  jq -c --arg i "$1#$2" '.[$i].hand = ((.[$i].hand // 0) + 1)' <<<"$known" > "$INTERVENTIONS_FILE.new" && mv "$INTERVENTIONS_FILE.new" "$INTERVENTIONS_FILE"
   ROUND=1; log "$1#$2 intervention: $3"; exit 0
 fi
 if [ "${1:-}" = --finish ]; then

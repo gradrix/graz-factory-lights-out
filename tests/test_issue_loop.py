@@ -766,6 +766,12 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/lab/issues/1/comments'] = []  # comments gone (closed issue, page lost): the count stays
         self.run_loop()
         self.assertEqual(self.shipped()[0][0]['interventions'], {'o/lab#1': 2})
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake), XDG_RUNTIME_DIR=str(self.fake),
+                   FORGEJO_TOKEN_FILE=str(self.fake / 'token'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'))
+        subprocess.run(['bash', str(LOOP), '--intervention', 'o/lab', '1', 'by hand'], env=env, check=True, capture_output=True)
+        self.shipped()
+        self.run_loop()
+        self.assertEqual(self.shipped()[0][0]['interventions'], {'o/lab#1': 3})  # hand actions add to the comments
 
     def test_a_hand_intervention_is_counted_and_shipped(self):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake), XDG_RUNTIME_DIR=str(self.fake),
