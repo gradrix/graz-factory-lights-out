@@ -26,7 +26,7 @@ class Generator:
 
     # ------------------------------------------------------------ loading
     def _free(self):
-        self.name = self.pipe = None
+        self.name = self.pipe = self.refiner = None
         gc.collect()
         try:
             import torch
@@ -152,8 +152,13 @@ class Generator:
             factor = long_edge / max(img.size)
             return img if factor == 1 else img.resize((round16(img.width * factor), round16(img.height * factor)), Image.LANCZOS)
 
-        if self.pipe is not None and self.name != up['refine']['model']:
-            self._free()  # the upscaler wants the VRAM the image model used
+        if self.pipe is not None:
+            if options.get('refine') and self.name == up['refine']['model'] and self.refiner is None:
+                from diffusers import ZImageImg2ImgPipeline  # the image model is the refiner: share its weights, load nothing more
+                self.refiner = ZImageImg2ImgPipeline.from_pipe(self.pipe)
+                self.refiner.set_progress_bar_config(disable=True)
+            elif not (self.refiner is not None and self.name == up['refine']['model']):
+                self._free()  # the upscaler (and a separate refiner) want the VRAM the image model used
         result = Image.fromarray(self._esrgan(image, check))
         if max(image.size) * 4 < target:  # a second pass: x4 again from the first result resized to a quarter of the target
             result = Image.fromarray(self._esrgan(fit(result, max(target // 4, 256)), check))
