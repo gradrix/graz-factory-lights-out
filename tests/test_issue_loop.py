@@ -85,7 +85,7 @@ case "$last" in
   *request.txt*) cat > "$FAKE/request.txt" ;;
   *deploy/status.json*) cat "$FAKE/deploy" 2>/dev/null || printf '{}\ndead\n' ;;
   *status.json*) cat "$FAKE/change" 2>/dev/null || printf '{}\nalive\n{}\n' ;;
-  *request.log*) echo "Traceback: boom" ;;
+  *request.log*) [ -f "$FAKE/gone" ] && exit 1; echo "Traceback: boom" ;;
   *) case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac ;;
 esac
 exit 0
@@ -701,6 +701,23 @@ class IssueLoop(unittest.TestCase):
                 self.assertEqual(self.kinds(self.run_loop(), n), [])
         self.routes['repos/o/lab/issues/6/comments'].append({'user': {'login': 'owner'}, 'body': 'retry'})
         self.assertEqual(self.kinds(self.run_loop(), 6), ['building'])
+
+    def test_a_run_whose_folder_is_gone_is_stuck_without_ending_the_round(self):
+        (self.fake / 'gone').write_text('')  # the rig has no request.log for it: tail fails
+        self.issue(6, 'Add a page', 'A page.', ['factory', 'change'], thread=[self.building('o-lab-6/100')])
+        self.issue(7, 'Other page', 'B page.', ['factory', 'change'])
+        self.change({}, alive='dead')
+        calls = self.run_loop()  # exits 0 (asserted by run_loop) and still reaches the next issue
+        self.assertEqual(self.kinds(calls, 6), ['stuck'])
+        self.assertEqual(self.kinds(calls, 7), ['building'])
+
+    def test_a_round_that_dies_logs_where(self):
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake), XDG_RUNTIME_DIR=str(self.fake),
+                   FORGEJO_TOKEN_FILE=str(self.fake / 'missing-token'))
+        done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('issue loop round failed (exit', done.stdout + done.stderr)
+        self.assertIn('line ', done.stdout + done.stderr)
 
     def building(self, run_id):
         return {'user': {'login': 'factory'}, 'body': f'<!-- gflo:building -->\nGot it.\n\n<sub>GFLO factory · run `{run_id}`</sub>'}

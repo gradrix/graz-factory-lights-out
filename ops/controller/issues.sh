@@ -14,6 +14,10 @@
 # GFLO_IGNORE_BUSY=1 (manual test while a benchmark holds the GPU), GFLO_NTFY_URLS, GFLO_NTFY_TOPIC, GFLO_NTFY_TOKEN_FILE,
 # GFLO_INFRA_SNAPSHOT, PROMETHEUS_URL.
 set -euo pipefail
+# A round that dies says where (2026-12-12: a run folder that had gone ended every round silently with exit 1).
+set -E
+trap 'LOOP_FAILED="line $LINENO: $BASH_COMMAND"' ERR
+trap 'rc=$?; [ "$rc" = 0 ] || echo "$(date -Iseconds) issue loop round failed (exit $rc) at ${LOOP_FAILED:-an unknown command}"' EXIT
 API=${FORGEJO_API:-https://git.ts.vpn.lmgx.site/api/v1}
 TOKEN=$(cat "${FORGEJO_TOKEN_FILE:-$HOME/.local/state/forgejo/gradrix-token}")
 TOPIC=${GFLO_TOPIC:-gflo-factory}
@@ -485,7 +489,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
         rejected) text="I built it, but the final check against your request failed, so nothing was proposed: $(jq -r .summary <<<"$record")" ;;
         *) text="The build stopped before it finished, so nothing was proposed." ;;
       esac
-      local tail; tail=$( { jq -r '.error // empty' <<<"$status"; rig "tail -c 600 $dir/request.log" 2>/dev/null; } | tail -c 800)
+      local tail; tail=$( { jq -r '.error // empty' <<<"$status"; rig "tail -c 600 $dir/request.log" 2>/dev/null || true; } | tail -c 800)
       local evidence; evidence=$(jq -r '[(.final.summary // empty), ((.repairs // [])[] | "repair: " + (.diagnosis // ""))] | join("\n")' <<<"$(rig "cat $dir/engine/record.json" 2>/dev/null || echo '{}')" 2>/dev/null) || evidence=""
       autoretry "$repo" "$n" "$comments" "$text" "$evidence"$'\n'"$tail" && return 0
       text="$text$(tried "$comments")"
