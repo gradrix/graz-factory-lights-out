@@ -31,11 +31,21 @@ class Budget:
         with self.locked() as data:
             if not data:
                 data.update(version=1, max_calls=max_calls, deadline=time.time() + seconds, calls=[])
-            if self.attempt is not None:
-                data.setdefault('attempts', {}).setdefault(self.attempt, time.time() + seconds)
+                data.setdefault('starts', {})[''] = time.time()
+            if self.attempt is not None and self.attempt not in data.setdefault('attempts', {}):
+                data['attempts'][self.attempt] = time.time() + seconds
+                data.setdefault('starts', {})[self.attempt] = time.time()
 
     def _deadline(self, data):
-        return data['attempts'][self.attempt] if self.attempt is not None else data['deadline']
+        """The stored deadline, moved on by the time this job's GPU lease spent paused since its start: giving the GPU
+        to someone else is not the request's own time (2026-12-12: control-plane#1 and gflo#1 builds ran out of their
+        1.5 h waiting behind other jobs). Ledgers written before starts were recorded keep their plain deadline."""
+        base = data['attempts'][self.attempt] if self.attempt is not None else data['deadline']
+        start = (data.get('starts') or {}).get(self.attempt if self.attempt is not None else '')
+        if start is None:
+            return base
+        from gflo import gpu_turn
+        return base + gpu_turn.paused_between(start, time.time())
 
     @classmethod
     def from_config(cls, config):
@@ -88,7 +98,11 @@ class Budget:
         """
         import signal
         def expired(signum, frame):
-            raise BudgetExceeded('request wall deadline exhausted')
+            try:  # pauses since the timer was set move the deadline on: wait out the rest
+                left = self.remaining()
+            except BudgetExceeded:
+                raise
+            signal.setitimer(signal.ITIMER_REAL, max(left, .001))
         remaining = self.remaining()
         previous = signal.getsignal(signal.SIGALRM)
         timer = signal.setitimer(signal.ITIMER_REAL, 0)

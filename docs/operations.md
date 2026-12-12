@@ -427,7 +427,8 @@ deadline counts per attempt (`budget_attempt`, the run id, set by the issue loop
 made every retry after one long attempt die at once). Reservations are made before a
 model execution, so interrupted calls consume an invocation; unreported usage remains unknown. One hosted CLI
 execution can make several provider requests: the invocation limit is not a hard provider token or monetary cap.
-Wall time includes controller work and waits. `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration.
+Wall time includes controller work and waits, except the time the job's GPU lease spent paused for another job (the
+deadline moves on by `gflo/gpu_turn.py paused_between` since the attempt's start; 2026-12-12 builds ran out waiting). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration.
 The legacy last-attempt `master_plan.sh` defaults off (`GFLO_MASTER_ON=0`); use hosted role slots for budgeted work.
 
 Hosted execution uses `ops/factory/hosted_call.sh`: isolated workspace/dependencies, OpenAI-only proxy, bounded

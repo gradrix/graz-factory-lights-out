@@ -43,6 +43,30 @@ class BudgetTests(unittest.TestCase):
             with self.assertRaises(BudgetExceeded):
                 Budget(path, seconds=100).remaining()
 
+    def test_time_the_gpu_lease_spent_paused_does_not_count_against_the_deadline(self):
+        import time
+        from unittest import mock
+        from gflo import gpu_turn
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'budget.json'
+            budget = Budget(path, seconds=.2, attempt='o-r-1/100')
+            windows = []
+            def paused(start, end):
+                windows.append((start, end))
+                return 0.6 if end - start > .1 else 0.0  # the job gives the GPU away for 0.6 s after 0.1 s
+            with mock.patch.object(gpu_turn, 'paused_between', paused):
+                started = time.monotonic()
+                with budget.deadline():  # the timer is set for 0.2 s, before the pause
+                    time.sleep(.4)  # it fires at 0.2 s, sees the pause and waits on instead of interrupting
+                self.assertGreaterEqual(time.monotonic() - started, .4)
+                self.assertGreater(budget.remaining(), .2)  # 0.4 s of wall time, 0.6 s of it paused
+                with self.assertRaises(BudgetExceeded), budget.deadline():
+                    time.sleep(2)  # the extension is spent too: interrupted
+            self.assertLess(windows[0][1] - windows[0][0], .05)  # measured from the attempt's start
+            with mock.patch.object(gpu_turn, 'paused_between', lambda start, end: 0.0):
+                with self.assertRaises(BudgetExceeded):
+                    budget.remaining()  # no pause, no extension
+
     def test_each_attempt_has_its_own_deadline_and_attempts_share_the_call_cap(self):
         import time
         with tempfile.TemporaryDirectory() as tmp:
