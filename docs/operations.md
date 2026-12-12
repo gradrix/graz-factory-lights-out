@@ -333,23 +333,34 @@ The factory can build a static web app (HTML, CSS, JS, images; no server code) a
 
 ## Image service: photos into Immich (unit 28d, [decision 019](decisions/architecture/019-image-service.md))
 
-`https://image.ts.vpn.lmgx.site` (mesh only): a page with three modes. *Text to image*: prompt, quality (fast 4-step Turbo LoRA,
-quality 35-step), size and seed. *Edit an image*: a source (a file, or the Edit button on a result) plus an instruction, made by
-the same model (output keeps the source's aspect ratio at about 1 megapixel). *Upscale to 4K*: Real-ESRGAN x4plus in GPU tiles,
-then resized to a 3840 px long edge (about 3 s on the 5090). Each image takes an `interactive` `media` GPU lease (benchmarks give way at their next safe point, factory runs
-wait; the router's model is unloaded first), is made with Qwen-Image-2.1 Uncensored Omni (GGUF Q8_0), then uploaded to the
-Immich album "Generated". Code `ops/image/` (service, generator, page, `launch.py`, `install.sh`), hook `ops/gpu/router_unload.py`,
-tests `tests/test_image_service.py`, `tests/test_image_launch.py`, `tests/test_router_unload.py`.
+`https://image.ts.vpn.lmgx.site` (mesh only): a page with three modes. *Text to image*: model, quality, size, seed, and under "Advanced" steps,
+CFG, negative prompt and how many images. *Edit an image*: a source (a file, or the Edit button on a result) plus an instruction. *Upscale only*.
+"Upscale the result" (any mode) runs Real-ESRGAN x4plus after the image is made, to a 2560, 3840, 5120 or 7680 px long edge (two passes
+when the target is more than 4x the source). Models (`ops/image/presets.json`, one at a time on the GPU):
 
-- Install (from the committed tree): `ops/image/install.sh build`, `install.sh fetch` (about 26 GB into `~/llm-models/image`,
-  checked against the repository's SHA256SUMS), then `install.sh up`. `up` refuses without
+| id | model | does | licence | measured on the 5090 (warm) |
+|---|---|---|---|---|
+| `qwen-omni` (default) | Qwen-Image-2.1 Uncensored Omni, GGUF Q8_0 | generate, edit | Qwen research | fast 4 steps about 60 s with the model load, quality 35 steps about 2 min |
+| `z-image-turbo` | Z-Image-Turbo 6B | generate | Apache-2.0 | 1536x1024 in 47 s with the load (31 s of it) |
+| `z-image` | Z-Image 6B base (negative prompt, 30 steps CFG 4) | generate | Apache-2.0 | 768x1152 quality in 37 s with the load |
+| `flux2-klein-4b` | FLUX.2 klein 4B distilled | generate, edit | Apache-2.0 | 4 steps in 15 s with the load, edit 38 s |
+
+Only Qwen Omni is an uncensored fine-tune; the others are the official releases (Z-Image is permissive, klein has a safety filter). The
+upscaler adds about 1 to 3 s per pass; a 7680x7680 result is a 53 MB PNG. Each image takes an `interactive` `media` GPU lease
+(benchmarks give way at their next safe point, factory runs wait; the router's model is unloaded first), then goes to the Immich album
+"Generated". The lease is granted at the holder's next safe point, so behind a long factory model call an image can wait minutes
+(observed: 10 to 20 minutes behind `factory-improve` and a factory change). Code `ops/image/` (service, generator, page, `launch.py`,
+`install.sh`), hook `ops/gpu/router_unload.py`, tests `tests/test_image_service.py`, `tests/test_image_launch.py`, `tests/test_router_unload.py`.
+
+- Install (from the committed tree): `ops/image/install.sh build`, `install.sh fetch` (about 100 GB for every model into `~/llm-models/image`,
+  Qwen and Real-ESRGAN checked against SHA256SUMS and a pinned sha256, the others by file presence), then `install.sh up`. `up` refuses without
   `~/.local/state/gflo-image/immich.env` on the rig (mode 600: `IMMICH_URL`, `IMMICH_API_KEY` with `asset.upload`,
   `album.create`, `album.read`, `albumAsset.create`, `asset.delete` for the page's Delete button and `asset.update` so the photo's
   description can be set; optional `IMMICH_ALBUM`).
 - Name and route: `ops/controller/route.sh add image 18200 /health '{"path":"/","status":200,"contains":"Image"}'` (decision 007
   path: DNS, Caddy, revert on failure). The container listens on the mesh address `100.64.0.5:18200` only.
-- Description: every photo gets the prompt, a blank line, then `Made with MODEL · preset (steps, CFG, Turbo LoRA) · size · seed N` (edits
-  and upscales say what they came from). It is set through the Immich API (needs `asset.update`; without it the job still
+- Description: every photo gets the prompt, a blank line, then `Made with MODEL · preset (steps, CFG, Turbo LoRA) · size · seed N` (plus the negative prompt when one was used; edits
+  and upscales say what they came from; an upscale adds a line `Upscaled to N px on the long edge with Real-ESRGAN x4plus`). It is set through the Immich API (needs `asset.update`; without it the job still
   finishes with a visible note) and is also embedded in the PNG (iTXt `Description`, plus `gflo-image` with the settings as JSON), so
   it travels with the file. Source images of edits and upscales are copied per job (`data/src`), uploads kept for the last 20.
 - Delete (page button or `DELETE /api/jobs/ID`): the photo goes to Immich's trash first (recoverable there, not forced), then the local copy and the list entry go; when Immich refuses (key without `asset.delete`) nothing is removed and the reason is shown. Verified live 2026-12-12: album 3 to 2 assets.

@@ -55,6 +55,31 @@ image is made. Reachable from inside the network only. A simple page to generate
   as a dedicated editor. The service has one model today; a second one means a second pipeline class in `generator.py` and a model
   choice in the presets, nothing else.
 
+## Added 2026-12-12 (later): model registry, upscale as an option, why not ComfyUI
+
+- **Model registry** (`presets.json` `models`, loader per `family` in `generator.py`): Qwen Omni (kept as default), Z-Image-Turbo,
+  Z-Image base, FLUX.2 klein 4B. All load through Diffusers 0.43 (`ZImagePipeline`, `Flux2KleinPipeline`, `QwenImage21Pipeline`), so
+  the service gained about 40 lines for three models. Settings come from each model card (Z-Image-Turbo 9 steps CFG 0; Z-Image 30 steps
+  CFG 4 with a negative prompt; klein 4 steps CFG 1); the page overrides steps, CFG and negative prompt per job; sizes up to 2048x2048 are
+  allowed per model by `max_pixels` (Qwen 2.4 MP, the others 4.2 MP). Z-Image and klein sit fully on the GPU (19 GB and 15 GB);
+  Qwen needs CPU offload. One model is held at a time.
+- **Not added** (looked at, 2026-12-12): `Qwen-Image-Edit-2511` (the Omni model and klein already edit; the repository is 57 GB),
+  FLUX.2 klein 9B (gated, non-commercial licence), Krea2 and community "uncensored" fine-tunes (unverified claims, licences differ;
+  each is one registry entry plus a download when wanted), SeedVR2 (see above: needs its own runtime).
+- **Upscale is an option of any job**: `upscale: {target}` with targets 2560, 3840, 5120, 7680 px (long edge), a second x4 pass when
+  the target is more than 4x the source. Measured: 1024 to 4096 in 1 to 2 s; 7680x7680 works (53 MB PNG). Required fix found live:
+  with Z-Image resident (19 GB) beside Real-ESRGAN the GPU thrashed (60 s instead of 1 s, 38 GB "allocated" on a 32 GB card), so the image
+  model is freed before the upscaler runs.
+- **Measured and rejected: a Z-Image-Turbo "detail pass"** (tiled 1024 px img2img over the upscaled image, overlap 128, blended) at
+  strength 0.25 and 0.5 made fur softer and more painterly than plain Real-ESRGAN, so it was removed. A better upscaler (SeedVR2) is the
+  route to more real detail, not a second diffusion pass at low strength.
+- **Why not ComfyUI, InvokeAI or another existing app** (asked 2026-12-12; the web search was thin, so this rests on what the service
+  has to do): they cover generation, editing and upscaling, but the parts that make this service are the ones they lack: the GPU lease
+  with the router unloaded first and top priority, Immich upload with description and delete, mesh-only binding with Host and Origin
+  checks, and a small persistent job log. ComfyUI would add a node graph protocol, custom nodes (arbitrary code from the internet that
+  needs network access) and a second process to supervise; adding a model here costs a registry entry. Revisit if we need ControlNet,
+  LoRA stacks or video: then ComfyUI becomes a backend behind this same front door, not a replacement.
+
 ## Not done / assumptions
 
 - No login: anyone on the mesh can generate. The mesh is the owner's own devices; a login is a later step if that changes.
