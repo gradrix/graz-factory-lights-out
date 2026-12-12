@@ -374,6 +374,111 @@ autoretry() {  # REPO N COMMENTS WHAT DETAILS: another attempt on its own (owner
   comment "$1" "$2" retry "$4 I'm trying again on my own with a different approach (attempt $((used + 2)) of $((AUTO_ATTEMPTS + 1))). What failed:"$'\n\n```\n'"$(tail -c 3000 <<<"$5")"$'\n```' || return 0
   log "$1#$2 trying again on its own ($((used + 2)) of $((AUTO_ATTEMPTS + 1)))"
 }
+# Self-healing (unit 30 slice C, product decision 008): a build that failed because of the factory itself (heal.py
+# classify on the rig) gets a factory fix before anything else. The rig runs heal.py (Codex writes a failing test and the
+# fix; the new tests must fail on main and pass with it, the suite must pass, a fresh hosted review must approve and find
+# no weakened safeguard and nothing copied from the evidence) and offers a patch; it cannot push. Here, on the trusted
+# side, the patch's paths are checked again and it is committed to Forgejo main (the loop's own checkout ~/gflo-live
+# follows it next round, then the issue is built again). The same failure after a fix reverts it; two reverted fixes in a
+# row pause self-healing (HEAL_STATE/paused, the owner removes it). At most GFLO_HEAL_PER_DAY fixes a day.
+HEAL_ON=${GFLO_HEAL_ON:-1}
+HEAL_STATE=${GFLO_HEAL_STATE:-$HOME/.local/state/gflo-heal}
+HEAL_REMOTE=${GFLO_HEAL_REMOTE:-ssh://git@git.ts.vpn.lmgx.site:2222/gradrix/gflo.git}
+HEAL_MIRROR=${GFLO_HEAL_MIRROR-git@github.com:gradrix/graz-factory-lights-out.git}
+HEAL_PER_DAY=${GFLO_HEAL_PER_DAY:-3}
+HEAL_MINUTES=${GFLO_HEAL_MINUTES:-120}
+HEAL_PROTECTED='^(ops/lab/|\.githooks/|docs/decisions/|ops/controller/pathguard\.sh$|ops/controller/hosted_auth\.sh$|ops/factory/heal\.py$|tests/test_heal\.py$|ops/factory/codex_box\.sh$)'
+heal_ledger() { mkdir -p "$HEAL_STATE" && jq -nc --arg k "$1" --arg s "$2" --arg i "$3" --arg c "$4" '{t: now | floor, kind: $k, signature: $s, issue: $i, commit: $c}' >> "$HEAL_STATE/heals.jsonl"; }
+heal_bad_in_a_row() {  # the latest fixes that had to be reverted, newest first
+  jq -s '([.[] | select(.kind == "reverted") | .commit]) as $r | [.[] | select(.kind == "fixed") | .commit] | reverse
+    | (map(. as $c | $r | index($c) != null) | index(false)) // length' "$HEAL_STATE/heals.jsonl" 2>/dev/null || echo 0
+}
+heal_git() { git -c user.name='GFLO self-heal' -c user.email=factory@gflo.invalid "$@"; }
+heal_publish() {  # RUNDIR TITLE ISSUE → the short commit on stdout; 1 with the reason on stderr
+  local dir=$1 title=$2 issue=$3 tmp files rc=0 commit
+  tmp=$(mktemp -d)
+  {
+    ssh -o BatchMode=yes "$RIG" "cat $dir/heal/fix.patch" > "$tmp/fix.patch" && [ -s "$tmp/fix.patch" ] || { echo "no patch on the rig"; exit 1; }
+    git clone -q --branch main "$HEAL_REMOTE" "$tmp/gflo" 2>&1 || { echo "could not clone gflo"; exit 1; }
+    files=$(git -C "$tmp/gflo" apply --numstat "$tmp/fix.patch" | cut -f3) || { echo "the patch does not apply to main"; exit 1; }
+    grep -qE '^tests/test_[A-Za-z0-9_]+\.py$' <<<"$files" || { echo "the patch has no test module"; exit 1; }
+    grep -qvE '^tests/' <<<"$files" || { echo "the patch changes only tests"; exit 1; }
+    ! grep -E "$HEAL_PROTECTED" <<<"$files" || { echo "the patch changes protected paths"; exit 1; }
+    git -C "$tmp/gflo" apply --index "$tmp/fix.patch" &&
+      heal_git -C "$tmp/gflo" commit -qm "Self-heal: $title"$'\n\n'"Found on a factory build ($issue); fixed and verified by ops/factory/heal.py (failing test first, full suite, independent review)." &&
+      git -C "$tmp/gflo" push -q origin HEAD:main 2>&1 || { echo "could not commit or push (main moved?)"; exit 1; }
+    [ -z "$HEAL_MIRROR" ] || timeout 120 git -C "$tmp/gflo" push -q "$HEAL_MIRROR" HEAD:main >/dev/null 2>&1 || true
+    git -C "$tmp/gflo" rev-parse --short HEAD
+  } > "$tmp/out" 2>&1 < /dev/null || rc=$?
+  commit=$(tail -1 "$tmp/out"); [ "$rc" = 0 ] && echo "$commit" || tail -c 400 "$tmp/out" >&2
+  rm -rf "$tmp"; return "$rc"
+}
+heal_revert() {  # COMMIT SIGNATURE ISSUE: the fix did not help; undo it, count it, and pause after two in a row
+  local tmp; tmp=$(mktemp -d)
+  if git clone -q --branch main "$HEAL_REMOTE" "$tmp/gflo" >/dev/null 2>&1 && heal_git -C "$tmp/gflo" revert --no-edit "$1" >/dev/null 2>&1 &&
+     git -C "$tmp/gflo" push -q origin HEAD:main >/dev/null 2>&1; then
+    [ -z "$HEAL_MIRROR" ] || timeout 120 git -C "$tmp/gflo" push -q "$HEAL_MIRROR" HEAD:main >/dev/null 2>&1 || true
+    heal_ledger reverted "$2" "$3" "$1"; log "$3 self-heal $1 did not help ($2): reverted"
+    if [ "$(heal_bad_in_a_row)" -ge 2 ]; then
+      touch "$HEAL_STATE/paused"
+      notify high "Self-healing paused" "Two factory fixes in a row did not help and were reverted (last: $2). Remove $HEAL_STATE/paused on acer to resume." "$WEB/gradrix/gflo/commits/branch/main"
+      log "self-healing paused after two reverted fixes"
+    fi
+  else
+    log "$3 could not revert self-heal $1"
+  fi
+  rm -rf "$tmp"
+}
+healing() {  # REPO N COMMENTS DIR ID: 0 when self-healing took this round (started, running, or fixed and building again)
+  local repo=$1 n=$2 comments=$3 dir=$4 id=$5 state sha cls sig result title commit fixed
+  [ "$HEAL_ON" = 1 ] || return 1
+  state=$(rig "if [ -s $dir/heal/heal.json ]; then jq -c . $dir/heal/heal.json; elif [ -s $dir/heal/pid ] && kill -0 \$(cat $dir/heal/pid) 2>/dev/null; then echo running; elif [ -e $dir/heal/given-up ]; then echo given-up; else echo none; fi" 2>/dev/null) || return 1
+  case $state in
+    running) log "$repo#$n healing the factory: running"; return 0 ;;
+    given-up) return 1 ;;
+    none)
+      sha=$(code_on_rig) || return 1
+      cls=$(rig "mkdir -p $dir/heal && cd ~/gflo-mm/$sha && python3 ops/factory/heal.py classify --run $dir > $dir/heal/classify.json && jq -r .evidence $dir/heal/classify.json > $dir/heal/evidence.txt && jq -r .signature $dir/heal/classify.json > $dir/heal/signature.txt && jq -c '{cause, signature}' $dir/heal/classify.json" 2>/dev/null) || return 1
+      [ "$(jq -r .cause <<<"$cls")" = factory ] || { rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; }
+      sig=$(jq -r .signature <<<"$cls")
+      # the same failure came back after a fix for it (since the owner last wrote): that fix did not help
+      fixed=$(jq -r --arg s "$sig" '([.[].kind] | rindex("owner") // -1) as $o | [.[$o + 1:][] | select(.kind == "healed")
+        | .body | select(contains("`" + $s + "`")) | capture("commit `(?<c>[0-9a-f]{7,40})`").c] | last // empty' <<<"$comments")
+      if [ -n "$fixed" ]; then
+        jq -e --arg c "$fixed" 'select(.kind == "reverted" and .commit == $c)' "$HEAL_STATE/heals.jsonl" >/dev/null 2>&1 || heal_revert "$fixed" "$sig" "$repo#$n"
+        rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
+      fi
+      if [ -e "$HEAL_STATE/paused" ]; then log "$repo#$n factory failure ($sig), self-healing is paused"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; fi
+      if [ "$(jq -s '[.[] | select(.kind == "fixed" and .t > (now - 86400))] | length' "$HEAL_STATE/heals.jsonl" 2>/dev/null || echo 0)" -ge "$HEAL_PER_DAY" ]; then
+        log "$repo#$n factory failure ($sig), but $HEAL_PER_DAY fixes were made today"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
+      fi
+      # main as Forgejo has it (the loop's own checkout follows it) goes to the rig as a bundle: the rig has no Forgejo access
+      git -C "$GFLO" bundle create - HEAD 2>/dev/null | ssh -o BatchMode=yes "$RIG" "cat > $dir/heal/main.bundle" &&
+        rig "rm -rf $dir/heal/ws && git clone -q $dir/heal/main.bundle $dir/heal/ws" &&
+        MIN_TTL=$((HEAL_MINUTES * 60 + 600)) "${GFLO_HOSTED_AUTH:-$GFLO/ops/controller/hosted_auth.sh}" "$RIG" "$dir/heal/auth.json" ||
+        { log "$repo#$n could not prepare self-healing"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; }
+      rig "cd ~/gflo-mm/$sha && { nohup env PATH=$RIG_HOME/.local/share/gflo/codex/0.177.3/bin:$RIG_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin GFLO_CODEX_AUTH=$dir/heal/auth.json timeout $((HEAL_MINUTES * 60)) python3 ops/factory/heal.py run --workspace $dir/heal/ws --signature \"\$(cat $dir/heal/signature.txt)\" --evidence $dir/heal/evidence.txt --issue $repo#$n --out $dir/heal > $dir/heal/log 2>&1 < /dev/null & echo \$! > $dir/heal/pid; }" ||
+        { log "$repo#$n could not start self-healing"; return 1; }
+      comment "$repo" "$n" heal "This build failed because of the factory itself (\`$sig\`), not because of your request. I'm fixing the factory first: a hosted model writes a test that shows the failure and the fix; it goes in only when that test passes, the whole suite passes and an independent review approves. Then I build this again."
+      log "$repo#$n healing the factory: $sig"; return 0 ;;
+  esac
+  jq -e 'type == "object"' <<<"$state" >/dev/null 2>&1 || return 1
+  rig "rm -f -- $dir/heal/auth.json" >/dev/null 2>&1 || true
+  sig=$(jq -r .signature <<<"$state")
+  if [ "$(jq -r .outcome <<<"$state")" != verified ]; then
+    log "$repo#$n self-healing found no safe fix ($(jq -r '.reason // ""' <<<"$state" | head -c 200))"
+    rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
+  fi
+  [ -e "$HEAL_STATE/paused" ] && { log "$repo#$n self-healing is paused: the verified fix is not applied"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; }
+  title=$(jq -r '.title // "factory failure"' <<<"$state")
+  if ! commit=$(heal_publish "$dir" "$title" "$repo#$n" 2> "$ERR.heal"); then
+    log "$repo#$n self-heal not applied: $(head -c 300 "$ERR.heal")"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
+  fi
+  heal_ledger fixed "$sig" "$repo#$n" "$commit"
+  comment "$repo" "$n" healed "I fixed the factory (\`$sig\`): commit \`$commit\` in gflo, $title. $(jq -r '.explanation // "" | gsub("\\s+"; " ") | .[-600:]' <<<"$state") Building this again with the fix."
+  notify default "Factory fixed itself" "$title, found on $repo#$n (commit $commit)." "$WEB/gradrix/gflo/commit/$commit"
+  log "$repo#$n self-healed the factory: $commit ($sig)"; return 0
+}
 # Live exploration (unit 30 slice B, decision 008): before a deployed change is called done, explore.py uses the live
 # app (Playwright on the rig, read-only) and judges it against the request. Gaps start another build on their own with
 # the findings in its request, at most GFLO_EXPLORE_ROUNDS times since the owner last wrote; then the issue is stuck.
@@ -399,7 +504,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 target=${7:-$1} id dir sha text out status alive record outcome pr where=""
   # The latest build still without an outcome (no reply or stuck after its note), whatever the owner said since: a
   # comment during a build must not start a second one (QA 23c F1).
-  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck" or .kind == "retry" or .kind == "explore")] | length) > 0
+  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck" or .kind == "retry" or .kind == "explore" or .kind == "healed")] | length) > 0
     then empty else (.[$b].body | capture("run `(?<id>[^`]+)`").id // empty) end' <<<"$comments")
   # a reply to a "checks" note (CI failed or never ran on the factory's pull request) checks that pull request again before
   # building anew: the cause is often outside the change (a runner, a guard), and the build itself was accepted
@@ -561,6 +666,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
       esac
       local tail; tail=$( { jq -r '.error // empty' <<<"$status"; rig "tail -c 600 $dir/request.log" 2>/dev/null || true; } | tail -c 800)
       local evidence; evidence=$(jq -r '[(.final.summary // empty), ((.repairs // [])[] | "repair: " + (.diagnosis // ""))] | join("\n")' <<<"$(rig "cat $dir/engine/record.json" 2>/dev/null || echo '{}')" 2>/dev/null) || evidence=""
+      healing "$repo" "$n" "$comments" "$dir" "$id" && return 0
       autoretry "$repo" "$n" "$comments" "$text" "$evidence"$'\n'"$tail" && return 0
       text="$text$(tried "$comments")"
       if comment "$repo" "$n" stuck "$text Reply here to retry; details that narrow the request help."$'\n\n<details><summary>Technical details</summary>\n\n'"Run \`$id\`, $outcome."$'\n\n```\n'"$tail"$'\n```\n</details>' ; then  # no ping for a lost note (QA 23c F4)

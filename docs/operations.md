@@ -265,6 +265,18 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   "running"; kept on acer while the rig is unreachable). An intervention is an owner comment labelled as posted by
   Claude or Codex for the owner, or a hand action recorded with `issues.sh --intervention REPO N TEXT`; counts persist in
   `~/.local/state/gflo-issues/interventions.json`. A delivery of an issue with any intervention counts as rescued.
+- Self-healing (unit 30 slice C, decision 008): when a build fails because of the factory itself (`ops/factory/heal.py
+  classify` on the rig: an exception in the controller or engine, a budget, a queue that never started, a crashed
+  exploration; a failing step, a rejected final check or an owner question are the request's), the loop sends main to
+  the rig as a git bundle (the rig has no Forgejo access), stages a run-only Codex login and starts `heal.py run`: Codex
+  (`ops/factory/codex_box.sh`, egress only to OpenAI) writes a failing test, then the fix, with synthetic data (the repo
+  is public). The patch is offered only when its tests fail on main and pass with it, the whole suite passes, and a fresh
+  read-only review approves, weakens no safeguard and copies nothing from the evidence. On acer the loop checks the paths
+  again (a test module, code outside tests, nothing under ops/lab, .githooks, docs/decisions, pathguard, hosted_auth or
+  the healer itself), commits "Self-heal: KIND in FILE" to Forgejo main and GitHub, notes `healed` on the issue (one
+  default ping) and builds it again; `~/gflo-live` picks the fix up next round. The same failure after a fix reverts it;
+  two reverted fixes in a row write `~/.local/state/gflo-heal/paused` and page the owner (remove it to resume). At most
+  `GFLO_HEAL_PER_DAY` (3) fixes a day; `GFLO_HEAL_ON=0` turns it off. Ledger: `~/.local/state/gflo-heal/heals.jsonl`.
 - Live exploration (unit 30 slice B, decision 008): a change that goes live is not called done until
   `ops/factory/explore.py` has used it (Playwright on the rig under a factory GPU lease, GET only, same-origin pages,
   model-free checks for load errors and "not set up" text, the role model judging each acceptance criterion). The release

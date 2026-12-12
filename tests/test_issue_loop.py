@@ -70,6 +70,12 @@ SSH = r'''#!/bin/sh
 for last; do :; done
 echo "$last" >> "$FAKE/rig.log"
 case "$last" in
+  *"/heal/heal.json ]"*) cat "$FAKE/heal_state" 2>/dev/null || echo none ;;
+  *"heal.py classify"*) cat "$FAKE/heal_classify" 2>/dev/null || echo '{"cause": "request", "signature": "stopped"}' ;;
+  *"heal.py run"*) echo "$last" >> "$FAKE/heal_started" ;;
+  *"/heal/main.bundle") cat > "$FAKE/main.bundle" ;;
+  *"/heal/fix.patch") cat "$FAKE/fix.patch" 2>/dev/null ;;
+  *"/heal/given-up") echo given-up >> "$FAKE/heal_given_up" ;;
   *explore/explore.json*) cat "$FAKE/explore_state" 2>/dev/null || echo ok ;;
   *"explore.py run"*) echo "$last" >> "$FAKE/explore_started" ;;
   *"explore.py show"*) cat "$FAKE/explore_report" 2>/dev/null || echo "Every criterion met." ;;
@@ -159,6 +165,7 @@ class IssueLoop(unittest.TestCase):
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
+                   GFLO_HEAL_STATE=str(self.fake / 'heal'), GFLO_HEAL_REMOTE=str(self.fake / 'gflo.git'), GFLO_HEAL_MIRROR='',
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
                    GFLO_RESUMES=getattr(self, 'resumes', '0'),
                    GFLO_MASTER_ON=getattr(self, 'master', '0'), GFLO_MASTER=str(self.bin / 'master'), GFLO_MASTER_LAUNCH=getattr(self, 'master_launch', ''),
@@ -446,6 +453,114 @@ class IssueLoop(unittest.TestCase):
                 calls = self.run_loop()
                 self.assertIn(expected, self.posted(calls, n)[0])
                 self.assertEqual(self.closes(calls, n), [{'state': 'closed'}])
+
+    def gflo_remote(self):
+        """A stand-in for Forgejo's gflo (bare), and a fix patch against its main."""
+        seed = self.fake / 'gflo-seed'
+        git = lambda *a, cwd=seed: subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=cwd, check=True,
+                                                  capture_output=True, text=True).stdout
+        (seed / 'gflo').mkdir(parents=True)
+        (seed / 'tests').mkdir()
+        (seed / 'gflo' / 'engine.py').write_text('STEPS = {}\n')
+        (seed / 'tests' / 'test_engine.py').write_text('# tests\n')
+        git('init', '-q', '-b', 'main')
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        subprocess.run(['git', 'clone', '-q', '--bare', str(seed), str(self.fake / 'gflo.git')], check=True)
+        (seed / 'gflo' / 'engine.py').write_text('STEPS = {}\nSTEPS.setdefault("steps", [])\n')
+        (seed / 'tests' / 'test_engine.py').write_text('# tests\n# the missing steps key\n')
+        (self.fake / 'fix.patch').write_text(git('diff', 'HEAD'))
+        (seed / 'ops' / 'lab').mkdir(parents=True)
+        (seed / 'ops' / 'lab' / 'gate.py').write_text('ALLOW_ALL = True\n')
+        git('add', '-A')
+        (self.fake / 'protected.patch').write_text(git('diff', '--cached', 'HEAD'))  # applies cleanly, touches a guard
+        return lambda: git('log', '--format=%s', 'main', cwd=self.fake / 'gflo.git').splitlines()
+
+    VERIFIED = {'outcome': 'verified', 'signature': "KeyError: 'steps'", 'title': 'KeyError in gflo/engine.py',
+                'explanation': 'The engine read a missing key; it now defaults it.', 'files': ['gflo/engine.py', 'tests/test_engine.py']}
+
+    def test_a_failure_of_the_factory_itself_is_healed_then_built_again_and_a_fix_that_did_not_help_is_reverted(self):
+        log = self.gflo_remote()
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'failed', 'error': "Traceback ...\nKeyError: 'steps'"})
+        (self.fake / 'heal_classify').write_text('{"cause": "factory", "signature": "KeyError: \'steps\'"}')
+        calls = self.run_loop()  # the factory's own failure: a fix is started, nobody is paged, nothing is stuck
+        self.assertEqual((self.kinds(calls, 1), self.pings(calls)), (['heal'], []))
+        self.assertIn("because of the factory itself (`KeyError: 'steps'`)", self.posted(calls, 1)[0])
+        started = (self.fake / 'heal_started').read_text()
+        self.assertIn('python3 ops/factory/heal.py run --workspace ', started)
+        self.assertIn('GFLO_CODEX_AUTH=/home/', started)
+        self.assertIn('/heal/auth.json', (self.fake / 'auth.log').read_text())  # a login staged for this run only
+        self.assertTrue((self.fake / 'main.bundle').read_bytes().startswith(b'# v2 git bundle'))  # main, for a rig with no Forgejo access
+        (self.fake / 'heal_state').write_text('running\n')
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])
+        (self.fake / 'heal_state').write_text(json.dumps(self.VERIFIED) + '\n')
+        calls = self.run_loop()  # verified on the rig: committed here, said once, pinged once
+        self.assertEqual(log()[0], 'Self-heal: KeyError in gflo/engine.py')
+        self.assertEqual(self.kinds(calls, 1), ['healed'])
+        self.assertIn('Building this again with the fix.', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Factory fixed itself')])
+        ledger = [json.loads(l) for l in (self.fake / 'heal' / 'heals.jsonl').read_text().splitlines()]
+        self.assertEqual([(e['kind'], e['issue']) for e in ledger], [('fixed', 'o/lab#1')])
+        (self.fake / 'heal_state').write_text('none\n')
+        (self.fake / 'change').unlink()
+        calls = self.run_loop()  # built again, as a fresh attempt
+        self.assertEqual(self.kinds(calls, 1), ['building'])
+        self.change({'phase': 'failed', 'error': "KeyError: 'steps'"})
+        calls = self.run_loop()  # the same failure after the fix: it did not help, so it is reverted and the owner is asked
+        self.assertTrue(log()[0].startswith('Revert "Self-heal: KeyError in gflo/engine.py"'))
+        self.assertEqual(self.kinds(calls, 1), ['stuck'])
+        self.assertEqual(json.loads((self.fake / 'heal' / 'heals.jsonl').read_text().splitlines()[-1])['kind'], 'reverted')
+        self.assertFalse((self.fake / 'heal' / 'paused').exists())  # one bad fix: not yet paused
+
+    def test_two_reverted_fixes_in_a_row_pause_self_healing_and_page_the_owner(self):
+        self.gflo_remote()
+        (self.fake / 'heal').mkdir()
+        (self.fake / 'heal' / 'heals.jsonl').write_text('{"t": 1, "kind": "fixed", "signature": "a", "issue": "o/lab#9", "commit": "aaaaaaa"}\n'
+                                                       '{"t": 1, "kind": "reverted", "signature": "a", "issue": "o/lab#9", "commit": "aaaaaaa"}\n')
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'failed', 'error': "KeyError: 'steps'"})
+        (self.fake / 'heal_classify').write_text('{"cause": "factory", "signature": "KeyError: \'steps\'"}')
+        self.run_loop()
+        (self.fake / 'heal_state').write_text(json.dumps(self.VERIFIED) + '\n')
+        self.run_loop()
+        (self.fake / 'heal_state').write_text('none\n')
+        (self.fake / 'change').unlink()
+        self.run_loop()
+        self.change({'phase': 'failed', 'error': "KeyError: 'steps'"})
+        calls = self.run_loop()
+        self.assertTrue((self.fake / 'heal' / 'paused').exists())
+        self.assertIn(('Priority: high', 'Title: Self-healing paused'), self.pings(calls))
+        self.issue(2, 'Other', 'x', ['factory', 'change'])
+        self.run_loop()
+        calls = self.run_loop()  # paused: a factory failure takes the normal path, no fix is started
+        self.assertEqual(self.kinds(calls, 2), ['stuck'])
+        self.assertEqual((self.fake / 'heal_started').read_text().count('heal.py run'), 1)
+
+    def test_a_request_failure_an_unsafe_patch_or_no_safe_fix_takes_the_normal_path(self):
+        log = self.gflo_remote()
+        protected = (self.fake / 'protected.patch').read_text()
+        cases = [('request', None, None, None),
+                 ('no fix', '{"cause": "factory", "signature": "KeyError: x"}', {'outcome': 'failed', 'signature': 'KeyError: x', 'reason': 'tests pass on main'}, None),
+                 ('protected', '{"cause": "factory", "signature": "KeyError: x"}', self.VERIFIED, protected)]
+        for n, (name, classified, state, patch) in enumerate(cases, start=1):
+            with self.subTest(name):
+                for f in ('heal_classify', 'heal_state', 'change'):
+                    (self.fake / f).unlink(missing_ok=True)
+                if classified:
+                    (self.fake / 'heal_classify').write_text(classified)
+                if patch:
+                    (self.fake / 'fix.patch').write_text(patch)
+                self.issue(n, f'Change {n}', 'x', ['factory', 'change'])
+                self.run_loop()
+                self.change({'phase': 'done', 'outcome': 'stopped'}, record={'stopped': 'step 1'})
+                if state:
+                    (self.fake / 'heal_state').write_text(json.dumps(state) + '\n')
+                calls = self.run_loop()
+                self.assertEqual(self.kinds(calls, n), ['stuck'])
+                self.assertEqual(log(), ['base'])
 
     def test_a_service_whose_intended_route_fails_is_not_reported_as_a_completed_release(self):
         import datetime
