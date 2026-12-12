@@ -153,7 +153,10 @@ def scope_gate(files):
 def suite_command(tree, modules, python='python'):
     """The suite as ops/check.sh runs it (discover -s tests, the tree on PYTHONPATH; tests/ is no package)."""
     args = ' '.join(modules) if modules else 'discover -s tests'
-    return f'cd {tree} && PYTHONPATH={tree} PYTHONDONTWRITEBYTECODE=1 {python} -m unittest {args} 2>&1 | tail -5; exit ${{PIPESTATUS[0]}}'
+    # the verdict is the exit status: tests print their own lines (2026-12-12: "SURVIVED ..." lines after the summary
+    # hid its OK from a tail); the output kept is the failing tests' names and the summary
+    return (f'cd {tree} && PYTHONPATH={tree} PYTHONDONTWRITEBYTECODE=1 {python} -m unittest {args} > /tmp/suite.log 2>&1; '
+            "rc=$?; grep -E '^(FAIL|ERROR):|^Ran |^OK|^FAILED' /tmp/suite.log | tail -30; exit $rc")
 
 
 def unittest_in_docker(tree, modules):
@@ -162,7 +165,7 @@ def unittest_in_docker(tree, modules):
                'cp -r /src /tmp/w && chown -R t /tmp/w && su t -s /bin/bash -c "$0"')
     code, out = sh(['docker', 'run', '--rm', '-v', f'{tree}:/src:ro', 'python:3.12', 'bash', '-c', command,
                     suite_command('/tmp/w', modules)], timeout=2400)
-    return code == 0 and re.search(r'^OK', out, re.M) is not None, out
+    return code == 0, out
 
 
 def red_green_gate(workspace, files, run_tests=unittest_in_docker):

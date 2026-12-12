@@ -138,6 +138,8 @@ class Suite(unittest.TestCase):
             (Path(tree) / 'pkg' / '__init__.py').write_text('VALUE = 1\n')
             test = 'import unittest\nimport pkg\nclass T(unittest.TestCase):\n    def test_v(self):\n        self.assertEqual(pkg.VALUE, {})\n'
             (Path(tree) / 'tests' / 'test_good.py').write_text(test.format(1))
+            (Path(tree) / 'tests' / 'test_noisy.py').write_text(  # prints after the summary would be written
+                'import atexit, unittest\natexit.register(lambda: print("SURVIVED x\\n" * 20))\nclass N(unittest.TestCase):\n    def test_n(self):\n        pass\n')
             run = lambda modules: subprocess.run(['bash', '-c', heal.suite_command(tree, modules, sys.executable)],
                                                  capture_output=True, text=True, timeout=120)
             for modules in ([], ['tests.test_good']):
