@@ -68,8 +68,14 @@ class Generator:
             self._turbo_scheduler = FlowMatchEulerDiscreteScheduler.from_config(pipe.scheduler.config, shift_terminal=None)
             self._standard_scheduler = FlowMatchEulerDiscreteScheduler.from_config(pipe.scheduler.config)
         elif spec['family'] == 'zimage':
-            from diffusers import ZImagePipeline
-            pipe = ZImagePipeline.from_pretrained(str(folder), torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')
+            from diffusers import ZImagePipeline, ZImageTransformer2DModel
+            parts = {}
+            if spec.get('transformer_file'):  # a community fine-tune: its single-file transformer on the base model's other parts
+                base = str(self.root / self.presets['models'][spec['base']]['dir'])
+                parts['transformer'] = ZImageTransformer2DModel.from_single_file(
+                    str(folder / spec['transformer_file']), config=base, subfolder='transformer', torch_dtype=torch.bfloat16, local_files_only=True)
+                folder = base
+            pipe = ZImagePipeline.from_pretrained(str(folder), torch_dtype=torch.bfloat16, local_files_only=True, **parts).to('cuda')
         else:
             from diffusers import Flux2KleinPipeline
             pipe = Flux2KleinPipeline.from_pretrained(str(folder), torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')

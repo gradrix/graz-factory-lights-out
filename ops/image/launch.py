@@ -94,6 +94,10 @@ def fetch():
 def verify():
     """The Qwen GGUF and LoRA match the repository's SHA256SUMS, the Real-ESRGAN weights their pinned sha256, every other model has its pipeline files."""
     for name, spec in presets()['models'].items():
+        if spec.get('transformer_file'):
+            if not (MODELS / spec['dir'] / spec['transformer_file']).exists():
+                sys.exit(f'{name}: {spec["transformer_file"]} is missing: launch.py fetch')
+            continue
         if spec['family'] != 'qwen21':
             for needed in ('model_index.json', 'transformer', 'text_encoder', 'vae'):
                 if not (MODELS / spec['dir'] / needed).exists():
@@ -143,7 +147,12 @@ def up():
     seed = presets()['upscale']['seedvr2']
     needed += [f'{seed["dir"]}/{seed["vae"]}'] + [f'{seed["dir"]}/{e["dit"]}' for e in presets()['upscale']['engines'].values() if 'dit' in e]
     for spec in presets()['models'].values():
-        needed += [spec['dir'] + '/' + spec['gguf_file'], spec['base'] + '/model_index.json'] if spec['family'] == 'qwen21' else [spec['dir'] + '/model_index.json']
+        if spec['family'] == 'qwen21':
+            needed += [spec['dir'] + '/' + spec['gguf_file'], spec['base'] + '/model_index.json']
+        elif spec.get('transformer_file'):
+            needed += [spec['dir'] + '/' + spec['transformer_file']]
+        else:
+            needed += [spec['dir'] + '/model_index.json']
     for name in needed:
         if not (MODELS / name).exists():
             sys.exit(f'{MODELS / name} is missing: launch.py fetch')

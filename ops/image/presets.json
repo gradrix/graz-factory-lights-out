@@ -75,6 +75,32 @@
     }
    }
   },
+  "beyond-reality-z": {
+   "label": "BEYOND REALITY Z-Image 3.0 (community fine-tune)",
+   "family": "zimage",
+   "modes": [
+    "generate"
+   ],
+   "max_pixels": 4200000,
+   "license": "Apache-2.0 (as stated on its card)",
+   "filter": "community portrait/photo fine-tune of Z-Image-Turbo by Nurburgring; no safety training added, not independently verified",
+   "repo": "Nurburgring/BEYOND_REALITY_Z_IMAGE",
+   "dir": "beyond-reality-z",
+   "transformer_file": "BEYOND REALITY SUPER Z IMAGE 3.0 淡妆浓抹 BF16.safetensors",
+   "base": "z-image-turbo",
+   "patterns": [
+    "BEYOND REALITY SUPER Z IMAGE 3.0 淡妆浓抹 BF16.safetensors"
+   ],
+   "default_preset": "fast",
+   "negative": "",
+   "presets": {
+    "fast": {
+     "label": "Fine-tune default (12 steps, CFG 1)",
+     "steps": 12,
+     "cfg": 1.0
+    }
+   }
+  },
   "z-image": {
    "label": "Z-Image (6B base, Alibaba)",
    "family": "zimage",
