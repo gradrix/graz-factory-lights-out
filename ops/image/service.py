@@ -17,6 +17,7 @@ HTTP (all JSON except / and the image bytes):
   POST /api/generate          {prompt, preset?, size?, seed?} -> 202 {id, ...}
   GET  /api/jobs/ID           one job           GET /api/jobs/ID/image the PNG (kept for the last 50 jobs)
   POST /api/jobs/ID/retry     upload again after `upload_failed`
+  DELETE /api/jobs/ID         a finished job: the photo goes to Immich's trash (key needs asset.delete), then the local copy and the entry
 
 Only the mesh reaches it, and a browser on the mesh must not be steerable by another site: the Host header must be a
 known name (DNS rebinding) and a POST must come from the page itself (Origin) as JSON.
@@ -46,7 +47,8 @@ MAX_PROMPT = 2000
 MAX_PENDING = 20
 KEEP = 50
 LOST = 75  # gpu-lease exit code: the lease vanished
-FINAL = ('done', 'failed', 'upload_failed')
+FINAL = ('done', 'failed', 'upload_failed', 'deleted')
+DELETABLE = ('done', 'failed', 'upload_failed')
 
 
 class Refused(Exception):
@@ -135,7 +137,8 @@ class Immich:
                                                   **({'Content-Type': content_type} if data is not None else {})})
         try:
             with self.open(request, timeout=timeout) as response:
-                return json.load(response)
+                raw = response.read()
+                return json.loads(raw) if raw.strip() else None
         except urllib.error.HTTPError as error:
             detail = error.read(300).decode('utf-8', 'replace')
             raise RuntimeError(f'Immich {method} {path} answered {error.code}: {detail}') from error
@@ -176,6 +179,10 @@ class Immich:
         """(asset id, album id). An asset that was uploaded stays; a retry after a failed album step finds it as a duplicate."""
         asset = self.upload(filename, png, created)
         return asset, self.add_to_album(asset)
+
+    def delete_asset(self, asset_id):
+        """Move the photo to Immich's trash (recoverable there; not forced). Needs the asset.delete permission."""
+        self._call('DELETE', '/assets', {'ids': [asset_id], 'force': False})
 
     def asset_link(self, asset_id):
         return f'{self.url}/photos/{asset_id}'
@@ -252,13 +259,13 @@ class Service:
 
     def job(self, job_id):
         with self.lock:
-            if job_id not in self.jobs:
+            if job_id not in self.jobs or self.jobs[job_id]['state'] == 'deleted':
                 raise Refused('no such job', 404)
             return dict(self.jobs[job_id])
 
     def listing(self):
         with self.lock:
-            return sorted((dict(j) for j in self.jobs.values()), key=lambda j: j['created'], reverse=True)[:KEEP]
+            return sorted((dict(j) for j in self.jobs.values() if j['state'] != 'deleted'), key=lambda j: j['created'], reverse=True)[:KEEP]
 
     def image_path(self, job_id):
         self.job(job_id)
@@ -266,6 +273,22 @@ class Service:
         if not path.is_file():
             raise Refused('the image is not kept (or not made yet)', 404)
         return path
+
+    def delete(self, job_id):
+        """Remove a finished job: its photo in Immich (to the trash) first, then the local copy and the list entry.
+
+        When Immich refuses (for example the key lacks asset.delete) nothing is removed and the reason is shown."""
+        job = self.job(job_id)
+        if job['state'] not in DELETABLE:
+            raise Refused('a job that is still being made cannot be deleted', 409)
+        if job.get('asset'):
+            try:
+                self.immich.delete_asset(job['asset'])
+            except Exception as error:
+                raise Refused(f'the photo was not deleted in Immich, so nothing was removed: {error}', 502) from error
+        (self.out / f'{job_id}.png').unlink(missing_ok=True)
+        self.update(self.jobs[job_id], state='deleted', error=None)
+        return {'deleted': job_id}
 
     def retry(self, job_id):
         job = self.job(job_id)
@@ -378,7 +401,7 @@ def make_handler(service, hosts):
             self.end_headers()
             self.wfile.write(data)
 
-        def guard(self, post):
+        def guard(self, post, body=True):
             host = (self.headers.get('Host') or '').rsplit(':', 1)[0].lower()
             if host not in hosts:
                 raise Refused('unknown host name', 403)
@@ -386,20 +409,21 @@ def make_handler(service, hosts):
                 origin = self.headers.get('Origin')
                 if origin and (origin.split('://', 1)[-1].rsplit(':', 1)[0].lower() not in hosts):
                     raise Refused('cross-site request refused', 403)
-                if not (self.headers.get('Content-Type') or '').startswith('application/json'):
+                if body and not (self.headers.get('Content-Type') or '').startswith('application/json'):
                     raise Refused('send JSON', 415)
 
-        def handle_any(self, post):
+        def handle_any(self, post, delete=False):
             try:
-                self.guard(post)
+                self.guard(post or delete, body=not delete)
+                get = not post and not delete
                 path = self.path.split('?', 1)[0]
-                if not post and path == '/':
+                if get and path == '/':
                     return self.send(200, page, 'text/html; charset=utf-8')
-                if not post and path == '/health':
+                if get and path == '/health':
                     return self.send(200, {'ok': True, 'service': 'gflo-image'})
-                if not post and path == '/api/presets':
+                if get and path == '/api/presets':
                     return self.send(200, service.presets)
-                if not post and path == '/api/jobs':
+                if get and path == '/api/jobs':
                     return self.send(200, service.listing())
                 if post and path == '/api/generate':
                     length = int(self.headers.get('Content-Length') or 0)
@@ -415,12 +439,14 @@ def make_handler(service, hosts):
                 match = re.fullmatch(r'/api/jobs/([0-9a-f]{12})(/image|/retry)?', path)
                 if match:
                     job_id, tail = match.groups()
-                    if not post and tail is None:
+                    if get and tail is None:
                         return self.send(200, service.job(job_id))
-                    if not post and tail == '/image':
+                    if get and tail == '/image':
                         return self.send(200, service.image_path(job_id).read_bytes(), 'image/png')
                     if post and tail == '/retry':
                         return self.send(202, service.retry(job_id))
+                    if delete and tail is None:
+                        return self.send(200, service.delete(job_id))
                 raise Refused('not found', 404)
             except Refused as error:
                 self.send(error.code, {'error': str(error)})
@@ -433,6 +459,9 @@ def make_handler(service, hosts):
 
         def do_POST(self):
             self.handle_any(True)
+
+        def do_DELETE(self):
+            self.handle_any(False, delete=True)
 
     return Handler
 

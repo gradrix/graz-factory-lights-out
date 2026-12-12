@@ -21,6 +21,8 @@
   button { font:inherit; border:0; border-radius:6px; padding:10px 16px; background:var(--accent); color:#fff; cursor:pointer; min-height:44px; }
   @media (prefers-color-scheme: dark) { button { color:#10201b; } }
   button:disabled { opacity:.5; cursor:default; }
+  button.link.danger { color: var(--bad); margin-left: 12px; }
+  .actions { margin-top: 6px; }
   button.link { background:none; color:var(--accent); padding:0; min-height:0; text-decoration:underline; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   #msg { min-height: 1.3em; font-size:.9rem; color:var(--bad); }
@@ -63,8 +65,8 @@ const STATES = {queued:'Queued', waiting_gpu:'Waiting for the GPU', generating:'
 const LIVE = new Set(['queued','waiting_gpu','generating','uploading']);
 let timer = null;
 
-async function api(path, body) {
-  const options = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)};
+async function api(path, body, method) {
+  const options = method ? {method} : body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)};
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || ('Error ' + response.status));
@@ -92,11 +94,23 @@ function render(jobs) {
     state.textContent = (STATES[job.state] || job.state) + ' · ' + job.preset + ' · ' + job.size + ' · seed ' + job.seed + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
     state.title = job.error || '';
     meta.append(prompt, state);
+    const actions = document.createElement('div'); actions.className = 'actions';
     if (job.state === 'upload_failed') {
       const retry = document.createElement('button'); retry.className = 'link'; retry.type = 'button'; retry.textContent = 'Retry upload';
       retry.onclick = async () => { try { await api('/api/jobs/' + job.id + '/retry', {}); poll(); } catch (e) { $('msg').textContent = e.message; } };
-      meta.append(retry);
+      actions.append(retry);
     }
+    if (job.state === 'done' || job.state === 'failed' || job.state === 'upload_failed') {
+      const del = document.createElement('button'); del.className = 'link danger'; del.type = 'button'; del.textContent = 'Delete';
+      del.setAttribute('aria-label', 'Delete this result');
+      del.onclick = async () => {
+        const what = job.asset ? 'Delete this result and move its photo to the Immich trash?' : 'Delete this result?';
+        if (!confirm(what)) return;
+        try { await api('/api/jobs/' + job.id, null, 'DELETE'); $('msg').textContent = ''; poll(); } catch (e) { $('msg').textContent = e.message; }
+      };
+      actions.append(del);
+    }
+    if (actions.children.length) meta.append(actions);
     if (hasImage) li.append(holder);
     li.append(meta);
     list.append(li);

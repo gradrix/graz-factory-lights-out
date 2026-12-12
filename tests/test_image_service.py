@@ -37,7 +37,7 @@ class FakeImmich:
 
     def __init__(self, albums=None):
         self.calls, self.fail, self.albums = [], 0, list(albums or [])
-        self.assets, self.gate = 0, None
+        self.assets, self.gate, self.deny_delete, self.deleted = 0, None, False, []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,6 +60,13 @@ class FakeImmich:
                     outer.gate.wait(10)
                 if outer.fail:
                     return self.reply(outer.fail, {'message': 'down'})
+                if (self.command, self.path) == ('DELETE', '/api/assets'):
+                    if outer.deny_delete:
+                        return self.reply(403, {'message': 'Missing required permission: asset.delete'})
+                    outer.deleted.append(json.loads(body))
+                    self.send_response(204)
+                    self.end_headers()
+                    return
                 if (self.command, self.path) == ('POST', '/api/assets'):
                     outer.assets += 1
                     return self.reply(201, {'id': f'asset{outer.assets}', 'status': 'created'})
@@ -73,7 +80,7 @@ class FakeImmich:
                     return self.reply(200, [{'id': i, 'success': True} for i in json.loads(body)['ids']])
                 self.reply(404, {})
 
-            do_GET = do_POST = do_PUT = handle_any
+            do_GET = do_POST = do_PUT = do_DELETE = handle_any
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
@@ -245,6 +252,47 @@ class Flow(Base):
         self.generator.gate.set()
 
 
+class Delete(Base):
+    def test_deleting_a_job_trashes_the_photo_in_immich_and_removes_the_local_copy_and_the_entry(self):
+        job = self.done(self.service.submit({'prompt': 'x'})['id'])
+        path = self.service.image_path(job['id'])
+        self.service.delete(job['id'])
+        self.assertEqual(self.immich.deleted, [{'ids': ['asset1'], 'force': False}])  # to the trash, not forced
+        self.assertFalse(path.exists())
+        self.assertEqual(self.service.listing(), [])
+        with self.assertRaises(service.Refused):
+            self.service.job(job['id'])
+        again = service.Service(Path(self.tmp.name) / 'data', presets(), self.lease, self.client, self.generator)
+        self.assertEqual(again.listing(), [])  # stays deleted after a restart
+
+    def test_when_immich_refuses_nothing_is_removed_and_the_reason_is_shown(self):
+        job = self.done(self.service.submit({'prompt': 'x'})['id'])
+        self.immich.deny_delete = True
+        with self.assertRaises(service.Refused) as caught:
+            self.service.delete(job['id'])
+        self.assertEqual(caught.exception.code, 502)
+        self.assertIn('asset.delete', str(caught.exception))
+        self.assertEqual(self.state(job['id']), 'done')
+        self.assertTrue(self.service.image_path(job['id']).exists())
+
+    def test_a_failed_job_without_a_photo_is_deleted_without_calling_immich(self):
+        self.generator.fail_on = 'boom'
+        job = self.done(self.service.submit({'prompt': 'boom'})['id'], ('failed',))
+        calls = len(self.immich.calls)
+        self.service.delete(job['id'])
+        self.assertEqual((len(self.immich.calls), self.service.listing()), (calls, []))
+
+    def test_a_job_still_being_made_cannot_be_deleted(self):
+        self.generator.gate = threading.Event()
+        job = self.service.submit({'prompt': 'x'})
+        wait_for(lambda: self.state(job['id']) == 'generating')
+        with self.assertRaises(service.Refused) as caught:
+            self.service.delete(job['id'])
+        self.assertEqual(caught.exception.code, 409)
+        self.generator.gate.set()
+        self.done(job['id'])
+
+
 class Priority(Base):
     def test_an_image_goes_before_a_waiting_factory_run_and_after_nothing_but_the_current_safe_point(self):
         def lease(*args):
@@ -340,6 +388,18 @@ class Http(Base):
         self.assertEqual(self.call('POST', '/api/generate', {'prompt': 'b'})[0], 202)
         self.assertEqual(self.call('POST', '/api/generate', {'prompt': 'c'})[0], 429)
         self.generator.gate.set()
+
+    def test_delete_over_http_needs_the_same_guards_and_is_not_a_get(self):
+        job = self.done(self.service.submit({'prompt': 'x'})['id'])
+        for headers in ({'Host': 'evil.example'}, {'Origin': 'https://evil.example'}, {'Origin': 'null'}):
+            self.assertEqual(self.call('DELETE', f'/api/jobs/{job["id"]}', headers=headers)[0], 403, headers)
+        self.assertEqual(self.state(job['id']), 'done')
+        self.assertEqual(self.immich.deleted, [])
+        self.assertEqual(self.call('GET', f'/api/jobs/{job["id"]}')[0], 200)  # a plain GET never deletes
+        self.assertEqual(self.call('DELETE', '/api/jobs/000000000000')[0], 404)
+        self.assertEqual(self.call('DELETE', f'/api/jobs/{job["id"]}')[0], 200)
+        self.assertEqual(self.call('GET', f'/api/jobs/{job["id"]}')[0], 404)
+        self.assertEqual(self.call('GET', f'/api/jobs/{job["id"]}/image')[0], 404)
 
     def test_retry_only_applies_to_a_failed_upload(self):
         job = self.done(self.service.submit({'prompt': 'x'})['id'])
