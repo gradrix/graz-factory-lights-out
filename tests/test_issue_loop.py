@@ -80,6 +80,7 @@ case "$last" in
   *"/resumes 2>"*) cat "$FAKE/resumes" 2>/dev/null ;;
   *"hosted: ("*) cat "$FAKE/start-profile.json" 2>/dev/null || echo '{}' ;;
   *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
+  *factory/loop*) [ -f "$FAKE/rigdown" ] && exit 255; cat >> "$FAKE/shipped" ;;
   *nohup*) ;;
   *"request.py earlier"*) cat "$FAKE/earlier" 2>/dev/null || echo "[]" ;;
   *plan.json*) cat > "$FAKE/plan.json" ;;
@@ -150,7 +151,7 @@ class IssueLoop(unittest.TestCase):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake),
                    FORGEJO_API='https://git.example/api/v1', FORGEJO_TOKEN_FILE=str(self.fake / 'token'),
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
-                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
+                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
@@ -715,7 +716,7 @@ class IssueLoop(unittest.TestCase):
 
     def test_a_round_that_dies_logs_where(self):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake), XDG_RUNTIME_DIR=str(self.fake),
-                   FORGEJO_TOKEN_FILE=str(self.fake / 'missing-token'))
+                   FORGEJO_TOKEN_FILE=str(self.fake / 'missing-token'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'))
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('issue loop round failed (exit', done.stdout + done.stderr)
@@ -733,6 +734,49 @@ class IssueLoop(unittest.TestCase):
         deleted = lambda calls: [c['url'].split('/branches/')[1] for c in calls if c['method'] == 'DELETE' and '/branches/' in c['url']]
         self.assertEqual(deleted(self.run_loop()), ['gflo%2Fissue-1-100'])
         self.assertEqual(deleted(self.run_loop()), [])  # at most hourly
+
+    def shipped(self):
+        lines = [json.loads(l) for l in (self.fake / 'shipped').read_text().splitlines()]
+        (self.fake / 'shipped').unlink()
+        rounds = [l for l in lines if 'rc' in l]
+        return rounds, [l for l in lines if 'rc' not in l]
+
+    def test_each_round_ships_its_events_health_and_interventions_to_the_rig(self):
+        owner = lambda body: {'user': {'login': 'owner'}, 'body': body}
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'],
+                   thread=[owner('retry (Posted by Claude for the owner.)'), owner('Retry: fixed. (Posted by Codex on the owner\'s behalf)'),
+                           owner('please also the hallway')])
+        self.run_loop()
+        rounds, events = self.shipped()
+        self.assertEqual((rounds[0]['rc'], rounds[0]['failed_at'], rounds[0]['interventions']), (0, None, {'o/lab#1': 2}))
+        self.assertEqual([(e['issue'], e['text'].split()[0]) for e in events], [('o/lab#1', 'building')])
+        self.change({'phase': 'engine'}, alive='alive')
+        self.run_loop()
+        rounds, events = self.shipped()
+        self.assertEqual(events, [])  # "running" is not an event
+        (self.fake / 'rigdown').write_text('')
+        self.change({'phase': 'done', 'outcome': 'rejected'}, record={'summary': 'No dimmer.'})
+        self.run_loop()
+        self.assertFalse((self.fake / 'shipped').exists())
+        (self.fake / 'rigdown').unlink()
+        self.change({'phase': 'engine'}, alive='alive')
+        self.run_loop()
+        rounds, events = self.shipped()
+        self.assertEqual([e['text'].split()[0] for e in events], ['build'])  # kept while the rig was unreachable
+        self.routes['repos/o/lab/issues/1/comments'] = []  # comments gone (closed issue, page lost): the count stays
+        self.run_loop()
+        self.assertEqual(self.shipped()[0][0]['interventions'], {'o/lab#1': 2})
+
+    def test_a_hand_intervention_is_counted_and_shipped(self):
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake), XDG_RUNTIME_DIR=str(self.fake),
+                   FORGEJO_TOKEN_FILE=str(self.fake / 'token'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'))
+        for _ in range(2):
+            done = subprocess.run(['bash', str(LOOP), '--intervention', 'o/lab', '7', 'deployed by hand'], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        rounds, events = self.shipped()
+        self.assertEqual(rounds[-1]['interventions'], {'o/lab#7': 2})
+        self.assertEqual([e['text'] for e in events], ['intervention: deployed by hand'] * 2)
 
     def building(self, run_id):
         return {'user': {'login': 'factory'}, 'body': f'<!-- gflo:building -->\nGot it.\n\n<sub>GFLO factory · run `{run_id}`</sub>'}

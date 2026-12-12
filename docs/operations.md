@@ -258,6 +258,11 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   applied or merged closes its issue once its "Done" comment is posted (a lost comment keeps it open, so it is said
   next round); an answered question closes after `GFLO_CLOSE_ANSWERED_DAYS` (3) days without a follow-up. Stuck
   issues and changes waiting for review stay open. The loop reads open issues only: reopen and reply to continue.
+- Observability (unit 30): every round sends the rig `~/factory/loop/round.json` (time, exit code, failing line,
+  interventions per issue) and appends its issue events to `~/factory/loop/events.jsonl` (the logged lines without
+  "running"; kept on acer while the rig is unreachable). An intervention is an owner comment labelled as posted by
+  Claude or Codex for the owner, or a hand action recorded with `issues.sh --intervention REPO N TEXT`; counts persist in
+  `~/.local/state/gflo-issues/interventions.json`. A delivery of an issue with any intervention counts as rescued.
 - Branches: a merged pull request deletes its branch; hourly, a `gflo/issue-*` branch with no open pull request (its
   attempt was replaced, or it never got one) is deleted once its last commit is a day old (`GFLO_SWEEP_EVERY_S`, 0 off).
 - Repairs may search the web (2026-12-11): when the research zone is up on the rig (network `gflo-research`), a

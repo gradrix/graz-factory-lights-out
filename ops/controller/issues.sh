@@ -17,7 +17,30 @@ set -euo pipefail
 # A round that dies says where (2026-12-12: a run folder that had gone ended every round silently with exit 1).
 set -E
 trap 'LOOP_FAILED="line $LINENO: $BASH_COMMAND"' ERR
-trap 'rc=$?; [ "$rc" = 0 ] || echo "$(date -Iseconds) issue loop round failed (exit $rc) at ${LOOP_FAILED:-an unknown command}"' EXIT
+trap 'rc=$?; [ "$rc" = 0 ] || echo "$(date -Iseconds) issue loop round failed (exit $rc) at ${LOOP_FAILED:-an unknown command}"; ship_round "$rc"' EXIT
+# Observability (unit 30): each round's events (the issue lines it logs, without "running") and a summary (time, exit
+# code, where it failed, interventions per issue) go to the rig in one call, ~/factory/loop/{round.json,events.jsonl},
+# where the metrics collector (home-lab gflo-metrics.sh) reads them. Events wait locally while the rig is unreachable.
+ROUND=0
+EVENTS=${GFLO_EVENTS:-${XDG_RUNTIME_DIR:-/tmp}/gflo-issues.events}
+INTERVENTIONS_FILE=${GFLO_INTERVENTIONS:-$HOME/.local/state/gflo-issues/interventions.json}
+INTERVENTIONS=""  # one {"repo#n": count} per issue seen this round
+# An intervention: a comment someone posted for the owner (Claude or Codex, labelled as such), or a hand action
+# recorded with `issues.sh --intervention REPO N TEXT`. Deliveries of issues with any intervention count as rescued.
+RESCUE_RE='(?i)posted by (claude|codex)|on the owner.s behalf|for the owner\.\)'
+ship_round() {
+  [ "$ROUND" = 1 ] || return 0
+  local summary known
+  known=$(cat "$INTERVENTIONS_FILE" 2>/dev/null || echo '{}')
+  known=$(jq -c -n --argjson k "$known" --argjson now "$(printf '%s' "$INTERVENTIONS" | jq -s 'add // {}')" \
+    '$k * ($now | with_entries(select(.value > ($k[.key] // 0))))' 2>/dev/null) || known='{}'
+  mkdir -p "$(dirname "$INTERVENTIONS_FILE")" && printf '%s\n' "$known" > "$INTERVENTIONS_FILE"
+  summary=$(jq -nc --arg at "$(date -Is)" --argjson rc "$1" --arg failed "${LOOP_FAILED:-}" --argjson iv "$known" \
+    '{at: $at, rc: $rc, failed_at: (if $rc == 0 then null else $failed end), interventions: $iv}')
+  { printf '%s\n' "$summary"; cat "$EVENTS" 2>/dev/null; } | timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=10 "$RIG" \
+    'mkdir -p ~/factory/loop && read -r s && printf "%s\n" "$s" > ~/factory/loop/round.json.new && mv ~/factory/loop/round.json.new ~/factory/loop/round.json && cat >> ~/factory/loop/events.jsonl' \
+    && : > "$EVENTS" || true
+}
 API=${FORGEJO_API:-https://git.ts.vpn.lmgx.site/api/v1}
 TOKEN=$(cat "${FORGEJO_TOKEN_FILE:-$HOME/.local/state/forgejo/gradrix-token}")
 TOPIC=${GFLO_TOPIC:-gflo-factory}
@@ -47,7 +70,13 @@ comment() {  # REPO N KIND TEXT: a factory comment with its machine marker
   # a failed post is logged and reported (exit 1), never fatal: one issue must not stop the round for the others
   as_bot -X POST "$API/repos/$1/issues/$2/comments" -d "$(jq -n --arg b "<!-- gflo:$3 -->"$'\n'"$4" '{body: $b}')" >/dev/null || { log "$1#$2 could not post a $3 comment"; return 1; }
 }
-log() { echo "$(date -Is) $*"; }
+log() {
+  echo "$(date -Is) $*"
+  case "$*" in *" running") ;; *"#"[0-9]*)
+    jq -nc --arg at "$(date -Is)" --arg m "$*" '{at: $at, issue: ($m | split(" ")[0]), text: ($m | split(" ")[1:] | join(" "))}' \
+      >> "$EVENTS" 2>/dev/null || true ;;
+  esac
+}
 close_issue() {  # REPO N: done with it; reopening it (and replying) brings the factory back
   as_bot -X PATCH "$API/repos/$1/issues/$2" -d '{"state": "closed"}' >/dev/null || log "$1#$2 could not close the issue"
 }
@@ -509,6 +538,7 @@ handle() {  # REPO ISSUE_JSON
   comments=$(thread "$repo" "$n" | jq -c --arg bot "$BOT" \
     '[.[] | {user: .user.login, body, at: .created_at, kind: (if .user.login == $bot then (.body | capture("^<!-- gflo:(?<k>[a-z]+) -->").k // "note") else "owner" end)}]') \
     || { log "$repo#$n could not read its thread, next round"; return 0; }
+  INTERVENTIONS+=$(jq -c --arg i "$repo#$n" --arg re "$RESCUE_RE" '{($i): [.[] | select(.kind == "owner" and (.body | test($re)))] | length}' <<<"$comments" 2>/dev/null || true)$'\n'
   # Waiting for the factory: no factory reply or stuck report after the latest owner message (the issue body counts).
   waiting=$(jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) > ([($k | rindex("reply")) // -2, ($k | rindex("stuck")) // -2] | max)' <<<"$comments")
   # The factory's comments since the latest owner message: each milestone is said once per owner message.
@@ -570,12 +600,19 @@ handle() {  # REPO ISSUE_JSON
 }
 
 YIELD=0
+if [ "${1:-}" = --intervention ]; then  # REPO N TEXT: a hand action on an issue, for the rescue counter
+  shift; known=$(cat "$INTERVENTIONS_FILE" 2>/dev/null || echo '{}')
+  mkdir -p "$(dirname "$INTERVENTIONS_FILE")"
+  jq -c --arg i "$1#$2" '.[$i] = ((.[$i] // 0) + 1)' <<<"$known" > "$INTERVENTIONS_FILE.new" && mv "$INTERVENTIONS_FILE.new" "$INTERVENTIONS_FILE"
+  ROUND=1; log "$1#$2 intervention: $3"; exit 0
+fi
 if [ "${1:-}" = --finish ]; then
   shift
   finish "$@"
   exit 0
 fi
 
+ROUND=1
 while read -r repo; do
   while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory&limit=50" | jq -c '.[]')
 done < <(repos)
