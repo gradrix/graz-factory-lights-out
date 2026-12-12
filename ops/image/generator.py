@@ -34,12 +34,12 @@ class Generator:
         self.presets, self.root = presets, Path(models_dir)
         self.name, self.pipe = None, None
         self.upscaler = None
-        self.adapters = set()
+        self.adapters = {}
 
     # ------------------------------------------------------------ loading
     def _free(self):
         self.name = self.pipe = None
-        self.adapters = set()
+        self.adapters = {}
         gc.collect()
         try:
             import torch
@@ -88,19 +88,34 @@ class Generator:
                 result = self._upscale(result, job['upscale'], check)
         return result
 
+    @staticmethod
+    def lora_state(path):
+        """(state dict without `.alpha` entries, alpha/rank). Community files (Kohya/ComfyUI style) carry alpha tensors the Diffusers
+        loader refuses; one uniform alpha is folded into the adapter weight instead, mixed alphas are refused."""
+        from safetensors.torch import load_file
+        state = load_file(path)
+        alphas = {float(v) for k, v in state.items() if k.endswith('.alpha')}
+        ranks = {v.shape[0] for k, v in state.items() if 'lora_A' in k or 'lora_down' in k}
+        state = {k: v for k, v in state.items() if not k.endswith('.alpha')}
+        if not alphas:
+            return state, 1.0
+        if len(alphas) != 1 or len(ranks) != 1:
+            raise ValueError(f'{Path(path).name}: mixed LoRA alpha or rank values are not supported')
+        return state, alphas.pop() / ranks.pop()
+
     def _set_loras(self, pipe, chosen):
         """Community LoRAs (safetensors only, files fetched and hash-checked by launch.py): load each once per model load, then
         switch on the chosen ones at their weights and every other loaded one off."""
         loras = self.presets.get('loras', {})
         for item in chosen:
             if item['id'] not in self.adapters:
-                spec = loras[item['id']]
-                pipe.load_lora_weights(str(self.root / 'loras' / item['id'] / spec['file']), adapter_name=item['id'].replace('-', '_'))
-                self.adapters.add(item['id'])
+                state, factor = self.lora_state(str(self.root / 'loras' / item['id'] / loras[item['id']]['file']))
+                pipe.load_lora_weights(state, adapter_name=item['id'].replace('-', '_'))
+                self.adapters[item['id']] = factor
         if self.adapters:
             weights = {i['id']: i['scale'] for i in chosen}
             names = sorted(self.adapters)
-            pipe.set_adapters([n.replace('-', '_') for n in names], [weights.get(n, 0.0) for n in names])
+            pipe.set_adapters([n.replace('-', '_') for n in names], [weights.get(n, 0.0) * self.adapters[n] for n in names])
 
     def _draw(self, job, preset, check, source):
         import torch
