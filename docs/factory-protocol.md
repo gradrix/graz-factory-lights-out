@@ -24,7 +24,7 @@ built") when no kind label is set:
 | `question` + `web` | Answer from the web (research zone), without lab access | live (v1) |
 | `change` | Change existing code or infra: plan, branch, PR linked in the thread | built in the background (unit 23c, 2026-12-11): `building`, then the pull request (`reply`) or `stuck` |
 | `app` | New app or service, same path as `change` | next (v2) |
-| `factory-proposed` | Opened by the factory itself (goal tree); waits for the owner to accept | planned |
+| `factory-proposed` | Opened by the factory itself (a proposal after it used a live app, unit 30 slice D); waits for the owner: remove the label to have it built, close the issue to drop it. Low-risk proposals (display only) are filed without it and built on their own, at most one a day per repository | in use |
 
 The issue title and body are the request. A comment from anyone but `factory` is a follow-up: the factory answers
 again.

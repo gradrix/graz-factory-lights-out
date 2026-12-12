@@ -46,6 +46,12 @@ class Judge(unittest.TestCase):
     def run_explore(self, pages, rows, summary='s'):
         seen = {}
         def ask(client, config, system, payload, check, phase):
+            if system == explore.PROPOSE:
+                seen['proposed'] = json.loads(payload)
+                if isinstance(self.proposals, Exception):
+                    raise self.proposals
+                self.assertIsNone(check(self.proposals))
+                return self.proposals
             seen['payload'] = json.loads(payload)
             answer = {'criteria': rows, 'summary': summary}
             self.assertIsNone(check(answer))
@@ -55,6 +61,36 @@ class Judge(unittest.TestCase):
                                      {'model': 'm'}, tmp, client=object(), browse=lambda url, out, limit: pages, ask=ask)
             self.assertEqual(json.loads((Path(tmp) / 'explore.json').read_text())['verdict'], result['verdict'])
         return result, seen
+
+    proposals = {'proposals': []}
+
+    def test_a_working_app_gets_proposals_and_risky_ones_are_never_rated_low(self):
+        self.proposals = {'proposals': [
+            {'title': 'Show when each host was last seen', 'why': 'https://c/ lists hosts without times', 'criteria': ['Each host row shows its last-seen time'], 'risk': 'low'},
+            {'title': 'Add a button to restart a service', 'why': 'x', 'criteria': ['A restart button per service'], 'risk': 'low'},
+            {'title': 'Let the owner delete old runs', 'why': 'x', 'criteria': ['Old runs can be removed'], 'risk': 'high'}]}
+        result, seen = self.run_explore([REAL], [{'verdict': 'met'}] * 3)
+        self.assertEqual(result['verdict'], 'ok')
+        self.assertEqual([p['risk'] for p in result['proposals']], ['low', 'medium', 'high'])
+        self.assertEqual(seen['proposed']['request'], 'Build a control plane.')
+        self.assertEqual(seen['proposed']['pages'][0]['url'], REAL['url'])
+
+    def test_an_app_with_gaps_gets_no_proposals_and_a_failed_proposal_never_changes_the_verdict(self):
+        self.proposals = {'proposals': [{'title': 'x', 'criteria': ['y'], 'risk': 'low'}]}
+        result, seen = self.run_explore([REAL], [{'verdict': 'met'}, {'verdict': 'not_met'}, {'verdict': 'met'}])
+        self.assertEqual((result['verdict'], result['proposals']), ('gaps', []))
+        self.assertNotIn('proposed', seen)
+        self.proposals = RuntimeError('model down')
+        result, _ = self.run_explore([REAL], [{'verdict': 'met'}] * 3)
+        self.assertEqual((result['verdict'], result['proposals']), ('ok', []))
+        self.assertIn('model down', result['proposals_error'])
+
+    def test_malformed_proposals_are_sent_back(self):
+        good = {'title': 'Show times', 'criteria': ['Times shown'], 'risk': 'low'}
+        for bad in ({'proposals': [good] * 4}, {'proposals': [dict(good, risk='none')]}, {'proposals': [dict(good, criteria=[])]},
+                    {'proposals': [dict(good, title=' ')]}, {'other': []}):
+            self.assertIsNotNone(explore.check_proposals(bad), bad)
+        self.assertIsNone(explore.check_proposals({'proposals': [good]}))
 
     def test_all_met_or_unverifiable_on_a_clean_app_is_ok(self):
         result, seen = self.run_explore([REAL], [{'verdict': 'met'}, {'verdict': 'met'}, {'verdict': 'unverifiable'}])

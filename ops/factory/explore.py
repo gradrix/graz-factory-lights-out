@@ -133,6 +133,45 @@ def criteria_of(request, record):
     return [c if isinstance(c, str) else json.dumps(c) for c in listed] or [request.strip()[:4000]]
 
 
+PROPOSE = ('You used a deployed app and it meets what its owner asked for. Suggest at most 3 improvements its owner would '
+           'likely want next, grounded in what the pages show (missing context, confusing wording, empty or dead-end '
+           'pages, information that is there but hard to find). Each: "title" (an imperative, under 80 characters), '
+           '"why" (what you saw, with the page url), "criteria" (1-4 checkable acceptance criteria), "risk" ("low": only '
+           'how existing information is shown or explained, nothing written, sent, deleted or exposed; "medium"; "high"), '
+           '"risk_reason". Suggest nothing rather than something generic. Answer JSON only: {"proposals": [...]}.')
+RISKS = ('low', 'medium', 'high')
+# Whatever the model rates it, a proposal that touches any of these is not low risk: it is built only once the owner says so.
+RISKY = re.compile(r'\b(auth\w*|log ?in|password|credential|secret|token|key|permission|role|admin|delete|remove|drop|wipe|'
+                   r'reset|restart|stop|start|deploy\w*|migrat\w*|database|schema|network|firewall|port|dns|e-?mail|payment|'
+                   r'upload|webhook|external|write|edit|create|submit|form|send|notify|notification|cron|schedul\w*|execute|run)s?\b', re.I)
+
+
+def check_proposals(answer):
+    rows = answer.get('proposals') if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or len(rows) > 3:
+        return 'expected "proposals": a list of at most 3'
+    for row in rows:
+        if not (isinstance(row, dict) and isinstance(row.get('title'), str) and row['title'].strip()
+                and isinstance(row.get('criteria'), list) and 1 <= len(row['criteria']) <= 4 and row.get('risk') in RISKS):
+            return 'each proposal needs a title, 1-4 criteria and a risk among low, medium, high'
+    return None
+
+
+def risk_of(row):
+    text = ' '.join([row.get('title', ''), row.get('why', ''), *map(str, row.get('criteria', []))])
+    return 'medium' if row['risk'] == 'low' and RISKY.search(text) else row['risk']
+
+
+def propose(client, config, request, pages, ask=None):
+    if ask is None:
+        from engine import ask_json as ask
+    shown = [{'url': p['url'], 'title': p.get('title', ''), 'text': p.get('text', '')[:MAX_TEXT], 'links': p.get('links', [])[:30]}
+             for p in pages if not p.get('error')]
+    answer = ask(client, config, PROPOSE, json.dumps({'request': request[:4000], 'pages': shown}), check_proposals, 'explore')
+    return [{'title': r['title'].strip()[:100], 'why': str(r.get('why', ''))[:600], 'criteria': [str(c)[:300] for c in r['criteria']],
+             'risk': risk_of(r), 'risk_reason': str(r.get('risk_reason', ''))[:300]} for r in answer['proposals']]
+
+
 def check(criteria):
     def valid(answer):
         rows = answer.get('criteria') if isinstance(answer, dict) else None
@@ -164,7 +203,7 @@ def explore(url, request, record, config, out, limit=12, *, client=None, browse=
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    result = {'url': url, 'verdict': 'error', 'pages': [], 'problems': [], 'criteria': [], 'summary': '', 'error': None}
+    result = {'url': url, 'verdict': 'error', 'pages': [], 'problems': [], 'criteria': [], 'summary': '', 'error': None, 'proposals': []}
     try:
         pages = browse(url, out, limit)
         result['pages'] = [{k: p.get(k) for k in ('url', 'status', 'title', 'error', 'forms')} for p in pages]
@@ -174,6 +213,11 @@ def explore(url, request, record, config, out, limit=12, *, client=None, browse=
             client = client_for('qa', config)
         result['criteria'], result['summary'] = judge(client, config, criteria_of(request, record), pages, ask)
         result['verdict'] = verdict(result['problems'], result['criteria'])
+        if result['verdict'] == 'ok':  # what to do next, once what was asked works (unit 30 slice D)
+            try:
+                result['proposals'] = propose(client, config, request, pages, ask)
+            except Exception as error:  # a failed proposal never changes the verdict
+                result['proposals_error'] = f'{type(error).__name__}: {error}'[-300:]
     except Exception as error:  # recorded, never raised: the issue loop reads the verdict
         result['error'] = f'{type(error).__name__}: {error}'[-800:]
     result['seconds'] = round(time.time() - started)

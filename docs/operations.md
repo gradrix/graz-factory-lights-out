@@ -284,6 +284,13 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   findings, and a new build on its own whose request carries them ("Found when the factory used the live app"), at most
   `GFLO_EXPLORE_ROUNDS` (2) times since the owner last wrote; then stuck with a ping. OK: "Done" says what was checked; a
   failed exploration says so and still closes.
+- Proposals (unit 30 slice D, decision 008): an exploration that finds the request met also asks the role model for at
+  most 3 next improvements grounded in the pages (explore.py `proposals`, risk low/medium/high; anything that writes,
+  sends, deletes, restarts, deploys or touches auth, data or the network is never low, whatever the model says). The
+  loop files each as an issue in the app's repository (labels `factory`, `change`). One low-risk proposal a day per
+  repository is built on its own through every usual gate; the rest carry `factory-proposed` and wait (remove the label
+  to build, close to drop; at most `GFLO_PROPOSALS_OPEN_MAX` (5) open). A title is proposed once; ledger
+  `~/.local/state/gflo-issues/proposals.jsonl`; `GFLO_PROPOSE_ON=0` turns it off. Proposals page nobody.
 - Branches: a merged pull request deletes its branch; hourly, a `gflo/issue-*` branch with no open pull request (its
   attempt was replaced, or it never got one) is deleted once its last commit is a day old (`GFLO_SWEEP_EVERY_S`, 0 off).
 - Repairs may search the web (2026-12-11): when the research zone is up on the rig (network `gflo-research`), a

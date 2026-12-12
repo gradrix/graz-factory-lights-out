@@ -479,6 +479,43 @@ healing() {  # REPO N COMMENTS DIR ID: 0 when self-healing took this round (star
   notify default "Factory fixed itself" "$title, found on $repo#$n (commit $commit)." "$WEB/gradrix/gflo/commit/$commit"
   log "$repo#$n self-healed the factory: $commit ($sig)"; return 0
 }
+# Proposals (unit 30 slice D, decision 008): an exploration that finds the request met also suggests what to do next.
+# Each becomes an issue in the app's repository. A low-risk one (only how existing information is shown; explore.py never
+# rates anything that writes, sends, deletes, restarts or exposes as low) is built on its own, at most one a day per
+# repository, through every usual check; the others carry `factory-proposed` and wait for the owner (remove the label to
+# build, close to drop), at most GFLO_PROPOSALS_OPEN_MAX open. A title proposed once is never proposed again.
+PROPOSE_ON=${GFLO_PROPOSE_ON:-1}
+PROPOSALS=${GFLO_PROPOSALS:-$HOME/.local/state/gflo-issues/proposals.jsonl}
+PROPOSALS_OPEN_MAX=${GFLO_PROPOSALS_OPEN_MAX:-5}
+propose_next() {  # REPO (where the app lives) FROM (the issue it was built for, REPO#N) DIR
+  [ "$PROPOSE_ON" = 1 ] || return 0
+  local repo=$1 n=$2 dir=$3 rows row title risk open built ids body made number mode
+  rows=$(rig "jq -c '.proposals // [] | .[]' $dir/explore/explore.json" 2>/dev/null) || return 0
+  [ -n "$rows" ] || return 0
+  api -X POST "$API/repos/$repo/labels" -d '{"name":"factory-proposed","color":"#8957e5"}' >/dev/null 2>&1 || true
+  open=$(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory-proposed&limit=50" | jq length 2>/dev/null) || open=0
+  mkdir -p "$(dirname "$PROPOSALS")"; touch "$PROPOSALS"
+  while IFS= read -r row; do
+    title=$(jq -r .title <<<"$row"); risk=$(jq -r .risk <<<"$row")
+    jq -e --arg r "$repo" --arg t "$title" 'select(.repo == $r and (.title | ascii_downcase) == ($t | ascii_downcase))' "$PROPOSALS" >/dev/null 2>&1 && continue
+    built=$(jq -s --arg r "$repo" '[.[] | select(.repo == $r and .built and .t > (now - 86400))] | length' "$PROPOSALS")
+    if [ "$risk" = low ] && [ "$built" -lt 1 ]; then
+      mode=build; ids=$(for l in factory change; do label_id "$repo" "$l"; done | jq -sc .)
+      body="Low risk, so the factory builds this on its own (at most one a day per repository) with the usual checks, review and exploration. Close this issue to stop it."
+    else
+      [ "${open:-0}" -lt "$PROPOSALS_OPEN_MAX" ] || continue
+      mode=wait; open=$((open + 1)); ids=$(for l in factory change factory-proposed; do label_id "$repo" "$l"; done | jq -sc .)
+      body="This waits for you: remove the \`factory-proposed\` label to have the factory build it, or close the issue."
+    fi
+    body="$(jq -r '.why' <<<"$row")"$'\n\n### Acceptance\n\n'"$(jq -r '.criteria | map("- " + .) | join("\n")' <<<"$row")"$'\n\n'"Proposed by the factory after it used the live app for $n. Risk: $risk ($(jq -r '.risk_reason // ""' <<<"$row")). $body"
+    made=$(as_bot -X POST "$API/repos/$repo/issues" -d "$(jq -nc --arg t "$title" --arg b "$body" --argjson l "${ids:-[]}" '{title: $t, body: $b, labels: $l}')") ||
+      { log "$repo could not file the proposal \"$title\""; continue; }
+    number=$(jq -r '.number // "?"' <<<"$made")
+    jq -nc --arg r "$repo" --arg t "$title" --arg k "$risk" --arg f "$n" --arg i "$number" --argjson b "$([ $mode = build ] && echo true || echo false)" \
+      '{t: now | floor, repo: $r, from: $f, number: $i, title: $t, risk: $k, built: $b}' >> "$PROPOSALS"
+    log "$repo#$number proposed ($risk, $([ $mode = build ] && echo "building it on its own" || echo "waits for the owner")): $title"
+  done <<<"$rows"
+}
 # Live exploration (unit 30 slice B, decision 008): before a deployed change is called done, explore.py uses the live
 # app (Playwright on the rig, read-only) and judges it against the request. Gaps start another build on their own with
 # the findings in its request, at most GFLO_EXPLORE_ROUNDS times since the owner last wrote; then the issue is stuck.
@@ -603,7 +640,9 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
           else seen="I could not check it in a browser this time (${report:-the exploration failed}); please look yourself."; fi
           comment "$repo" "$n" reply "Done: built, tested, merged and live at $url"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"$seen"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. I closed this issue; reopen it and reply if something should change." &&
             { notify default "Live: $title" "The factory built, merged and deployed $repo#$n." "${done#live }"; close_issue "$repo" "$n"; }
-          log "$repo#$n live $url (explored: $ex)"; return 0 ;;
+          log "$repo#$n live $url (explored: $ex)"
+          [ "$ex" != ok ] || propose_next "$target" "$repo#$n" "$dir"
+          return 0 ;;
         applied\ *)
           comment "$repo" "$n" reply "Done: built, tested, merged and applied to the lab (${done#applied }) by $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"A dry run passed before the merge; after applying, every monitored target that was up stayed up and Forgejo, Grafana and Prometheus answered (decision 007). I closed this issue; reopen it and reply if something should change." &&
             { notify default "Applied: $title" "The factory changed the lab for $repo#$n; health checks passed." "$pr"; close_issue "$repo" "$n"; }

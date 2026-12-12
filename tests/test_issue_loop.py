@@ -76,6 +76,7 @@ case "$last" in
   *"/heal/main.bundle") cat > "$FAKE/main.bundle" ;;
   *"/heal/fix.patch") cat "$FAKE/fix.patch" 2>/dev/null ;;
   *"/heal/given-up") echo given-up >> "$FAKE/heal_given_up" ;;
+  *".proposals // []"*) cat "$FAKE/proposals" 2>/dev/null ;;
   *explore/explore.json*) cat "$FAKE/explore_state" 2>/dev/null || echo ok ;;
   *"explore.py run"*) echo "$last" >> "$FAKE/explore_started" ;;
   *"explore.py show"*) cat "$FAKE/explore_report" 2>/dev/null || echo "Every criterion met." ;;
@@ -165,7 +166,7 @@ class IssueLoop(unittest.TestCase):
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
-                   GFLO_HEAL_STATE=str(self.fake / 'heal'), GFLO_HEAL_REMOTE=str(self.fake / 'gflo.git'), GFLO_HEAL_MIRROR='',
+                   GFLO_HEAL_STATE=str(self.fake / 'heal'), GFLO_HEAL_REMOTE=str(self.fake / 'gflo.git'), GFLO_HEAL_MIRROR='', GFLO_PROPOSALS=str(self.fake / 'proposals.jsonl'),
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
                    GFLO_RESUMES=getattr(self, 'resumes', '0'),
                    GFLO_MASTER_ON=getattr(self, 'master', '0'), GFLO_MASTER=str(self.bin / 'master'), GFLO_MASTER_LAUNCH=getattr(self, 'master_launch', ''),
@@ -440,6 +441,39 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.pings(calls), [('Priority: high', 'Title: Needs you: Control plane')])
         self.assertEqual(self.closes(calls, 1), [])
 
+    def test_a_working_app_s_proposals_are_filed_and_only_one_low_risk_one_a_day_is_built_on_its_own(self):
+        self.routes['repos/o/lab/labels?limit=50'].append({'name': 'factory-proposed', 'id': 9})
+        rows = [{'title': 'Restart a service from its row', 'why': 'w', 'criteria': ['A restart button'], 'risk': 'medium', 'risk_reason': 'acts'},
+                {'title': 'Show when each host was last seen', 'why': 'Hosts have no times (https://lab/)', 'criteria': ['Each row shows a time'],
+                 'risk': 'low', 'risk_reason': 'display only'},
+                {'title': 'Explain the status colours', 'why': 'w', 'criteria': ['A legend'], 'risk': 'low', 'risk_reason': 'display only'}]
+        (self.fake / 'proposals').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        filed = lambda calls: [json.loads(c['data']) for c in calls if c['method'] == 'POST' and c['url'].endswith('/repos/o/lab/issues')]
+        self.issue(1, 'Control plane', 'Show every host.', ['factory', 'app'])
+        self.run_loop()
+        self.live_service()
+        calls = self.run_loop()
+        self.assertEqual(self.closes(calls, 1), [{'state': 'closed'}])
+        issues = filed(calls)
+        self.assertEqual([(i['title'], i['labels']) for i in issues], [
+            ('Restart a service from its row', [1, 3, 9]),           # not low risk: waits for the owner
+            ('Show when each host was last seen', [1, 3]),             # low risk, the first today: built on its own
+            ('Explain the status colours', [1, 3, 9])])              # low risk, but one a day: waits for the owner
+        self.assertIn('Each row shows a time', issues[1]['body'])
+        self.assertIn('after it used the live app for o/lab#1. Risk: low (display only)', issues[1]['body'])
+        self.assertIn('remove the `factory-proposed` label', issues[0]['body'])
+        self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Live: Control plane')])  # proposals page nobody
+        (self.fake / 'route.log').unlink()
+        self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory-proposed'] = [{}] * 4
+        rows.append({'title': 'Group hosts by site', 'why': 'w', 'criteria': ['Grouped'], 'risk': 'medium'})
+        rows.append({'title': 'Sort hosts by load', 'why': 'w', 'criteria': ['Sorted'], 'risk': 'medium'})
+        (self.fake / 'proposals').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        self.issue(2, 'Control plane 2', 'More.', ['factory', 'app'])
+        self.run_loop()
+        self.live_service(2)
+        calls = self.run_loop()  # titles proposed before are not proposed again; at most 5 open waiting proposals
+        self.assertEqual([i['title'] for i in filed(calls)], ['Group hosts by site'])
+
     def test_an_explored_service_is_done_with_what_was_seen_and_a_failed_exploration_is_said(self):
         for n, state, expected in ((1, 'ok', 'I used it in a browser and checked it against your request: Every criterion met.'),
                                    (2, 'error', 'I could not check it in a browser this time')):
@@ -450,7 +484,10 @@ class IssueLoop(unittest.TestCase):
                 self.run_loop()
                 self.live_service(n)
                 (self.fake / 'explore_state').write_text(state + '\n')
+                (self.fake / 'proposals').write_text(json.dumps({'title': f'Idea {state}', 'why': 'w', 'criteria': ['c'], 'risk': 'medium'}) + '\n')
                 calls = self.run_loop()
+                self.assertEqual(len([c for c in calls if c['method'] == 'POST' and c['url'].endswith('/repos/o/lab/issues')]),
+                                 1 if state == 'ok' else 0)  # proposals only from an app that was checked and works
                 self.assertIn(expected, self.posted(calls, n)[0])
                 self.assertEqual(self.closes(calls, n), [{'state': 'closed'}])
 
