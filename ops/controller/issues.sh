@@ -392,7 +392,7 @@ HEAL_PROTECTED='^(ops/lab/|\.githooks/|docs/decisions/|ops/controller/pathguard\
 heal_ledger() { mkdir -p "$HEAL_STATE" && jq -nc --arg k "$1" --arg s "$2" --arg i "$3" --arg c "$4" '{t: now | floor, kind: $k, signature: $s, issue: $i, commit: $c}' >> "$HEAL_STATE/heals.jsonl"; }
 heal_bad_in_a_row() {  # the latest fixes that had to be reverted, newest first
   jq -s '([.[] | select(.kind == "reverted") | .commit]) as $r | [.[] | select(.kind == "fixed") | .commit] | reverse
-    | (map(. as $c | $r | index($c) != null) | index(false)) // length' "$HEAL_STATE/heals.jsonl" 2>/dev/null || echo 0
+    | (map(. as $c | $r | index($c) != null) | index(false)) // length' < <(cat "$HEAL_STATE/heals.jsonl" 2>/dev/null)
 }
 heal_git() { git -c user.name='GFLO self-heal' -c user.email=factory@gflo.invalid "$@"; }
 heal_publish() {  # RUNDIR TITLE ISSUE → the short commit on stdout; 1 with the reason on stderr
@@ -450,7 +450,7 @@ healing() {  # REPO N COMMENTS DIR ID: 0 when self-healing took this round (star
         rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
       fi
       if [ -e "$HEAL_STATE/paused" ]; then log "$repo#$n factory failure ($sig), self-healing is paused"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; fi
-      if [ "$(jq -s '[.[] | select(.kind == "fixed" and .t > (now - 86400))] | length' "$HEAL_STATE/heals.jsonl" 2>/dev/null || echo 0)" -ge "$HEAL_PER_DAY" ]; then
+      if [ "$(cat "$HEAL_STATE/heals.jsonl" 2>/dev/null | jq -s '[.[] | select(.kind == "fixed" and .t > (now - 86400))] | length')" -ge "$HEAL_PER_DAY" ]; then
         log "$repo#$n factory failure ($sig), but $HEAL_PER_DAY fixes were made today"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
       fi
       # main as Forgejo has it (the loop's own checkout follows it) goes to the rig as a bundle: the rig has no Forgejo access
