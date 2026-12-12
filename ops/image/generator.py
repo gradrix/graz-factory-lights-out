@@ -164,13 +164,7 @@ class Generator:
             factor = long_edge / max(img.size)
             return img if factor == 1 else img.resize((round16(img.width * factor), round16(img.height * factor)), Image.LANCZOS)
 
-        if self.pipe is not None:
-            if options.get('refine') and self.name == up['refine']['model'] and self.refiner is None:
-                from diffusers import ZImageImg2ImgPipeline  # the image model is the refiner: share its weights, load nothing more
-                self.refiner = ZImageImg2ImgPipeline.from_pipe(self.pipe)
-                self.refiner.set_progress_bar_config(disable=True)
-            elif not (self.refiner is not None and self.name == up['refine']['model']):
-                self._free()  # the upscaler (and a separate refiner) want the VRAM the image model used
+        self._free()  # the image model goes first: with it resident the upscaler thrashed (60 s instead of 3 s, 19 GB extra allocated)
         began = time.time()
         result = Image.fromarray(self._esrgan(image, check))
         log(f'Real-ESRGAN pass 1 to {result.width}x{result.height} in {time.time() - began:.0f}s')
