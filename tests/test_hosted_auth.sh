@@ -34,7 +34,7 @@ test ! -s "$work/stderr"
 test "$before" = "$(sha256sum "$GFLO_CODEX_AUTH_SOURCE")"
 test "$(stat -c %a "$work/run")" = 700
 test "$(stat -c %a "$work/run/auth.json")" = 600
-jq -e '.auth_mode == "chatgpt" and .tokens.refresh_token == "" and .tokens.id_token == "synthetic-id-token" and .tokens.account_id == "synthetic-account" and (keys == ["auth_mode","tokens"]) and (.tokens|keys == ["access_token","account_id","id_token","refresh_token"])' "$work/run/auth.json" >/dev/null
+jq -e '.auth_mode == "chatgpt" and .tokens.refresh_token == "" and .tokens.id_token == "synthetic-id-token" and .tokens.account_id == "synthetic-account" and (keys == ["OPENAI_API_KEY","auth_mode","last_refresh","tokens"]) and .OPENAI_API_KEY == null and .last_refresh == "2026-12-12T00:00:00Z" and (.tokens|keys == ["access_token","account_id","id_token","refresh_token"])' "$work/run/auth.json" >/dev/null
 if rg -q SENSITIVE_REFRESH "$work/run" "$work/stdout" "$work/stderr"; then exit 1; fi
 test -z "$(find "$work/run" -name '*.tmp.*' -print)"
 # Existing file refresh is atomic and still private.

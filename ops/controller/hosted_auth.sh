@@ -36,8 +36,10 @@ if ! jq -se --argjson earliest "$((now + minimum))" '
   select(($jwt | length) == 3 and all($jwt[]; test("^[A-Za-z0-9_-]+$"))) |
   ($jwt[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .exp) as $expiry |
   select(($expiry | type) == "number" and ($expiry | floor) == $expiry and $expiry >= $earliest) |
-  {auth_mode:"chatgpt", tokens:{access_token:$tokens.access_token,
-    id_token:$tokens.id_token,account_id:$tokens.account_id,refresh_token:""}}
+  # Codex 0.177 reads a login without last_refresh as "Not logged in" (2026-12-12: every staged run failed so)
+  {auth_mode:"chatgpt", OPENAI_API_KEY:null, tokens:{access_token:$tokens.access_token,
+    id_token:$tokens.id_token,account_id:$tokens.account_id,refresh_token:""},
+    last_refresh:(if (.last_refresh | type) == "string" and (.last_refresh | test("^[0-9T:.Z+-]{10,40}$")) then .last_refresh else (now | todate) end)}
 ' "$source" > "$work/access.json" 2>/dev/null; then
   die 'owner OAuth access credential invalid or insufficient lifetime'
 fi
