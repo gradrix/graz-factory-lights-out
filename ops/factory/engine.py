@@ -303,6 +303,15 @@ dependency manifests (pyproject.toml, requirements*.txt): declare packages in "d
 asking; smaller steps fail less. "web" holds your earlier searches and their results. "earlier_attempts", when given, are earlier runs of the same request that failed as
 described: avoid their approaches.""" % MAX_STEPS
 MAX_REPAIRS = 2  # repair rounds per request before the owner hears that it stopped
+MAX_DIAGNOSTICS = 2
+MAX_INTERNAL_QUESTIONS = 2
+DIAGNOSE = '''
+You can investigate before deciding: answer {"action":"diagnose", "diagnosis":your hypothesis,
+"target":one ID from diagnostic_targets}. The trusted controller returns a bounded operation observation.
+You cannot supply URLs, headers, commands or credentials. Observations describe the declared target and time;
+they do not establish that your candidate is deployed or replace its final tests. At most two observations.
+Identify the failed layer and a discriminating check. If a repair repeats the same failure, split the remaining
+work into smaller independently testable steps. Keep accepted work and original acceptance requirements.'''
 MAX_SEARCHES = 2  # web searches a repair may make before it decides (owner 2026-12-11: explore outside to get unstuck)
 WEB_CHARS = 8000  # characters of results and top page a search brings back
 SEARCH = """
@@ -415,19 +424,24 @@ class Record:
 
 
 def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
-                web=None, examples=()):
+                web=None, examples=(), diagnostics=None):
     """Run the existing request engine within one durable, cross-process budget."""
     from gflo.budget import Budget
     config = dict(config)
     config['budget_file'] = str(Path(config.get('budget_file', Path(out) / 'request-budget.json')).resolve())
+    if diagnostics is None and config.get('diagnostic_policy_file'):
+        from gflo.diagnostics import Registry
+        diagnostics = Registry.from_file(config['diagnostic_policy_file'], candidate_root=repo,
+                                         cache_dir=(Path(out) / 'diagnostics').resolve())
     budget = Budget.from_config(config)
     with budget.deadline():
         return _run_request(text, repo, out, config=config, registry=registry, client_for=client_for,
-                            run_steps=run_steps, add_dependencies=add_dependencies, earlier=earlier, plan=plan, web=web, examples=examples)
+                            run_steps=run_steps, add_dependencies=add_dependencies, earlier=earlier, plan=plan, web=web, examples=examples,
+                            diagnostics=diagnostics)
 
 
 def _run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
-                 web=None, examples=()):
+                 web=None, examples=(), diagnostics=None):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
     RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
     the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
@@ -438,6 +452,9 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
     (the research zone), offered to repairs (MAX_SEARCHES per repair); None: no search."""
     repo = Path(repo).resolve()
     record = Record(out)
+    policy_hash = diagnostics.policy_hash if diagnostics else None
+    if 'request' in record.data and record.data.get('diagnostic_policy_hash') != policy_hash:
+        raise EngineError('diagnostic policy changed since this request started; use a new run')
     import hashlib
     from gflo.worker import skill_prompt
     slots = modes.resolve(config, registry)
@@ -447,7 +464,7 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
     if record.data.get('request', text) != text or record.data.get('repo', str(repo)) != str(repo):
         raise EngineError(f'{record.path} belongs to another request; use a new --out directory')
     if 'request' not in record.data:
-        record.save('request', text, repo=str(repo), status='started', profiles=profiles)
+        record.save('request', text, repo=str(repo), status='started', profiles=profiles, diagnostic_policy_hash=policy_hash)
     elif record.data.get('profiles', profiles) != profiles:
         raise EngineError('role model or skill changed since this request started; use a new run')
     if earlier and 'earlier' not in record.data:
@@ -591,13 +608,81 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
                     'files': tree(integration if integration.exists() else repo),
                     **({'earlier_attempts': earlier} if earlier else {})}
         used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
+        candidate_tree = subprocess.run(['git', '-C', str(integration if integration.exists() else repo),
+                                         'rev-parse', 'HEAD^{tree}'], check=True, capture_output=True, text=True).stdout.strip()
+        result = last['done'].get(failed, {})
+        patch_path = Path(result['patch']) if result.get('patch') else None
+        failed_patch = hashlib.sha256(patch_path.read_bytes()).hexdigest() if patch_path and patch_path.is_file() else None
+        fingerprint = hashlib.sha256(json.dumps({'tree': candidate_tree, 'patch': failed_patch,
+            'acceptance': result.get('acceptance'), 'detail': result.get('detail'),
+            'unmet': extra.get('final_check')}, sort_keys=True).encode()).hexdigest()
+        repeated = [r for r in repairs if r.get('failure_fingerprint') == fingerprint]
+        evidence['same_failure_repetitions'] = len(repeated)
         client, local = role('planner')
-        searches = []
+        searches, observations, clarifications = [], [], []
+        targets = diagnostics.targets if diagnostics else {}
+        from gflo.review import QUESTION_SYSTEM
+        question_context = text + '\n\nAccepted intent: ' + json.dumps(intent) + '\n\nController repair evidence: ' + json.dumps(evidence)
+
+        def validate_recovery(answer):
+            if not isinstance(answer, dict):
+                return 'repair must be a JSON object'
+            if answer.get('action') == 'search':
+                return check_search(answer, left)
+            if answer.get('action') == 'diagnose':
+                if len(observations) >= MAX_DIAGNOSTICS:
+                    return 'no diagnostics left; decide on a repair, smaller remaining steps or a necessary owner question'
+                if set(answer) != {'action', 'diagnosis', 'target'} or answer.get('target') not in targets:
+                    return 'diagnose requires diagnosis and one approved target ID only'
+                return None if str(answer.get('diagnosis', '')).strip() else 'diagnosis is empty'
+            problem = check_repair(answer, used)
+            if problem:
+                return problem
+            if repeated and answer['action'] in ('retry', 'replan'):
+                if answer['action'] != 'replan' or len(answer['steps']) < 2:
+                    return 'the same candidate and failure recurred; replan into at least two smaller testable steps instead of another blind retry'
+                previous = [s['objective'].strip() for s in repeated[-1].get('steps', [])]
+                if [s['objective'].strip() for s in answer['steps']] == previous:
+                    return 'renaming step IDs does not decompose the repeated failing work'
+            return None if answer['action'] == 'ask' else package_problems([d.strip() for d in answer.get('dependencies', [])])
+
         while True:  # a repair may search the web before it decides
             left = MAX_SEARCHES - len(searches) if web else 0
-            answer = ask_json(client, local, REPAIR + (SEARCH if web else ''), json.dumps(dict(evidence, **({'web': searches} if searches else {}))),
-                              lambda a: (check_search(a, left) if a.get('action') == 'search' else check_repair(a, used) or (
-                                  None if a.get('action') == 'ask' else package_problems([d.strip() for d in a.get('dependencies', [])]))), 'repair')
+            brief = dict(evidence, diagnostic_targets=targets, observations=observations,
+                         internal_clarifications=clarifications, **({'web': searches} if searches else {}))
+            answer = ask_json(client, local, REPAIR + DIAGNOSE + (SEARCH if web else ''), json.dumps(brief),
+                              validate_recovery, 'repair')
+            if answer['action'] == 'diagnose':
+                from gflo.budget import Budget
+                remaining = Budget.from_config(config).remaining()
+                candidate = subprocess.run(['git', '-C', str(integration if integration.exists() else repo),
+                                            'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+                observation = diagnostics.probe(answer['target'], timeout=min(10, remaining), candidate_commit=candidate)
+                observations.append(observation)
+                record.save('diagnostic_observations', record.data.get('diagnostic_observations', []) + [observation])
+                continue
+            if answer['action'] == 'ask':
+                if len(clarifications) >= MAX_INTERNAL_QUESTIONS:
+                    raise EngineError('repair kept asking technical questions after bounded internal clarification')
+                reviewer, review_config = role('qa')
+
+                def check_question(value):
+                    if not isinstance(value, dict) or set(value) != {'needed', 'basis', 'guidance'} or \
+                            type(value.get('needed')) is not bool or not isinstance(value.get('basis'), str) or \
+                            len(value['basis'].strip()) < 8 or value['basis'] not in question_context or \
+                            not isinstance(value.get('guidance'), str) or not 1 <= len(value['guidance'].strip()) <= 4000:
+                        return 'question assessment needs a grounded decision and guidance'
+                    return None
+
+                assessment = ask_json(reviewer, review_config, QUESTION_SYSTEM,
+                                      json.dumps({'objective': question_context, 'question': answer['question']}),
+                                      check_question, 'repair question assessment')
+                record.save('question_assessments', record.data.get('question_assessments', []) +
+                            [dict(question=answer['question'], **assessment)])
+                if not assessment['needed']:
+                    clarifications.append(dict(question=answer['question'], **assessment))
+                    continue
+                break
             if answer['action'] != 'search':
                 break
             try:
@@ -606,6 +691,8 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
                 found = f'search failed: {error}'
             searches.append({'query': answer['query'].strip(), 'results': str(found)[:WEB_CHARS]})
         repair = {'after': last['queue'], 'failed_step': failed, 'diagnosis': answer['diagnosis'], 'action': answer['action'],
+                  'failure_fingerprint': fingerprint,
+                  'observations': observations, 'internal_clarifications': clarifications,
                   **({'searches': [s['query'] for s in searches]} if searches else {})}
         if answer['action'] == 'ask':
             record.save('repairs', repairs + [repair])

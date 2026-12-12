@@ -16,6 +16,36 @@ class FakeSandbox:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_named_probe_is_bounded_and_does_not_grant_the_map_tool(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        diagnostics = SimpleNamespace(targets={'released-app': {'description': 'https operation'}},
+                                      probe=Mock(return_value={'passed': False, 'error_category': 'auth'}))
+        def answer(name=None):
+            message = {'role': 'assistant', 'content': 'Done' if name is None else None}
+            if name:
+                message['tool_calls'] = [{'id': name, 'type': 'function', 'function': {
+                    'name': name, 'arguments': json.dumps({'target': 'released-app'} if name == 'probe' else {'query': ''})}}]
+            return {'choices': [{'message': message, 'finish_reason': 'stop'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            workspace.mkdir()
+            worker = ModelWorker({'endpoint': 'http://127.0.0.1:18000', 'model': 'test'}, FakeSandbox())
+            bodies = []
+            responses = iter([answer('probe'), answer('probe'), answer('probe'), answer('map'), answer()])
+            def request(path, body, **kwargs):
+                bodies.append(json.loads(json.dumps(body)))
+                return next(responses)
+            worker.request = request
+            with patch('gflo.worker.diagnostic_registry', return_value=diagnostics):
+                result = worker(workspace, {'objective': 'Fix the operation', 'checks': [], 'max_turns': 5}, None, 1)
+            self.assertEqual(result['summary'], 'Done')
+            self.assertEqual(diagnostics.probe.call_count, 2)
+            self.assertTrue(any(tool['function']['name'] == 'probe' for tool in bodies[0]['tools']))
+            self.assertFalse(any(tool['function']['name'] == 'map' for tool in bodies[0]['tools']))
+            self.assertIn('observation limit', bodies[3]['messages'][-1]['content'])
+            self.assertIn('Invalid tool', bodies[4]['messages'][-1]['content'])
+
     def test_enabled_reasoning_has_a_separate_budget_on_the_http_wire(self):
         import http.server
         import json

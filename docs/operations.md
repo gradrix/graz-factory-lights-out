@@ -322,6 +322,29 @@ hosted slots throughout. Set `roles.intent`, `planner`, `coder`, `qa` and `resea
 the coder. Request records pin resolved models and skill content hashes and refuse a resume with changed profiles.
 Skills under `ops/skills/` are candidates for measured selection, not evidence that a release succeeded.
 
+For external app observations, set trusted `diagnostic_policy_file` to an absolute, owner-owned mode-600 JSON
+file outside the candidate. Its schema is `{"version":1,"targets":{"app-operation":{"url":"https://APP/PATH",
+"status":200,"contains":"EXPECTED TEXT","phase":"https","commit":"FULL_COMMIT"}}}`. Choose exact targets from
+trusted deployment records. The commit is an owner declaration, not an attestation of what that server runs.
+The engine pins the policy hash and refuses a changed policy on resume. Models receive target IDs and safe phase
+descriptions, never target coordinates or credentials. Policy and cache files stay outside model mounts.
+
+Local workers can call `probe(target)`; hosted coders can return only `{"diagnose":"TARGET_ID"}` to request a
+controller observation and continue implementation. Each attempt permits two requests. Recovery can request two
+named observations before choosing a repair. Probes are bounded GET operations without redirects or authorization
+headers, returning status, body-match and typed DNS/TLS/connect/auth/status/body/timeout failures. Raw response
+bodies and headers are withheld. Cached evidence retains its original observation time and declared provenance.
+Without an owner policy these external tools are unavailable; workers can still start and test their app over
+loopback within one sandbox command. An external diagnostic never substitutes for candidate E2E, staging or HTTPS
+release checks. Owner-selected domains and the controller's DNS remain trusted; this is not arbitrary web browsing.
+
+Recovery questions are assessed against the original request, accepted intent and failure evidence. Technical
+questions with an existing answer return guidance to the planner; unresolved consequential choices reach the owner.
+Internal clarification is bounded. When the same candidate patch and failure recur, another blind retry is refused:
+the planner must split remaining work into at least two testable steps. Accepted commits remain in the integration
+branch, and every repair still ends with the independent E2E gate. All model calls and observations remain inside
+the existing wall deadline and invocation budget.
+
 `request_budget: {max_calls: 140, seconds: 5400}` and `budget_file` configure a persistent cross-process ledger.
 Automatic attempts for the same issue/owner-message generation share that file. Reservations are made before a
 model execution, so interrupted calls consume an invocation; unreported usage remains unknown. One hosted CLI
@@ -334,6 +357,12 @@ container and retained event/usage evidence. The owner login is copied without i
 are never written back to that login. Refresh or reauthenticate through the owner's normal trusted login path
 before starting work if its access token will expire. A detached guardian reaps owned containers/networks after
 launcher death. The trusted controller's Docker socket and login paths must never enter a model sandbox.
+Native hosted runs use `ops/controller/hosted_auth.sh` to stage a disposable OAuth access profile on the rig before
+starting. Only access/id/account fields and an empty refresh token are projected; the owner's login/config remain
+on the trusted controller. Preflight requires access-token expiry beyond the configured request wall budget plus
+a margin. Per-run mode-600 profiles are deleted when the controller observes a terminal outcome. The rig's pinned
+CLI lives under `~/.local/share/gflo/codex/0.177.3/bin`; its path is explicit for noninteractive SSH. Frontier-only
+requests take no GPU lease; hybrid/local runs retain the existing factory lease.
 
 Runtime access is separate from build and staging. The owner may install a mode-600 repository-bound policy at
 `~/.config/gflo/runtime/OWNER-REPO.json` on the deployment host, naming a service, restricted `gflo-*` network,

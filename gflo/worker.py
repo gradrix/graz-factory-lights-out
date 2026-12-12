@@ -26,6 +26,10 @@ TOOLS = [
         'name': 'check', 'description': 'Run the operator-owned acceptance checks on the current files. Returns pass/fail and failure details. You cannot edit these checks.',
         'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False}}},
 ]
+PROBE_TOOL = {'type': 'function', 'function': {
+    'name': 'probe', 'description': 'Request a trusted observation of one approved external app operation. Use a target ID from the supplied list. No URLs, commands or credentials. This does not accept or deploy your candidate.',
+    'parameters': {'type': 'object', 'properties': {'target': {'type': 'string'}},
+                   'required': ['target'], 'additionalProperties': False}}}
 from .environment import command_seconds, runtime_context
 
 
@@ -162,6 +166,13 @@ class ModelWorker:
         root = Path(workspace).parent
         aids = self.navigation
         tools = self.tools if aids['map'] and maps(task) else TOOLS
+        diagnostics = diagnostic_registry(self.config, workspace, root / 'diagnostics-cache')
+        observations = 0
+        if diagnostics:
+            tools = tools + [PROBE_TOOL]
+            messages.append({'role': 'user', 'content': 'Approved external diagnostic targets: ' + json.dumps(diagnostics.targets) +
+                             '. At most two observations. These describe the declared external target and observation time, '
+                             'not proof that your candidate is deployed. Use local loopback in one run command to test your code.'})
         max_turns = aids['max_turns'] or task['max_turns']
         started, paused_at = time.monotonic(), gpu_turn.paused()
         repeats = {}
@@ -245,7 +256,14 @@ class ModelWorker:
                     elif name == 'check' and args == {}:
                         gpu_turn.step_aside()
                         result = self.sandbox.verify(workspace, task, root / 'acceptance')
-                    elif name == 'map' and tools is not TOOLS and isinstance(args, dict) and set(args) <= {'query'} and isinstance(args.get('query', ''), str):
+                    elif name == 'probe' and diagnostics and isinstance(args, dict) and set(args) == {'target'}:
+                        if observations >= 2:
+                            result = {'error': 'diagnostic observation limit reached; use existing evidence or split the remaining problem'}
+                        else:
+                            observations += 1
+                            gpu_turn.step_aside()
+                            result = diagnostics.probe(args['target'], timeout=min(10, remaining))
+                    elif name == 'map' and aids['map'] and maps(task) and isinstance(args, dict) and set(args) <= {'query'} and isinstance(args.get('query', ''), str):
                         result = self.sandbox.execute(workspace, ['python', '-I', '-c', MAP_SOURCE, '/workspace', args.get('query', '')], timeout=120, readonly=True)
                     else:
                         raise ValueError('Invalid tool name or arguments; use run(command), check(), question(question) or map(query)' if tools is not TOOLS else 'Invalid tool name or arguments; use run(command), check(), or question(question)')
@@ -255,6 +273,14 @@ class ModelWorker:
                 record({'event': 'tool', 'turn': turn, 'call': call, 'result': result})
                 messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(result)})
         return {'summary': 'Model turn budget exhausted', 'turns': max_turns, 'limited': True}
+
+
+def diagnostic_registry(config, workspace, cache_dir=None):
+    if not config.get('diagnostic_policy_file'):
+        return None
+    from .diagnostics import Registry
+    return Registry.from_file(config['diagnostic_policy_file'], candidate_root=workspace,
+                              cache_dir=Path(cache_dir).resolve() if cache_dir else None)
 
 
 NAVIGATION = {'handoff': False, 'checkpoint': 0, 'max_turns': None, 'map': False, 'stale_tests': False}

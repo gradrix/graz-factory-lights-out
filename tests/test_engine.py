@@ -33,7 +33,9 @@ class FakeModel:
 
     def request(self, path, body, timeout=None):
         system = body['messages'][0]['content']
-        stage = {engine.INTENT: 'intent'}.get(system) or ('plan' if system.startswith(engine.PLAN) else 'repair' if system.startswith(engine.REPAIR) else 'final')
+        from gflo.review import QUESTION_SYSTEM
+        stage = {engine.INTENT: 'intent'}.get(system) or ('question_review' if system.startswith(QUESTION_SYSTEM) else
+            'plan' if system.startswith(engine.PLAN) else 'repair' if system.startswith(engine.REPAIR) else 'final')
         self.log.append((stage, body['model'], body['reasoning_effort']))
         self.bodies.append((stage, body))
         answer = self.answers[stage]
@@ -56,7 +58,9 @@ class Engine(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', 'b'], check=True)
         self.log, self.statuses = [], {}
         self.objectives, self.bodies = [], []
-        self.answers = {'intent': INTENT, 'plan': PLAN, 'final': FINAL}
+        self.answers = {'intent': INTENT, 'plan': PLAN, 'final': FINAL,
+                        'question_review': {'needed': True, 'basis': 'List the parts in the notes.',
+                                            'guidance': 'The storage policy needs an owner decision.'}}
         self.config = {'model': 'local-a', 'review_model': 'local-b'}
         self.refused = {}  # PyPI stand-in: package name -> why it is refused
         real = self.real_package_problems = engine.package_problems
@@ -215,8 +219,10 @@ class Engine(unittest.TestCase):
         self.assertIn('## Repairs', engine.show(self.root / 'out'))  # QA L5: the replay shows the repair
 
     def test_repairs_are_bounded_then_the_build_stops_and_the_final_check_is_not_asked(self):
-        self.answers['repair'] = [{'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': f'store-r{i}', 'objective': 'add store'}]}
-                                  for i in (1, 2)]
+        self.answers['repair'] = [{'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': 'store-r1', 'objective': 'add store'}]},
+                                  {'diagnosis': 'Repeated failure; separate implementation and verification', 'action': 'replan',
+                                   'steps': [{'id': 'store-r2', 'objective': 'implement storage only'},
+                                             {'id': 'verify-r2', 'objective': 'verify storage independently'}]}]
         record = self.request(verdicts=['accepted', 'exhausted', 'exhausted', 'exhausted'])
         self.assertEqual((record['status'], record['outcome']['stopped_at'], len(record['repairs'])), ('stopped', 'store-r2', 2))
         self.assertEqual((self.root / 'out' / 'queue-r2' / 'integration' / 'notes.txt').read_text(), 'base\nadd parse\n')
@@ -229,6 +235,58 @@ class Engine(unittest.TestCase):
         self.assertEqual((record['status'], record['outcome']['question']), ('needs owner', 'Which store: files or SQLite?'))
         retry = [b for s, b in self.bodies if s == 'repair'][-1]['messages'][-1]['content']
         self.assertIn('step ids already used: store', retry)
+
+    def test_repair_uses_named_observation_then_preserves_accepted_work_and_final_gate(self):
+        from types import SimpleNamespace
+        observation = {'target_id': 'https-operation', 'phase': 'https', 'passed': False, 'error_category': 'auth'}
+        diagnostics = SimpleNamespace(policy_hash='owner-pinned', targets={'https-operation': {'description': 'https operation'}},
+                                      probe=mock.Mock(return_value=observation))
+        self.answers['repair'] = [
+            {'action': 'diagnose', 'diagnosis': 'Distinguish app failure from authorization', 'target': 'http://169.254.169.254/'},
+            {'action': 'diagnose', 'diagnosis': 'Check the approved route', 'target': 'https-operation'},
+            {'action': 'replan', 'diagnosis': 'Separate route-independent implementation and verification',
+             'steps': [{'id': 'store2', 'objective': 'add store'}, {'id': 'show2', 'objective': 'add show'}]}]
+        record = engine.run_request('List the parts in the notes.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                                    client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(['accepted', 'exhausted']), diagnostics=diagnostics)
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(record['diagnostic_observations'], [observation])
+        self.assertEqual(diagnostics.probe.call_count, 1)  # malicious URL never reaches the network callback
+        self.assertEqual(diagnostics.probe.call_args.args, ('https-operation',))
+        self.assertLessEqual(diagnostics.probe.call_args.kwargs['timeout'], 10)
+        self.assertRegex(diagnostics.probe.call_args.kwargs['candidate_commit'], r'^[0-9a-f]{40}$')
+        self.assertEqual(record['steps']['done']['end-to-end-queue-r1']['commit'], record['verification']['commit'])
+        diagnostics.policy_hash = 'changed'
+        with self.assertRaisesRegex(engine.EngineError, 'diagnostic policy changed'):
+            engine.run_request('List the parts in the notes.', self.repo, self.root / 'out', config=self.config, registry=REGISTRY,
+                               client_for=lambda *args: self.fail('policy change must stop before model execution'),
+                               run_steps=self.run_steps(), diagnostics=diagnostics)
+
+    def test_repair_resolves_a_technical_question_internally_without_spending_another_repair(self):
+        self.answers['question_review'] = {'needed': False, 'basis': 'List the parts in the notes.',
+                                           'guidance': 'The accepted intent already names parse, store and show.'}
+        self.answers['repair'] = [
+            {'diagnosis': 'Clarify the scope', 'action': 'ask', 'question': 'Should the notes include parse, store and show?'},
+            {'diagnosis': 'Use the existing acceptance', 'action': 'replan',
+             'steps': [{'id': 'store2', 'objective': 'add store'}, {'id': 'show2', 'objective': 'add show'}]}]
+        record = self.request(verdicts=['accepted', 'exhausted'])
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(len(record['repairs']), 1)
+        self.assertFalse(record['question_assessments'][0]['needed'])
+        repair_payloads = [json.loads(body['messages'][1]['content']) for stage, body in self.bodies if stage == 'repair']
+        self.assertTrue(repair_payloads[-1]['internal_clarifications'])
+
+    def test_same_candidate_failure_cannot_blindly_retry_again(self):
+        self.answers['repair'] = [
+            {'diagnosis': 'First attempt', 'action': 'retry', 'steps': [{'id': 'again1', 'objective': 'add store'}]},
+            {'diagnosis': 'Same attempt renamed', 'action': 'retry', 'steps': [{'id': 'again2', 'objective': 'add store'}]},
+            {'diagnosis': 'Split the failing operation', 'action': 'replan',
+             'steps': [{'id': 'isolate', 'objective': 'isolate storage format'}, {'id': 'verify', 'objective': 'verify storage'}]}]
+        record = self.request(verdicts=['accepted', 'exhausted', 'exhausted'])
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(record['repairs'][-1]['action'], 'replan')
+        self.assertTrue(any('blind retry' in body['messages'][-1]['content']
+                            for stage, body in self.bodies if stage == 'repair'))
 
     def test_a_repair_decided_but_not_run_continues_on_rerun(self):
         self.answers['repair'] = {'diagnosis': 'd', 'action': 'retry', 'steps': [{'id': 'store2', 'objective': 'add store'},

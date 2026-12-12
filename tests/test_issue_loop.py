@@ -72,6 +72,7 @@ case "$last" in
   *actions_log*) cat "$FAKE/cilog" 2>/dev/null ;;
   *checks.txt*) cat > "$FAKE/checks.txt" ;;
   *"/resumes 2>"*) cat "$FAKE/resumes" 2>/dev/null ;;
+  *"hosted: ("*) cat "$FAKE/start-profile.json" 2>/dev/null || echo '{}' ;;
   *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
   *nohup*) ;;
   *"request.py earlier"*) cat "$FAKE/earlier" 2>/dev/null || echo "[]" ;;
@@ -118,7 +119,8 @@ class IssueLoop(unittest.TestCase):
         (self.bin / 'route').write_text(ROUTE_FAKE)
         (self.bin / 'master').write_text(MASTER_FAKE)
         (self.bin / 'labapply').write_text(LABAPPLY_FAKE)
-        for stub in ('curl', 'ssh', 'route', 'labapply', 'master'):
+        (self.bin / 'hosted-auth').write_text('#!/bin/sh\nprintf "%s %s\\n" "$MIN_TTL" "$*" >> "$FAKE/auth.log"\nexit "$(cat "$FAKE/auth-rc" 2>/dev/null || echo 0)"\n')
+        for stub in ('curl', 'ssh', 'route', 'labapply', 'master', 'hosted-auth'):
             (self.bin / stub).chmod(0o755)
         (self.fake / 'token').write_text('forgejo-secret')
         (self.fake / 'ntfy').write_text('ntfy-secret')
@@ -144,6 +146,7 @@ class IssueLoop(unittest.TestCase):
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
+                   GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
                    GFLO_RESUMES=getattr(self, 'resumes', '0'),
                    GFLO_MASTER_ON=getattr(self, 'master', '0'), GFLO_MASTER=str(self.bin / 'master'), GFLO_MASTER_LAUNCH=getattr(self, 'master_launch', ''),
@@ -202,6 +205,27 @@ class IssueLoop(unittest.TestCase):
             self.routes.setdefault('repos/o/lab/compare/abc1234...abc', {'total_commits': 1, 'files': []})  # abc: a CI-only commit on it
             self.routes.setdefault('repos/o/lab/compare/abc...abc1234', {'total_commits': 0, 'files': []})
         (self.fake / 'change').write_text(json.dumps(status) + f'\n{alive}\n' + json.dumps(record or {}) + '\n')
+
+    def test_hosted_native_run_stages_disposable_auth_and_frontier_only_does_not_take_gpu(self):
+        self.issue(7, 'Build a window', 'Show services', ['factory', 'change'])
+        (self.fake / 'leased').touch()
+        (self.fake / 'start-profile.json').write_text(json.dumps({'hosted': True, 'mode': 'frontier-only', 'seconds': 5400}))
+        self.run_loop()
+        self.assertIn('5460 ', (self.fake / 'auth.log').read_text())
+        starts = [line for line in self.rig_log().splitlines() if 'request.py run' in line]
+        self.assertEqual(len(starts), 1)
+        self.assertIn('GFLO_CODEX_AUTH=', starts[0])
+        self.assertIn('/hosted-auth.json', starts[0])
+        self.assertIn('/.local/share/gflo/codex/0.177.3/bin:', starts[0])
+        self.assertNotIn('gpu-lease run', starts[0])
+
+    def test_hosted_credential_preflight_failure_cannot_start_a_model_run(self):
+        self.issue(7, 'Build a window', 'Show services', ['factory', 'change'])
+        (self.fake / 'start-profile.json').write_text(json.dumps({'hosted': True, 'mode': 'hybrid', 'seconds': 5400}))
+        (self.fake / 'auth-rc').write_text('2')
+        self.run_loop()
+        self.assertTrue((self.fake / 'auth.log').exists())
+        self.assertFalse(any('request.py run' in line for line in self.rig_log().splitlines()))
 
     def test_a_change_request_starts_one_build_under_a_factory_lease_and_says_so_once(self):
         (self.fake / 'leased').touch()

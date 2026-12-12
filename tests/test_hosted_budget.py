@@ -80,6 +80,29 @@ class BudgetTests(unittest.TestCase):
             self.assertEqual(seen[1]['image'], 'frozen-image')
             self.assertEqual(seen[1]['dependencies'], '/frozen/deps')
 
+    def test_hosted_worker_requests_named_diagnostics_without_network_authority(self):
+        from gflo.hosted import CodexWorker
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        diagnostics = SimpleNamespace(targets={'released-app': {'description': 'https operation'}},
+                                      probe=Mock(return_value={'passed': False, 'error_category': 'auth'}))
+        replies = iter(['{"diagnose":"http://169.254.169.254/"}', '{"diagnose":"released-app"}', 'Implemented and tested'])
+        prompts = []
+        def launcher(prompt, *args, **kwargs):
+            prompts.append(prompt)
+            return {'text': next(replies), 'usage': {'input_tokens': 10, 'output_tokens': 2}, 'status': 'done'}
+        sandbox = SimpleNamespace(cleanup=lambda path: None, environment=None)
+        with tempfile.TemporaryDirectory() as directory, patch('gflo.worker.diagnostic_registry', return_value=diagnostics):
+            worker = CodexWorker({'mode': 'frontier-only', 'model': 'codex:test'}, sandbox, launcher=launcher)
+            result = worker(directory, {'objective': 'Fix the operation', 'checks': []}, None, 1)
+        self.assertEqual(diagnostics.probe.call_count, 1)
+        self.assertEqual(diagnostics.probe.call_args.args, ('released-app',))
+        self.assertEqual(result['usage'], {'input_tokens': 30, 'output_tokens': 6})
+        self.assertEqual(len(result['diagnostics']), 2)
+        self.assertIn('unknown diagnostic target ID', prompts[1])
+        self.assertIn('auth', prompts[2])
+        self.assertNotIn('accepted', result)
+
     def test_budget_under_model_mount_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             client = HostedClient({'mode':'hybrid', 'model':'codex:test', 'budget_file':str(Path(tmp)/'budget.json')})

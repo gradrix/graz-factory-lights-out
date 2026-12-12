@@ -130,8 +130,10 @@ def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     lines = [f'For {issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + record['intent']['objective'], '',
              '**Checked against:**'] + [f'- {"✅" if c["met"] else "❌"} {c.get("criterion", "")}' for c in final.get('criteria', [])]
     lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate(record['plan']['steps'], 1)]
-    lines += ['', 'Built by the GFLO factory in local mode; each step passed the repository\'s tests (no new failures) '
-              'and a review. Merge to accept; close to reject (say why in the issue so the factory learns).']
+    kinds = {profile.get('kind') for profile in record.get('profiles', {}).values()}
+    mode = 'frontier-only' if kinds == {'hosted'} else 'hybrid' if 'hosted' in kinds else 'local'
+    lines += ['', f'Built by the GFLO factory in {mode} mode; each step passed the repository\'s tests (no new failures) '
+              'and a review. Release requires the trusted controller checks. Close to reject and explain why in the issue.']
     return '\n'.join(lines)
 
 

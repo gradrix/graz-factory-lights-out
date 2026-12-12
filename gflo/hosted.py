@@ -131,17 +131,47 @@ class HostedClient:
 class CodexWorker(HostedClient):
     def __call__(self, workspace, task, previous, attempt):
         from .environment import runtime_context
-        from .worker import skill_prompt
+        from .worker import skill_prompt, diagnostic_registry
         self.sandbox.cleanup(workspace)
+        diagnostics = diagnostic_registry(self.config, workspace, Path(workspace).parent / 'diagnostics-cache')
         prompt = ('Implement the objective in /workspace. Inspect existing files, preserve unrelated behavior, '
                   'add regression tests. Dependencies are frozen; do not install packages, use network, commit, '
                   'or claim controller acceptance. Leave your edits in the workspace.\n'
                   + task['objective'] + '\n' + runtime_context(task) + skill_prompt(self.config)
                   + '\nAcceptance commands: ' + json.dumps(task['checks'])
                   + '\nPrevious attempt evidence: ' + json.dumps(previous))
-        result = self.execute(prompt, workspace, Path(workspace).parent / 'attempts' / str(attempt) / 'hosted' / uuid.uuid4().hex,
-                              timeout=self.config.get('hosted_timeout', 1800), readonly=False)
-        return {'summary': result['text'], 'usage': result.get('usage')}
+        if diagnostics:
+            prompt += ('\nApproved external diagnostic targets: ' + json.dumps(diagnostics.targets) +
+                       '\nTo request an observation and continue implementation, return ONLY {"diagnose":"TARGET_ID"}. '
+                       'At most two observations. The controller will return status/body-match/error evidence, never credentials '
+                       'or raw application data. This describes the declared external target and time, not your candidate deployment.')
+        observations, usages = [], []
+        while True:
+            result = self.execute(prompt, workspace, Path(workspace).parent / 'attempts' / str(attempt) / 'hosted' / uuid.uuid4().hex,
+                                  timeout=self.config.get('hosted_timeout', 1800), readonly=False)
+            usages.append(result.get('usage'))
+            try:
+                action = json.loads(result['text'])
+            except (TypeError, ValueError):
+                action = None
+            if not diagnostics or not isinstance(action, dict) or set(action) != {'diagnose'}:
+                break
+            if len(observations) >= 2:
+                raise RuntimeError('hosted worker exhausted bounded diagnostics without finishing implementation')
+            from .budget import Budget
+            budget = Budget.from_config(self.config)
+            target = action['diagnose']
+            evidence = (diagnostics.probe(target, timeout=min(10, budget.remaining()) if budget else 10)
+                        if isinstance(target, str) and target in diagnostics.targets else
+                        {'error': 'unknown diagnostic target ID; use the approved target list'})
+            observations.append(evidence)
+            prompt += '\nTrusted diagnostic observation: ' + json.dumps(evidence) + '\nContinue implementation using this evidence.'
+        usage = usages[0]
+        if len(usages) > 1:
+            usage = None if any(u is None for u in usages) else {
+                key: sum(u[key] for u in usages) if all(type(u.get(key)) in (int, float) for u in usages) else None
+                for key in set().union(*(u.keys() for u in usages))}
+        return {'summary': result['text'], 'usage': usage, 'diagnostics': observations}
 
 
 def client_for(role, config):

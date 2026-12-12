@@ -301,8 +301,17 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
 
 start_run() {  # REPO N TARGET DIR SHA [PLANNED]: request.py in the background on the rig under a factory GPU lease (a new run, or a
   # resumed one: request.py and the engine carry on from what DIR already holds)
-  local hold=""; [ "$LEASED" = 1 ] && hold="$LEASE run --name change:${1//\//-}-$2 --class factory --"
-  rig "cd ~/gflo-mm/$5 && { nohup $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json $([ "${6:-0}" = 1 ] && echo "--plan $4/plan.json") >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
+  local hold="" details seconds hosted mode auth=$4/hosted-auth.json
+  details=$(rig "jq -c '{hosted: ([.model, .review_model, .roles[]?] | any(type == \"string\" and startswith(\"codex:\"))), seconds:(.request_budget.seconds // 5400), mode:(.mode // \"local\")}' $4/config.json") || return 1
+  [ -n "$details" ] || details='{}'
+  hosted=$(jq -r '.hosted // false' <<<"$details"); mode=$(jq -r '.mode // "local"' <<<"$details")
+  if [ "$hosted" = true ]; then
+    seconds=$(jq -r '.seconds // 5400' <<<"$details")
+    [[ $seconds =~ ^[0-9]{1,6}$ && $seconds -gt 0 && $seconds -le 604740 ]] || return 1
+    MIN_TTL=$((10#$seconds + 60)) "${GFLO_HOSTED_AUTH:-$GFLO/ops/controller/hosted_auth.sh}" "$RIG" "$auth" || return 1
+  fi
+  [ "$LEASED" != 1 ] || [ "$mode" = frontier-only ] || hold="$LEASE run --name change:${1//\//-}-$2 --class factory --"
+  rig "cd ~/gflo-mm/$5 && { nohup env PATH=$RIG_HOME/.local/share/gflo/codex/0.177.3/bin:$RIG_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin GFLO_CODEX_AUTH=$auth $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json $([ "${6:-0}" = 1 ] && echo "--plan $4/plan.json") >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
 }
 MASTER_ON=${GFLO_MASTER_ON:-0}  # legacy fallback is outside the shared budget; use budgeted hosted role slots instead
 MASTER=${GFLO_MASTER:-$GFLO/ops/factory/master_plan.sh}
@@ -390,6 +399,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
     || { log "$repo#$n could not read build $id"; return 0; }
   status=$(sed -n 1p <<<"$out"); alive=$(sed -n 2p <<<"$out"); record=$(sed -n 3p <<<"$out")
   [ "$(jq -r '.phase // ""' <<<"$status")" = failed ] && outcome=failed || outcome=$(jq -r 'if .phase == "done" then .outcome else "" end' <<<"$status")
+  [ -z "$outcome" ] || rig "rm -f -- $dir/hosted-auth.json" >/dev/null 2>&1 || true
   if [ -z "$outcome" ]; then
     [ "$alive" = alive ] && { log "$repo#$n build $id running"; return 0; }
     # gone without an outcome (2026-12-11: the rig's WSL restarted under two builds): the same run carries on where it
