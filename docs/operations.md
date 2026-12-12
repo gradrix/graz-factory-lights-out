@@ -277,6 +277,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   default ping) and builds it again; `~/gflo-live` picks the fix up next round. The same failure after a fix reverts it;
   two reverted fixes in a row write `~/.local/state/gflo-heal/paused` and page the owner (remove it to resume). At most
   `GFLO_HEAL_PER_DAY` (3) fixes a day; `GFLO_HEAL_ON=0` turns it off. Ledger: `~/.local/state/gflo-heal/heals.jsonl`.
+  When Codex finds nothing to change on main and the build ran on older factory code (`RUNDIR/code.sha`, written at
+  start), main has most likely fixed it already: the issue is built again on main with a `healed` note, and that build
+  does not count as an attempt (2026-12-12: gflo#1 spent its last attempt on a bug fixed an hour before).
 - Live exploration (unit 30 slice B, decision 008): a change that goes live is not called done until
   `ops/factory/explore.py` has used it (Playwright on the rig under a factory GPU lease, GET only, same-origin pages,
   model-free checks for load errors and "not set up" text, the role model judging each acceptance criterion). The release

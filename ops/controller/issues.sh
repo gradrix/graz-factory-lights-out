@@ -358,7 +358,7 @@ start_run() {  # REPO N TARGET DIR SHA [PLANNED]: request.py in the background o
     MIN_TTL=$((10#$seconds + 60)) "${GFLO_HOSTED_AUTH:-$GFLO/ops/controller/hosted_auth.sh}" "$RIG" "$auth" || return 1
   fi
   [ "$LEASED" != 1 ] || [ "$mode" = frontier-only ] || hold="$LEASE run --name change:${1//\//-}-$2 --class factory --"
-  rig "cd ~/gflo-mm/$5 && { nohup env PATH=$RIG_HOME/.local/share/gflo/codex/0.177.3/bin:$RIG_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin GFLO_CODEX_AUTH=$auth $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json $([ "${6:-0}" = 1 ] && echo "--plan $4/plan.json") >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
+  rig "cd ~/gflo-mm/$5 && echo $5 > $4/code.sha && { nohup env PATH=$RIG_HOME/.local/share/gflo/codex/0.177.3/bin:$RIG_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin GFLO_CODEX_AUTH=$auth $hold python3 ops/factory/request.py run --repo $3 --thread $1#$2 --issue $2 --title=\"\$(cat $4/title.txt)\" --request $4/request.txt --out $4 --config $4/config.json $([ "${6:-0}" = 1 ] && echo "--plan $4/plan.json") >> $4/request.log 2>&1 < /dev/null & echo \$! > $4/pid; }"
 }
 MASTER_ON=${GFLO_MASTER_ON:-0}  # legacy fallback is outside the shared budget; use budgeted hosted role slots instead
 MASTER=${GFLO_MASTER:-$GFLO/ops/factory/master_plan.sh}
@@ -475,6 +475,15 @@ healing() {  # REPO N COMMENTS DIR ID: 0 when self-healing took this round (star
   rig "rm -f -- $dir/heal/auth.json" >/dev/null 2>&1 || true
   sig=$(jq -r .signature <<<"$state")
   if [ "$(jq -r .outcome <<<"$state")" != verified ]; then
+    # nothing to fix on today's main, and the build ran on older factory code: main has most likely fixed it already
+    # (2026-12-12: gflo#1 spent its last attempt on a bug fixed an hour before); one more build that counts as no attempt
+    local built now
+    if [ "$(jq -r '.reason // ""' <<<"$state")" = "the fix changed nothing" ] && built=$(rig "cat $dir/code.sha 2>/dev/null") &&
+       [ -n "$built" ] && now=$(code_on_rig) && [ "$built" != "$now" ]; then
+      rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true
+      comment "$repo" "$n" healed "This build failed because of the factory itself (\`$sig\`). It ran on factory code \`$built\`; on today's \`$now\` self-healing found nothing left to fix, so I'm building this again on it. This does not count as one of the attempts." || return 1
+      log "$repo#$n main already has a fix for $sig ($built, now $now): building again"; return 0
+    fi
     log "$repo#$n self-healing found no safe fix ($(jq -r '.reason // ""' <<<"$state" | head -c 200))"
     rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
   fi

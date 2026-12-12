@@ -81,6 +81,7 @@ case "$last" in
   *"/heal/main.bundle") cat > "$FAKE/main.bundle" ;;
   *"/heal/fix.patch") cat "$FAKE/fix.patch" 2>/dev/null ;;
   *"/heal/given-up") echo given-up >> "$FAKE/heal_given_up" ;;
+  *"/code.sha 2>"*) cat "$FAKE/code.sha" 2>/dev/null ;;
   *".proposals // []"*) cat "$FAKE/proposals" 2>/dev/null ;;
   *explore/explore.json*) cat "$FAKE/explore_state" 2>/dev/null || echo ok ;;
   *"explore.py run"*) echo "$last" >> "$FAKE/explore_started" ;;
@@ -581,6 +582,30 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()  # paused: a factory failure takes the normal path, no fix is started
         self.assertEqual(self.kinds(calls, 2), ['stuck'])
         self.assertEqual((self.fake / 'heal_started').read_text().count('heal.py run'), 1)
+
+    def test_nothing_to_fix_on_newer_factory_code_builds_again_without_spending_an_attempt(self):
+        self.gflo_remote()
+        nothing = {'outcome': 'failed', 'signature': 'TimeoutExpired: queue', 'reason': 'the fix changed nothing'}
+        for n, built in ((1, 'old1234'), (2, None)):  # the build ran on older code / its code is unknown
+            with self.subTest(built=built):
+                for f in ('heal_state', 'change', 'code.sha'):
+                    (self.fake / f).unlink(missing_ok=True)
+                (self.fake / 'heal_classify').write_text('{"cause": "factory", "signature": "TimeoutExpired: queue"}')
+                if built:
+                    (self.fake / 'code.sha').write_text(built + '\n')
+                self.issue(n, f'Change {n}', 'x', ['factory', 'change'])
+                calls = self.run_loop()
+                self.assertTrue(any('code.sha &&' in line and 'nohup' in line for line in (self.fake / 'rig.log').read_text().splitlines()))  # recorded at start
+                self.change({'phase': 'failed', 'error': 'TimeoutExpired: queue'})
+                self.run_loop()  # self-healing starts
+                (self.fake / 'heal_state').write_text(json.dumps(nothing) + '\n')
+                calls = self.run_loop()
+                if built:
+                    self.assertEqual(self.kinds(calls, n)[-1:], ['healed'])
+                    self.assertIn('does not count', self.posted(calls, n)[-1])
+                    self.assertIn('main already has a fix', self.out)
+                else:
+                    self.assertEqual(self.kinds(calls, n)[-1:], ['stuck'])
 
     def test_a_request_failure_an_unsafe_patch_or_no_safe_fix_takes_the_normal_path(self):
         log = self.gflo_remote()
