@@ -25,7 +25,7 @@ Only the mesh reaches it, and a browser on the mesh must not be steerable by ano
 known name (DNS rebinding) and a POST must come from the page itself (Origin) as JSON.
 Environment: IMAGE_BIND (default 100.64.0.5), IMAGE_PORT (18200), IMAGE_HOSTS (extra allowed Host names),
 IMAGE_DATA (/data), IMAGE_PRESETS, IMMICH_URL, IMMICH_API_KEY, IMMICH_ALBUM (default "Generated"), GPU_LEASE_CMD
-(default "python3 /opt/gpu/lease.py"), IMAGE_LEASE_WAIT_S (7200), IMAGE_LEASE_TTL_S (120).
+(default "python3 /opt/gpu/lease.py"), IMAGE_LEASE_WAIT_S (7200), IMAGE_LEASE_TTL_S (unset: the lease is held while this process lives, `--hold-pid`; set: renewed on that ttl).
 """
 import json
 import os
@@ -134,17 +134,21 @@ def load_presets(path=None):
 # ---------------------------------------------------------------- the GPU lease
 
 class Lease:
-    """The `gpu-lease` command (ops/gpu/lease.py): acquire waits for the turn, a thread renews, release gives it back."""
+    """The `gpu-lease` command (ops/gpu/lease.py): acquire waits for the turn, release gives it back. By default the lease
+    is held while this service's process lives (--hold-pid: the container shares the host's process table), which every
+    version of gpu-lease checks the same way; with a TTL a thread renews it instead."""
 
-    def __init__(self, command, ttl=120, wait_s=7200, renew_every=None, popen=subprocess.Popen, run=subprocess.run):
+    def __init__(self, command, ttl=None, wait_s=7200, renew_every=None, popen=subprocess.Popen, run=subprocess.run, pid=None):
         self.command, self.ttl, self.wait_s = shlex.split(command), ttl, wait_s
-        self.renew_every = renew_every or max(ttl / 4, 0.5)
+        self.pid = pid or os.getpid()
+        self.renew_every = renew_every or max((ttl or 0) / 4, 0.5)
         self.popen, self.run = popen, run
         self.id, self.lost, self._stop = None, False, threading.Event()
 
     def acquire(self, name):
         process = self.popen([*self.command, 'acquire', '--name', name, '--class', 'interactive', '--kind', 'media',
-                              '--ttl', str(self.ttl), '--wait-max', str(self.wait_s)], stdout=subprocess.PIPE,
+                              *(['--ttl', str(self.ttl)] if self.ttl else ['--hold-pid', str(self.pid)]),
+                              '--wait-max', str(self.wait_s)], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
         out, err = process.communicate()
         if process.returncode != 0 or not out.strip():
@@ -152,7 +156,8 @@ class Lease:
             raise LeaseLost(f'the GPU was not granted: {reason[0]}')
         self.id, self.lost = out.strip().splitlines()[-1], False
         self._stop.clear()
-        threading.Thread(target=self._renew, daemon=True).start()
+        if self.ttl:
+            threading.Thread(target=self._renew, daemon=True).start()
 
     def _renew(self):
         while not self._stop.wait(self.renew_every):
@@ -596,7 +601,7 @@ def main():
     from generator import Generator  # lazy: torch is only in the image
     presets = load_presets()
     service = Service(env.get('IMAGE_DATA', '/data'), presets,
-                      Lease(env.get('GPU_LEASE_CMD', 'python3 /opt/gpu/lease.py'), int(env.get('IMAGE_LEASE_TTL_S', '120')),
+                      Lease(env.get('GPU_LEASE_CMD', 'python3 /opt/gpu/lease.py'), int(env['IMAGE_LEASE_TTL_S']) if env.get('IMAGE_LEASE_TTL_S') else None,
                             int(env.get('IMAGE_LEASE_WAIT_S', '7200'))),
                       Immich(env['IMMICH_URL'], env['IMMICH_API_KEY'], env.get('IMMICH_ALBUM', 'Generated')),
                       Generator(presets, env.get('IMAGE_MODELS', '/models')))

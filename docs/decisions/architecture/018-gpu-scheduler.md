@@ -116,3 +116,12 @@ lease, the router unloaded (VRAM down to 1.8 GB), the image was made, the pipeli
 the requester grants itself, so the hook runs in its process. A requester in a container needs the host pid namespace,
 because the lease tracks waiters by pid. Not yet exercised live: an image request arriving while a benchmark job runs
 (covered by `tests/test_image_service.py` with the real lease CLI: the image goes before a waiting factory run).
+
+## Update 2026-12-12: review against lease practice (owner asked whether it is sound)
+
+Kept: priority classes with FIFO and slices, process-bound and ttl leases, one locked state file, cooperative hand-over.
+Changed (agent's decision, after the owner asked to fix what the review recommended): times count from boot instead
+of the wall clock (WSL2 resyncs its clock after host sleep); a job whose lease was reaped asks again under its name and
+class instead of continuing unleased (standard lease practice: a holder that lost its lease stops using the resource);
+the pause log is trimmed. Still open: a single long model call cannot be interrupted, so an image can wait several
+minutes (13:13 on 2026-12-12: 4.5 min). Bounding that needs aborting and redoing the call; measured first.

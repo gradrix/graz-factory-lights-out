@@ -11,7 +11,9 @@ when it stops renewing. A failing hook keeps the grant: `run` and `acquire` then
 
   gpu-lease run --name NAME [--class batch] [--kind llm|media] [--wait-max S] -- COMMAND...   hold while COMMAND runs; exit = its code
   gpu-lease acquire --name NAME --class factory --ttl S [--kind K]          wait, print an id (renew within S seconds)
+  gpu-lease acquire --name NAME --class C --hold-pid PID [--kind K]         wait, print an id (held while PID lives)
   gpu-lease renew ID | release ID | checkpoint [--no-wait] | status
+  gpu-lease rejoin --name NAME --class C [--kind K]   a job whose lease was reaped asks again (held by the caller)
 
 State: $GPU_LEASE_DIR (default ~/.local/state/gpu-lease), one JSON file under a flock; nothing runs between requests.
 On each grant the hook $GPU_LEASE_HOOK runs with the lease kind as its argument (slice 28c: unload the router's model
@@ -33,6 +35,23 @@ from pathlib import Path
 CLASSES = ('interactive', 'factory', 'batch')
 RANK = {name: i for i, name in enumerate(CLASSES)}
 LOST = 75  # exit code when a lease or request vanished (reaped, or its parent ended)
+
+
+def boot_clock():
+    """Seconds since boot, suspend included: shared by every process, never set back or jumped by time sync (WSL2
+    resyncs its wall clock after the host sleeps, which moved ttl expiries and time slices)."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+WALL_FIELDS = ('ts', 'seen', 'expires', 'granted', 'idle')
+WALL_SINCE = 1e9  # a time above this is wall-clock (2001 on); boot time would need 31 years of uptime
+
+
+def boot_id():
+    try:
+        return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    except OSError:
+        return ''
 
 
 def proc_start(pid):
@@ -66,7 +85,8 @@ def by_turn(entry):
 
 
 class Gpu:
-    def __init__(self, root, clock=time.time, alive=pid_alive, hook=None, starts=proc_start, slice_s=None):
+    def __init__(self, root, clock=boot_clock, alive=pid_alive, hook=None, starts=proc_start, slice_s=None, boot=None):
+        self.boot = boot_id() if boot is None else boot
         self.root = Path(root)
         # equal-class holders take turns: after holding this long, a holder gives way to an equal waiter at its next
         # safe point and goes behind it (unit 28c); 0 = never
@@ -80,7 +100,13 @@ class Gpu:
         with open(self.root / 'state.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             before = self.file.read_text() if self.file.exists() else ''
-            state = json.loads(before) if before else {'holder': None, 'waiting': []}
+            state = json.loads(before) if before else {}
+            if state.get('boot', self.boot) != self.boot:  # times count from boot: after a reboot nobody survives
+                state = {}
+            state.setdefault('holder', None)
+            state.setdefault('waiting', [])
+            state.update(clock='boottime', boot=self.boot)
+            self._from_wall(state)
             self._reap(state)
             yield state
             after = json.dumps(state, indent=2)
@@ -88,6 +114,17 @@ class Gpu:
                 tmp = self.file.with_suffix('.tmp')
                 tmp.write_text(after)
                 tmp.replace(self.file)
+
+    def _from_wall(self, state):
+        """Times an older copy wrote with the wall clock (the old format, or a process of an older copy still running
+        while this one is installed) become boot-relative, so both can share the state while the old ones finish."""
+        offset = time.time() - self.clock()
+        holder = state['holder']
+        for entry in ([holder] + holder['nested'] if holder else []) + state['waiting']:
+            for field in WALL_FIELDS:
+                value = entry.get(field)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and value > WALL_SINCE:
+                    entry[field] = value - offset
 
     def _gone(self, entry, held):
         if held and entry.get('ttl'):
@@ -172,6 +209,17 @@ class Gpu:
             except Exception as error:
                 raise HookFailed(f'{mine["kind"]} hook failed: {error}') from error
         return True
+
+    def hand_to(self, lid, pid):
+        """The granted lease LID is held from now on while process PID lives (acquire --hold-pid)."""
+        with self._state() as state:
+            held = self._held(state, lid)
+            start = self.starts(pid)
+            if not held or start is None or not self.alive(pid, start):
+                return False
+            held.update(pid=pid, pstart=start, ttl=None)
+            held.pop('expires', None)
+            return True
 
     def idle(self, lid, on=True):
         """Mark the holder LID as working on the CPU (any stricter waiter may take the GPU) or as using it again."""
@@ -285,13 +333,20 @@ def main(argv=None):
         s.add_argument('--kind', default='llm')
         s.add_argument('--wait-max', type=float, help='give up (exit 75) if not granted within this many seconds')
         if name == 'acquire':
-            s.add_argument('--ttl', type=float, required=True)
+            held = s.add_mutually_exclusive_group(required=True)
+            held.add_argument('--ttl', type=float, help='held while the caller renews within this many seconds')
+            held.add_argument('--hold-pid', type=int, help='held while this process lives (a long-running service on the '
+                              'same host; no renewals, and every version of this tool checks it the same way)')
         else:
             s.add_argument('command', nargs=argparse.REMAINDER)
     for name in ('renew', 'release'):
         sub.add_parser(name).add_argument('id')
     sub.add_parser('checkpoint').add_argument('--no-wait', action='store_true', help='give way when due but return at once: '
                                               'for CPU-only work (tests, setup); the next safe point waits for the turn')
+    r = sub.add_parser('rejoin', help='a job whose lease was reaped asks again, held while the calling process lives; prints the id')
+    r.add_argument('--name', required=True)
+    r.add_argument('--class', dest='cls', default='batch', choices=CLASSES)
+    r.add_argument('--kind', default='llm')
     sub.add_parser('status')
     args = p.parse_args(argv)
 
@@ -331,11 +386,24 @@ def main(argv=None):
                 say(f'{error}; resuming anyway (the lease is held)')
             say('resumed')
         return 0
+    if args.cmd == 'rejoin':
+        # the caller (a job process whose `run` died) holds the new lease; its class is the one it was started with
+        lid = gpu.request(args.name, args.cls, args.kind, pid=os.getppid())
+        try:
+            gpu.wait(lid, poll)
+        except LeaseLost:
+            return LOST
+        except HookFailed as error:
+            say(f'{error}; keeping the lease')
+        print(lid)
+        return 0
     if args.cmd == 'acquire':
         # waits as this process (dropped if it dies), then is held on the ttl alone: the caller renews or loses it
         lid = gpu.request(args.name, args.cls, args.kind, pid=os.getpid(), ttl=args.ttl, parent=parent)
         try:
             gpu.wait(lid, poll, args.wait_max)
+            if args.hold_pid and not gpu.hand_to(lid, args.hold_pid):
+                raise LeaseLost(f'{lid}: process {args.hold_pid} is not running')
         except LeaseLost:
             return LOST
         except HookFailed as error:
@@ -367,7 +435,8 @@ def main(argv=None):
         gpu.wait(lid, poll, args.wait_max)
         signal.pthread_sigmask(signal.SIG_BLOCK, signals)  # no signal between starting the child and knowing it
         try:
-            child = subprocess.Popen(command, env=dict(os.environ, GPU_LEASE_ID=lid),  # the child must not inherit the mask
+            child = subprocess.Popen(command, env=dict(os.environ, GPU_LEASE_ID=lid, GPU_LEASE_NAME=args.name,
+                                                                    GPU_LEASE_CLASS=args.cls, GPU_LEASE_KIND=args.kind),  # the child must not inherit the mask
                                      preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, signals))
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)

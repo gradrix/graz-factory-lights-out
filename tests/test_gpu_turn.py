@@ -222,7 +222,31 @@ class SafePoint(Lease):
                 mock.patch.object(gpu_turn.subprocess, 'run', side_effect=lambda *a, **k: calls.append(1) or subprocess.CompletedProcess(a, 75)):
             gpu_turn.safe_point()
             gpu_turn.safe_point()
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)  # the checkpoint, then one attempt to ask again; then no more safe points
+
+    def test_a_reaped_job_asks_again_under_its_name_and_class_and_holds_the_new_lease(self):
+        env = {'GPU_LEASE_DIR': self.dir.name, 'GPU_LEASE_BIN': str(LEASE), 'GPU_LEASE_ID': 'gone', 'GPU_LEASE_POLL': '0.05',
+               'GPU_LEASE_NAME': 'change:o-lab-1', 'GPU_LEASE_CLASS': 'factory', 'GPU_LEASE_KIND': 'llm'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(gpu_turn, '_lost', False):
+            gpu_turn.safe_point()
+            new = os.environ['GPU_LEASE_ID']
+            self.assertFalse(gpu_turn._lost)
+        holder = self.status()['holder']
+        self.assertEqual((holder['id'], holder['name'], holder['cls'], holder['pid']), (new, 'change:o-lab-1', 'factory', os.getpid()))
+        self.assertNotEqual(new, 'gone')
+
+    def test_the_pause_log_is_trimmed_to_recent_pauses_and_live_leases(self):
+        log = Path(self.dir.name) / 'pauses.jsonl'
+        old = time.time() - 10 * 86400
+        log.write_text(''.join(json.dumps(r) + '\n' for r in (
+            {'lease': 'dead', 'pid': 1, 'from': old, 'to': old + 5},
+            {'lease': 'live', 'pid': 1, 'from': old},
+            {'lease': 'dead', 'pid': 1, 'from': time.time() - 60, 'to': time.time() - 50})))
+        (Path(self.dir.name) / 'state.json').write_text(json.dumps({'holder': {'id': 'live'}, 'waiting': []}))
+        with mock.patch.dict(os.environ, {'GPU_LEASE_DIR': self.dir.name}), mock.patch.object(gpu_turn, 'PAUSE_LOG_MAX', 10):
+            gpu_turn._log({'lease': 'live', 'pid': 1, 'from': time.time()})
+        kept = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([(r['lease'], r['from'] == old) for r in kept], [('live', True), ('dead', False), ('live', False)])
     def test_a_model_call_takes_a_safe_point_and_a_get_does_not(self):
         worker = ModelWorker({'model': 'm', 'endpoint': 'http://127.0.0.1:9'}, None)
         with mock.patch.object(gpu_turn, 'safe_point') as point, mock.patch.object(worker, 'opener') as opener:

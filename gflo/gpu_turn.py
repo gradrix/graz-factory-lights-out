@@ -10,6 +10,7 @@ to come back. The fast path (we hold the GPU and nobody waits) reads the lease s
 Time spent waiting is not the job's own time: `paused()` is this process's total, and every pause is also appended to
 the lease's pause log, so a parent process can subtract what its children waited (`paused_between`).
 """
+import fcntl
 import json
 import os
 import subprocess
@@ -43,12 +44,42 @@ def _clear(lid):
     return holder.get('id') == lid and not state.get('waiting') and not holder.get('idle')
 
 
+PAUSE_LOG_MAX = 2_000_000  # bytes; past this the log keeps the last PAUSE_KEEP_S of pauses (it grew ~200 KB a day)
+PAUSE_KEEP_S = 3 * 86400
+
+
 def _log(record):
+    path = lease_dir() / 'pauses.jsonl'
     try:
-        with (lease_dir() / 'pauses.jsonl').open('a') as log:
-            log.write(json.dumps(record) + '\n')
+        with open(lease_dir() / 'pauses.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with path.open('a') as log:
+                log.write(json.dumps(record) + '\n')
+            if path.stat().st_size > PAUSE_LOG_MAX:
+                _trim(path)
     except OSError:
         pass
+
+
+def _trim(path):
+    """Keep recent pauses only; any record of a lease that still holds or waits stays, so open pauses still count."""
+    try:
+        state = json.loads((lease_dir() / 'state.json').read_text())
+    except (OSError, ValueError):
+        state = {}
+    holder = state.get('holder') or {}
+    live = {holder.get('id')} | {w.get('id') for w in state.get('waiting') or []}
+    cutoff, kept = time.time() - PAUSE_KEEP_S, []
+    for line in path.read_text().splitlines():
+        try:
+            pause = json.loads(line)
+        except ValueError:
+            continue
+        if pause.get('lease') in live or pause.get('from', 0) >= cutoff:
+            kept.append(line)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(''.join(line + '\n' for line in kept))
+    temporary.replace(path)
 
 
 def _proc_start(pid):
@@ -59,7 +90,26 @@ def _proc_start(pid):
         return None
 
 
-_lost = False  # this job's lease was reaped: no more safe points (it runs unleased, as gate.py's checkpoint does)
+_lost = False  # the lease was reaped and asking again failed: no more safe points (it runs unleased)
+
+
+def _rejoin():
+    """The lease was reaped (its `gpu-lease run` died): ask again under the same name and class, held by this process,
+    instead of using the GPU with no lease while another job holds it. Returns the seconds waited."""
+    global _lost
+    start = time.monotonic()
+    done = subprocess.run([lease_bin(), 'rejoin', '--name', os.environ.get('GPU_LEASE_NAME', 'rejoined'),
+                           '--class', os.environ.get('GPU_LEASE_CLASS', 'batch'), '--kind', os.environ.get('GPU_LEASE_KIND', 'llm')],
+                          capture_output=True, text=True, check=False)
+    lid = (done.stdout or '').strip()
+    if done.returncode == 0 and lid:
+        os.environ['GPU_LEASE_ID'] = lid  # later calls and child processes use the new lease
+        print(f'gpu-lease: this job lost its lease (reaped); it holds a new one ({lid})', file=sys.stderr, flush=True)
+    else:
+        _lost = True
+        print('gpu-lease: this job lost its lease (reaped) and could not get another; it continues unleased',
+              file=sys.stderr, flush=True)
+    return time.monotonic() - start
 
 
 def safe_point():
@@ -79,8 +129,7 @@ def safe_point():
         waited = time.monotonic() - start
         _log(dict(me, **{'from': wall, 'to': round(wall + waited, 3)}))
     if code == 75:
-        _lost = True
-        print('gpu-lease: this job lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
+        waited += _rejoin()
     if waited < NOTICEABLE_S:
         return 0.0
     _paused += waited
@@ -158,5 +207,4 @@ def step_aside():
     if not lid or _lost or not os.access(lease_bin(), os.X_OK):
         return  # (marked even when nobody waits now: a request may arrive while the CPU work runs)
     if subprocess.run([lease_bin(), 'checkpoint', '--no-wait'], check=False).returncode == 75:
-        _lost = True
-        print('gpu-lease: this job lost its lease (reaped); it continues unleased', file=sys.stderr, flush=True)
+        _rejoin()

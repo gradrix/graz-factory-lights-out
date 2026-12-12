@@ -250,6 +250,13 @@ class Flow(Base):
         self.assertIn('lease was lost', self.done(job['id'], ('failed',))['error'])
         self.assertEqual(self.immich.calls, [])  # nothing is published from a job that lost the GPU
 
+    def test_by_default_the_lease_is_held_by_the_service_process_with_no_ttl(self):
+        self.make(ttl=None)
+        self.done(self.service.submit({'prompt': 'x'})['id'])
+        holder = self.generator.holders[-1]
+        self.assertEqual((holder['pid'], holder['ttl'], holder['cls'], holder['kind']), (os.getpid(), None, 'interactive', 'media'))
+        self.assertEqual(self.lease_status()['holder'], None)  # given back after the job
+
     def test_a_gpu_that_is_never_granted_fails_the_job_with_the_reason(self):
         blocker = subprocess.run([*LEASE.split(), 'acquire', '--name', 'game', '--class', 'interactive', '--ttl', '600'],
                                  capture_output=True, text=True, check=True).stdout.strip()

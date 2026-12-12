@@ -179,6 +179,30 @@ class Nested(Base):
 
 
 class Reaping(Base):
+    def test_times_count_from_boot_and_a_reboot_starts_empty(self):
+        self.ask('job')
+        root = Path(self.tmp.name)
+        state = json.loads((root / 'state.json').read_text())
+        self.assertEqual(state['clock'], 'boottime')
+        after = lease.Gpu(root, clock=self.clock, boot='another-boot', alive=lambda pid, start=None: True)
+        self.assertEqual(after.status(), {'holder': None, 'waiting': []})
+        self.assertIs(lease.Gpu(root).clock, lease.boot_clock)  # by default, not the wall clock
+
+    def test_wall_clock_times_from_an_older_copy_become_boot_relative(self):
+        root = Path(self.tmp.name)
+        wall = time.time()
+        (root / 'state.json').write_text(json.dumps({  # the old format, as a running older copy writes it
+            'holder': {'id': 'h', 'name': 'run', 'cls': 'factory', 'kind': 'llm', 'pid': 1, 'pstart': 1, 'ttl': None,
+                       'ts': wall - 100, 'seen': wall - 100, 'granted': wall - 60, 'nested': []},
+            'waiting': [{'id': 'w', 'name': 'image', 'cls': 'interactive', 'kind': 'media', 'pid': 2, 'pstart': 1,
+                         'ttl': 30, 'ts': wall - 5, 'seen': wall - 5, 'nested': [], 'parent': None}]}))
+        gpu = lease.Gpu(root, clock=self.clock, boot='b', alive=lambda pid, start=None: True)
+        state = gpu.status()
+        self.assertAlmostEqual(state['holder']['granted'], self.clock() - 60, delta=2)
+        self.assertAlmostEqual(state['waiting'][0]['seen'], self.clock() - 5, delta=2)
+        self.assertTrue(gpu.should_yield('h'))  # the stricter waiter is seen, with times that make sense
+        self.assertGreater(lease.boot_clock(), 0)
+
     def test_a_dead_local_holder_loses_the_lease(self):
         a = self.ask('bench', pid=4242)
         self.gpu.try_grant(a)
@@ -302,6 +326,24 @@ class Cli(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertTrue(r.stdout.strip())
         self.assertIn('"holder": null', self.cli('status').stdout)
+
+    def test_run_tells_its_job_the_lease_name_class_and_kind_for_asking_again(self):
+        r = self.cli('run', '--name', 'change:x', '--class', 'factory', '--kind', 'llm', '--', sys.executable, '-c',
+                     'import os; print(os.environ["GPU_LEASE_NAME"], os.environ["GPU_LEASE_CLASS"], os.environ["GPU_LEASE_KIND"])')
+        self.assertEqual(r.stdout.split(), ['change:x', 'factory', 'llm'])
+
+    def test_acquire_hold_pid_is_held_while_that_process_lives(self):
+        service = subprocess.Popen(['sleep', '60'])
+        try:
+            r = self.cli('acquire', '--name', 'image', '--class', 'interactive', '--kind', 'media', '--hold-pid', str(service.pid))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            holder = json.loads(self.cli('status').stdout)['holder']
+            self.assertEqual((holder['id'], holder['pid'], holder['ttl']), (r.stdout.strip(), service.pid, None))
+        finally:
+            service.kill()
+            service.wait()
+        self.assertIsNone(json.loads(self.cli('status').stdout)['holder'])  # gone with its process
+        self.assertNotEqual(self.cli('acquire', '--name', 'x', '--hold-pid', '999999').returncode, 0)
 
     def test_nested_run_inside_run_does_not_deadlock(self):
         inner = f'{sys.executable} {ROOT / "ops" / "gpu" / "lease.py"} run --name inner --class batch -- true'
