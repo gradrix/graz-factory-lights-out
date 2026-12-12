@@ -2,6 +2,7 @@
 run end to end against a fake Forgejo, ntfy and Prometheus (a stub curl) and a fake rig (a stub ssh). Decision 005
 "Owner experience": plain milestone comments, a phone ping only when done or when the owner is needed, one template."""
 import json
+import time
 import os
 import shutil
 import subprocess
@@ -149,7 +150,7 @@ class IssueLoop(unittest.TestCase):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake),
                    FORGEJO_API='https://git.example/api/v1', FORGEJO_TOKEN_FILE=str(self.fake / 'token'),
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
-                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_ROUTE=str(self.bin / 'route'),
+                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
@@ -719,6 +720,19 @@ class IssueLoop(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('issue loop round failed (exit', done.stdout + done.stderr)
         self.assertIn('line ', done.stdout + done.stderr)
+
+    def test_factory_branches_without_an_open_pull_request_are_deleted_once_a_day_old_hourly(self):
+        self.routes['repos/o/lab/pulls?state=open'] = [{'head': {'ref': 'gflo/issue-1-300'}}]
+        self.routes['repos/o/lab/branches?limit=100'] = [
+            {'name': 'main', 'commit': {'timestamp': '2026-01-01T00:00:00Z'}},
+            {'name': 'gflo/issue-1-100', 'commit': {'timestamp': '2026-01-01T10:00:00+02:00'}},  # replaced attempt
+            {'name': 'gflo/issue-1-300', 'commit': {'timestamp': '2026-01-01T10:00:00+02:00'}},  # its PR is open
+            {'name': 'gflo/issue-2-400', 'commit': {'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())}},  # pushing now
+            {'name': 'feature/mine', 'commit': {'timestamp': '2026-01-01T10:00:00Z'}}]  # not the factory's
+        self.sweep = True
+        deleted = lambda calls: [c['url'].split('/branches/')[1] for c in calls if c['method'] == 'DELETE' and '/branches/' in c['url']]
+        self.assertEqual(deleted(self.run_loop()), ['gflo%2Fissue-1-100'])
+        self.assertEqual(deleted(self.run_loop()), [])  # at most hourly
 
     def building(self, run_id):
         return {'user': {'login': 'factory'}, 'body': f'<!-- gflo:building -->\nGot it.\n\n<sub>GFLO factory · run `{run_id}`</sub>'}

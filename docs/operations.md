@@ -258,6 +258,8 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   applied or merged closes its issue once its "Done" comment is posted (a lost comment keeps it open, so it is said
   next round); an answered question closes after `GFLO_CLOSE_ANSWERED_DAYS` (3) days without a follow-up. Stuck
   issues and changes waiting for review stay open. The loop reads open issues only: reopen and reply to continue.
+- Branches: a merged pull request deletes its branch; hourly, a `gflo/issue-*` branch with no open pull request (its
+  attempt was replaced, or it never got one) is deleted once its last commit is a day old (`GFLO_SWEEP_EVERY_S`, 0 off).
 - Repairs may search the web (2026-12-11): when the research zone is up on the rig (network `gflo-research`), a
   repair may answer `{"action": "search", "query": ...}` up to `MAX_SEARCHES` (2) times before it decides; it gets
   the results and the top page's text (`request.py zone_search`, the zone's `gflo-webtool` behind its egress proxy).

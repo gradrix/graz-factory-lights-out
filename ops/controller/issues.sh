@@ -598,6 +598,27 @@ improve() {
   else log "self-improvement could not start"; fi
 }
 improve || true
+# Branch sweep (owner 2026-12-12: "many branches appearing"): merged pull requests delete their branch; a factory
+# branch whose pull request was closed without merging (a newer attempt replaced it) or that never got one is deleted
+# once it is a day old (a running build pushes its branch shortly before opening the pull request). Hourly.
+SWEEP_EVERY_S=${GFLO_SWEEP_EVERY_S:-3600}
+SWEEP_STAMP=${GFLO_SWEEP_STAMP:-$HOME/.local/state/gflo-issues/sweep.stamp}
+sweep_branches() {
+  local repo open branch stamp
+  [ "$SWEEP_EVERY_S" -gt 0 ] || return 0  # 0: off
+  if [ -f "$SWEEP_STAMP" ] && [ $(( $(date +%s) - $(stat -c %Y "$SWEEP_STAMP") )) -lt "$SWEEP_EVERY_S" ]; then return 0; fi
+  mkdir -p "$(dirname "$SWEEP_STAMP")" && touch "$SWEEP_STAMP"
+  while read -r repo; do
+    open=$(api "$API/repos/$repo/pulls?state=open&limit=50" | jq -r '.[].head.ref') || continue
+    while read -r branch stamp; do
+      [ -n "$branch" ] && ! grep -qxF "$branch" <<<"$open" || continue
+      [ $(( $(date +%s) - $(date -d "$stamp" +%s 2>/dev/null || date +%s) )) -ge 86400 ] || continue
+      as_bot -X DELETE "$API/repos/$repo/branches/${branch//\//%2F}" >/dev/null && log "$repo deleted branch $branch (no open pull request)" ||
+        log "$repo could not delete branch $branch"
+    done < <(api "$API/repos/$repo/branches?limit=100" | jq -r '.[] | select(.name | startswith("gflo/issue-")) | "\(.name) \(.commit.timestamp // "")"' || true)
+  done < <(repos)
+}
+sweep_branches || true
 # Yield flag for the rig queue: present while a question waits behind a benchmark, removed once none does.
 if [ "$YIELD" = 1 ]; then rig "mkdir -p ~/rolebench/queue && touch ~/rolebench/queue/yield" || true
 else rig "rm -f ~/rolebench/queue/yield" || true; fi
