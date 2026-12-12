@@ -387,6 +387,7 @@ HEAL_REMOTE=${GFLO_HEAL_REMOTE:-ssh://git@git.ts.vpn.lmgx.site:2222/gradrix/gflo
 HEAL_MIRROR=${GFLO_HEAL_MIRROR-git@github.com:gradrix/graz-factory-lights-out.git}
 HEAL_PER_DAY=${GFLO_HEAL_PER_DAY:-3}
 HEAL_MINUTES=${GFLO_HEAL_MINUTES:-120}
+HEAL_SOURCE=${GFLO_HEAL_SOURCE:-$GFLO}  # the checkout whose main the fixer gets: the loop's own (~/gflo-live)
 HEAL_PROTECTED='^(ops/lab/|\.githooks/|docs/decisions/|ops/controller/pathguard\.sh$|ops/controller/hosted_auth\.sh$|ops/factory/heal\.py$|tests/test_heal\.py$|ops/factory/codex_box\.sh$)'
 heal_ledger() { mkdir -p "$HEAL_STATE" && jq -nc --arg k "$1" --arg s "$2" --arg i "$3" --arg c "$4" '{t: now | floor, kind: $k, signature: $s, issue: $i, commit: $c}' >> "$HEAL_STATE/heals.jsonl"; }
 heal_bad_in_a_row() {  # the latest fixes that had to be reverted, newest first
@@ -453,7 +454,7 @@ healing() {  # REPO N COMMENTS DIR ID: 0 when self-healing took this round (star
         log "$repo#$n factory failure ($sig), but $HEAL_PER_DAY fixes were made today"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
       fi
       # main as Forgejo has it (the loop's own checkout follows it) goes to the rig as a bundle: the rig has no Forgejo access
-      git -C "$GFLO" bundle create - HEAD 2>/dev/null | ssh -o BatchMode=yes "$RIG" "cat > $dir/heal/main.bundle" &&
+      git -C "$HEAL_SOURCE" bundle create - HEAD 2>/dev/null | ssh -o BatchMode=yes "$RIG" "cat > $dir/heal/main.bundle" &&
         rig "rm -rf $dir/heal/ws && git clone -q $dir/heal/main.bundle $dir/heal/ws" &&
         MIN_TTL=$((HEAL_MINUTES * 60 + 600)) "${GFLO_HOSTED_AUTH:-$GFLO/ops/controller/hosted_auth.sh}" "$RIG" "$dir/heal/auth.json" ||
         { log "$repo#$n could not prepare self-healing"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; }

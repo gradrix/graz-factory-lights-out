@@ -166,7 +166,7 @@ class IssueLoop(unittest.TestCase):
                    PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
-                   GFLO_HEAL_STATE=str(self.fake / 'heal'), GFLO_HEAL_REMOTE=str(self.fake / 'gflo.git'), GFLO_HEAL_MIRROR='', GFLO_PROPOSALS=str(self.fake / 'proposals.jsonl'),
+                   GFLO_HEAL_STATE=str(self.fake / 'heal'), GFLO_HEAL_REMOTE=str(self.fake / 'gflo.git'), GFLO_HEAL_MIRROR='', GFLO_HEAL_SOURCE=str(self.fake / 'gflo-seed'), GFLO_PROPOSALS=str(self.fake / 'proposals.jsonl'),
                    GFLO_AUTO_ATTEMPTS=getattr(self, 'auto_attempts', '0'),
                    GFLO_RESUMES=getattr(self, 'resumes', '0'),
                    GFLO_MASTER_ON=getattr(self, 'master', '0'), GFLO_MASTER=str(self.bin / 'master'), GFLO_MASTER_LAUNCH=getattr(self, 'master_launch', ''),
