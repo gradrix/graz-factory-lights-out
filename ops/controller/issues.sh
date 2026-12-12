@@ -801,7 +801,9 @@ hand_action() {  # REPO N: one more recorded hand action on the issue
   jq -c --arg i "$1#$2" '.[$i].hand = ((.[$i].hand // 0) + 1)' <<<"$known" > "$INTERVENTIONS_FILE.new" && mv "$INTERVENTIONS_FILE.new" "$INTERVENTIONS_FILE"
 }
 if [ "${1:-}" = --intervention ]; then  # REPO N TEXT: a hand action on an issue, for the rescue counter
-  shift; hand_action "$1" "$2"; ROUND=1; log "$1#$2 intervention: $3"; exit 0
+  shift
+  [[ $# = 3 && $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $2 =~ ^[0-9]+$ && -n $3 ]] || { echo "usage: issues.sh --intervention OWNER/REPO N TEXT" >&2; exit 2; }
+  hand_action "$1" "$2"; ROUND=1; log "$1#$2 intervention: $3"; exit 0
 fi
 if [ "${1:-}" = --finish ]; then  # by hand: a release the loop did not finish; its outcome is an event and an intervention
   shift

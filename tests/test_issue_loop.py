@@ -1009,6 +1009,10 @@ class IssueLoop(unittest.TestCase):
             done = subprocess.run(['bash', str(LOOP), '--intervention', 'o/lab', '7', 'deployed by hand'], env=env,
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
+        for bad in (['o/lab 7', 'deployed'], ['o/lab', 'seven', 'x'], ['o/lab', '7', '']):  # zsh `set -- $i`, 2026-12-12
+            done = subprocess.run(['bash', str(LOOP), '--intervention', *bad], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 2, bad)
+            self.assertIn('usage', done.stderr)
         rounds, events = self.shipped()
         self.assertEqual(rounds[-1]['interventions'], {'o/lab#7': 2})
         self.assertEqual([e['text'] for e in events], ['intervention: deployed by hand'] * 2)
