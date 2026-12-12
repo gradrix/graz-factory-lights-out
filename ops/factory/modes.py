@@ -1,18 +1,18 @@
 """Role slots and factory mode (unit 26a, product decision 006): who fills each role of a request.
 
-A factory config may carry `mode` (`local`, the default, or `hybrid`) and `roles`, a map from role to a registry
-model name (served by the rig's router) or a hosted master `codex:<model>` (hybrid only; Codex CLI, decision 006).
+A factory config may carry `mode` (`local`, the default, or `hybrid`, `frontier-only`) and `roles`, a map from role to a registry
+model name (served by the rig's router) or a hosted master `codex:<model>` (hybrid/frontier-only; Codex CLI, decision 006).
 Roles left out fall back to today's keys: `model` for every role, `review_model` for qa, so configs written before
 this unit resolve to today's behaviour. Each local slot runs at its registry reasoning level (as the benchmark measured
 it; the issue loop's qwen4-35b refused the base level "medium", 2026-12-10).
 
   resolve(config, registry) -> {role: Slot}
-  role_config(config, registry, role) -> the worker config for one local role (model and reasoning set)
+  role_config(config, registry, role) -> the worker/client config for one role (model and reasoning set)
 """
 from dataclasses import dataclass
 
 ROLES = ('intent', 'planner', 'coder', 'qa', 'researcher')
-MODES = ('local', 'hybrid')
+MODES = ('local', 'hybrid', 'frontier-only')
 HOSTED = 'codex:'
 
 
@@ -42,12 +42,14 @@ def resolve(config, registry):
         if not name:
             raise ModeError(f'role {role} has no model: set roles.{role} or model')
         if name.startswith(HOSTED):
-            if mode != 'hybrid':
+            if mode == 'local':
                 raise ModeError(f'role {role} names hosted master {name!r}, allowed only in hybrid mode (mode is {mode})')
             if not name[len(HOSTED):]:
                 raise ModeError(f'role {role}: hosted master needs a model after {HOSTED!r}')
             slots[role] = Slot(role, 'hosted', name[len(HOSTED):])
             continue
+        if mode == 'frontier-only':
+            raise ModeError(f'frontier-only requires hosted role {role}')
         if name not in registry['models']:
             raise ModeError(f'role {role}: unknown model {name!r}; registry has {", ".join(registry["models"])}')
         level = registry['models'][name].get('reasoning', config.get('reasoning', 'medium'))
@@ -58,13 +60,17 @@ def resolve(config, registry):
 def role_config(config, registry, role):
     slots = resolve(config, registry)
     slot = slots[role]
-    if slot.kind != 'local':
-        raise ModeError(f'role {role} is the hosted master {slot.model!r}; it has no local worker config')
     out = {k: v for k, v in config.items() if k not in ('mode', 'roles', 'review_model', 'review_reasoning')}
-    out.update(model=slot.model, reasoning=slot.reasoning)
-    qa = slots['qa']  # the coder's reviewer is the qa slot; a hosted qa reviews outside the worker
-    if role == 'coder' and qa.kind == 'local':
+    if config.get('mode', 'local') != 'local':
+        out['mode'] = config['mode']
+    out.update(model=('codex:' if slot.kind == 'hosted' else '') + slot.model,
+               reasoning=slot.reasoning or config.get('reasoning', 'medium'))
+    if slot.kind == 'hosted' and role == 'coder':
+        out['worker'] = 'codex'
+    qa = slots['qa']  # the coder's reviewer is the qa slot, including hosted per-step review
+    if role == 'coder':
         # always the reviewer's own level: unset, review.py falls back to "medium", which qwen4-35b refuses (first
         # live change build, control-plane#1, 2026-12-11)
-        out.update(review_model=qa.model, review_reasoning=qa.reasoning)
+        out.update(review_model=('codex:' if qa.kind == 'hosted' else '') + qa.model,
+                   review_reasoning=qa.reasoning or config.get('reasoning', 'medium'))
     return out

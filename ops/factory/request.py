@@ -28,7 +28,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
 
 import engine  # noqa: E402
-from gflo.worker import ModelWorker  # noqa: E402
+from gflo.hosted import client_for  # noqa: E402
 from gflo.prepare import manifest_names  # noqa: E402
 
 VAULT_MESSAGE = 'gflo: vault files emptied for the model (local only, never pushed)'
@@ -225,10 +225,12 @@ def build(args, *, run_request=None, opener=None):
         base, model_head = prepare(url, out, token)
         status(out, phase='engine', base=base)
         config = json.loads(Path(args.config).read_text())
+        # Timestamp attempts of one issue share a controller-owned ledger.
+        config['budget_file'] = str(Path(config.get('budget_file', out.parent / 'request-budget.json')).resolve())
         record = (run_request or engine.run_request)(
             Path(args.request).read_text(), out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),
-            client_for=lambda role, local: ModelWorker(local, None),
+            client_for=client_for,
             run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True,
             earlier=earlier_attempts(out), plan=json.loads(Path(args.plan).read_text()) if getattr(args, 'plan', None) else None,
             web=zone_search if zone_up() else None)

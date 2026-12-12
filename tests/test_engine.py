@@ -428,15 +428,19 @@ class Engine(unittest.TestCase):
         with self.assertRaisesRegex(engine.EngineError, 'did not fit in 32768 tokens'):
             self.request()
 
-    def test_another_request_in_the_same_directory_is_refused_and_hybrid_waits_for_26d(self):
+    def test_another_request_is_refused_and_hybrid_roles_reach_client(self):
         self.request()
         with self.assertRaisesRegex(engine.EngineError, 'another request'):
             self.request(text='Something else')
         self.config = {'mode': 'hybrid', 'model': 'local-a', 'roles': {'planner': 'codex:gpt-6.1-sol'}}
         directory = self.root / 'other'
-        with self.assertRaisesRegex(engine.EngineError, '26d'):
-            engine.run_request('x', self.repo, directory, config=self.config, registry=REGISTRY,
-                               client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies), run_steps=self.run_steps())
+        seen = []
+        def client(role, config):
+            seen.append((role, config['model']))
+            return FakeModel(self.answers, self.log, self.bodies)
+        engine.run_request('x', self.repo, directory, config=self.config, registry=REGISTRY,
+                           client_for=client, run_steps=self.run_steps())
+        self.assertIn(('planner', 'codex:gpt-6.1-sol'), seen)
 
 
     def project(self, text='[project]\nname = "n"\ndependencies = []\n'):

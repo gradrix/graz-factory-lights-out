@@ -69,6 +69,25 @@ class ModelWorker:
         self.sandbox.observe = observer
 
     def request(self, path, body=None, timeout=300, *, max_response_bytes=None):
+        if body is not None and body.get('model', '').startswith('codex:'):
+            from .hosted import HostedClient
+            return HostedClient(self.config).request(path, body, timeout=timeout)
+        from .budget import Budget
+        budget = Budget.from_config(self.config) if body is not None else None
+        call = budget.reserve(body.get('model')) if budget else None
+        response, error = None, None
+        try:
+            response = self._request(path, body, min(timeout, budget.remaining()) if budget else timeout,
+                                     max_response_bytes=max_response_bytes)
+            return response
+        except BaseException as exc:
+            error = type(exc).__name__ + ': ' + str(exc)
+            raise
+        finally:
+            if budget:
+                budget.finish(call, response.get('usage') if response else None, error)
+
+    def _request(self, path, body=None, timeout=300, *, max_response_bytes=None):
         if body is not None:  # a safe point: the GPU may change hands between model calls (unit 28c)
             gpu_turn.safe_point()
         headers = {'Content-Type': 'application/json'}
@@ -92,6 +111,8 @@ class ModelWorker:
             raise ModelHTTPError(error.code, detail) from None
 
     def __call__(self, workspace, task, previous, attempt):
+        if self.config.get('budget_file') and Path(self.config['budget_file']).resolve().is_relative_to(Path(workspace).resolve()):
+            raise ValueError('request budget must stay outside the model workspace')
         self.sandbox.cleanup(workspace)
         root = Path(workspace).parent
         trace = root / 'attempts' / str(attempt) / 'trajectory.jsonl'

@@ -1,0 +1,88 @@
+"""Trusted, cross-process request invocation budget. Never mounted into model containers.
+
+A hosted CLI execution counts as one invocation, not one provider request. Tokens are
+accounted when reported; there is deliberately no promise of a hard token ceiling.
+"""
+from contextlib import contextmanager
+import fcntl
+import json
+from pathlib import Path
+import time
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+class Budget:
+    def __init__(self, path, *, max_calls=300, seconds=5400):
+        self.path = Path(path).resolve()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if type(max_calls) is not int or max_calls < 1 or seconds <= 0:
+            raise ValueError('request budget requires positive max_calls and seconds')
+        with self.locked() as data:
+            if not data:
+                data.update(version=1, max_calls=max_calls, deadline=time.time() + seconds, calls=[])
+
+    @classmethod
+    def from_config(cls, config):
+        if not config.get('budget_file'):
+            return None
+        limits = config.get('request_budget', {})
+        return cls(config['budget_file'], max_calls=limits.get('max_calls', 300), seconds=limits.get('seconds', 5400))
+
+    @contextmanager
+    def locked(self):
+        with self.path.with_suffix(self.path.suffix + '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = json.loads(self.path.read_text()) if self.path.exists() else {}
+            yield data
+            temp = self.path.with_suffix(self.path.suffix + '.new')
+            temp.write_text(json.dumps(data, indent=1) + '\n')
+            temp.replace(self.path)
+
+    def remaining(self):
+        with self.locked() as data:
+            left = data['deadline'] - time.time()
+            if left <= 0:
+                raise BudgetExceeded('request wall deadline exhausted')
+            return left
+
+    def reserve(self, model):
+        with self.locked() as data:
+            if time.time() >= data['deadline']:
+                raise BudgetExceeded('request wall deadline exhausted')
+            if len(data['calls']) >= data['max_calls']:
+                raise BudgetExceeded('request model invocation budget exhausted')
+            index = len(data['calls'])
+            data['calls'].append({'model': model, 'started': time.time(), 'usage': None, 'status': 'incomplete'})
+            return index
+
+    def finish(self, index, usage, error=None):
+        with self.locked() as data:
+            data['calls'][index].update(usage=usage, status='error' if error else 'done', error=error,
+                                        finished=time.time())
+
+    @contextmanager
+    def deadline(self):
+        """Interrupt controller work too (lease waits, HTTP reads and CPU-only phases).
+
+        The request controller runs on its main thread; descendants have the same
+        persisted deadline and queue process groups are reaped by the engine.
+        """
+        import signal
+        def expired(signum, frame):
+            raise BudgetExceeded('request wall deadline exhausted')
+        remaining = self.remaining()
+        previous = signal.getsignal(signal.SIGALRM)
+        timer = signal.setitimer(signal.ITIMER_REAL, 0)
+        started = time.monotonic()
+        signal.signal(signal.SIGALRM, expired)
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        try:
+            yield
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+            if timer[0]:
+                signal.setitimer(signal.ITIMER_REAL, max(.001, timer[0] - (time.monotonic() - started)), timer[1])

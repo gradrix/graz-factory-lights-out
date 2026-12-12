@@ -415,6 +415,18 @@ class Record:
 
 def run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
                 web=None):
+    """Run the existing request engine within one durable, cross-process budget."""
+    from gflo.budget import Budget
+    config = dict(config)
+    config['budget_file'] = str(Path(config.get('budget_file', Path(out) / 'request-budget.json')).resolve())
+    budget = Budget.from_config(config)
+    with budget.deadline():
+        return _run_request(text, repo, out, config=config, registry=registry, client_for=client_for,
+                            run_steps=run_steps, add_dependencies=add_dependencies, earlier=earlier, plan=plan, web=web)
+
+
+def _run_request(text, repo, out, *, config, registry, client_for, run_steps, add_dependencies=False, earlier=(), plan=None,
+                 web=None):
     """Drive one request through the stages; returns the record. CLIENT_FOR(role, role_config) gives a model client;
     RUN_STEPS(spec_path, queue_out, coder_config) runs the change queue and returns its report dict. ADD_DEPENDENCIES:
     the plan's new packages are committed to REPO's manifest before the steps (the caller owns REPO); otherwise a plan
@@ -432,10 +444,7 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
     if earlier and 'earlier' not in record.data:
         record.save('earlier', list(earlier))
     earlier = record.data.get('earlier', [])
-    slots = modes.resolve(config, registry)
-    for role in ('intent', 'planner', 'coder', 'qa'):
-        if slots[role].kind == 'hosted':
-            raise EngineError(f'role {role} is a hosted master; hybrid mode arrives with unit 26d')
+    modes.resolve(config, registry)
 
     def role(name):
         local = modes.role_config(config, registry, name)
@@ -540,7 +549,7 @@ def run_request(text, repo, out, *, config, registry, client_for, run_steps, add
                                                    'evidence': problem}]})
             if not record.data.get('final'):
                 client, local = role('qa')
-                limit = patch_limit(registry, local['model'])
+                limit = PATCH_LIMIT if local['model'].startswith('codex:') else patch_limit(registry, local['model'])
                 patch, omitted = patch_view(integration, record.data['base'], limit)
                 brief = {'request': text, 'objective': intent['objective'], 'acceptance': expected, 'patch': patch,
                          'omitted_files': omitted}
@@ -643,7 +652,21 @@ def queue_runner(state, environment_store):
     def run_steps(spec, queue_out, coder_config):
         command = [sys.executable, '-m', 'gflo', '--state', str(Path(state).resolve()), '--config', str(coder_config),
                    'queue', 'run', str(spec), '--out', str(queue_out), '--environment-store', str(Path(environment_store).resolve())]
-        subprocess.run(command, cwd=HERE.parents[1], check=False)
+        from gflo.budget import Budget
+        import os
+        import signal
+        budget = Budget.from_config(json.loads(Path(coder_config).read_text()))
+        process = subprocess.Popen(command, cwd=HERE.parents[1], start_new_session=True)
+        try:
+            process.wait(timeout=budget.remaining() if budget else None)
+        except BaseException:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            raise
         done = Path(queue_out) / 'queue.json'
         report = json.loads(done.read_text()) if done.exists() else {'done': {}}
         return {'committed': sum(bool(v.get('commit')) for v in report['done'].values()),
@@ -667,12 +690,12 @@ def main(argv=None):
     if args.command == 'show':
         print(show(args.out), end='')
         return 0
-    from gflo.worker import ModelWorker
+    from gflo.hosted import client_for
     config = json.loads(Path(args.config).read_text())
 
     data = run_request(Path(args.request_file).read_text(), args.repo, args.out, config=config,
                        registry=json.loads(REGISTRY.read_text()),
-                       client_for=lambda role, local: ModelWorker(local, None),
+                       client_for=client_for,
                        run_steps=queue_runner(args.state, args.environment_store),
                        add_dependencies=args.add_dependencies)
     print(show(args.out), end='')

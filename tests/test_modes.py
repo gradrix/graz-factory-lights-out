@@ -36,9 +36,14 @@ class Resolve(unittest.TestCase):
                                'roles': {'planner': 'codex:gpt-6.1-sol', 'intent': 'codex:gpt-6.1-sol'}}, REGISTRY)
         self.assertEqual((slots['planner'].kind, slots['planner'].model), ('hosted', 'gpt-6.1-sol'))
         self.assertEqual(slots['coder'].kind, 'local')
-        with self.assertRaisesRegex(modes.ModeError, 'no local worker config'):
-            modes.role_config({'mode': 'hybrid', 'model': 'qwen4-35b', 'roles': {'planner': 'codex:gpt-6.1-sol'}},
-                              REGISTRY, 'planner')
+        hosted = modes.role_config({'mode': 'hybrid', 'model': 'qwen4-35b',
+                                    'roles': {'planner': 'codex:gpt-6.1-sol', 'qa': 'codex:gpt-6.1-sol'}},
+                                   REGISTRY, 'planner')
+        self.assertEqual(hosted['model'], 'codex:gpt-6.1-sol')
+        coder = modes.role_config({'mode':'frontier-only', 'model':'codex:frontier'}, REGISTRY, 'coder')
+        self.assertEqual((coder['worker'], coder['review_model']), ('codex', 'codex:frontier'))
+        with self.assertRaisesRegex(modes.ModeError, 'requires hosted'):
+            modes.resolve({'mode':'frontier-only', 'model':'qwen4-35b'}, REGISTRY)
 
     def test_refusals(self):
         cases = [

@@ -245,9 +245,12 @@ def main(argv=None):
             raise ValueError('config review must be "single" or "ensemble"')
         sandbox = Sandbox(config.get('image', DEFAULT_IMAGE))
         harness = config.get('worker', 'gflo')
-        if harness not in ('gflo', 'mini-swe-agent'):
-            raise ValueError('config worker must be "gflo" or "mini-swe-agent"')
-        worker = (MiniSweWorker if harness == 'mini-swe-agent' else ModelWorker)(config, sandbox)
+        if harness not in ('gflo', 'mini-swe-agent', 'codex'):
+            raise ValueError('config worker must be "gflo", "mini-swe-agent" or "codex"')
+        if harness == 'mini-swe-agent' and config.get('budget_file'):
+            raise ValueError('Request invocation budgets require the gflo or codex worker')
+        from .hosted import CodexWorker
+        worker = {'mini-swe-agent': MiniSweWorker, 'gflo': ModelWorker, 'codex': CodexWorker}[harness](config, sandbox)
         if args.command == 'documents':
             print(json.dumps(document_store.answer(args.id, worker, question=args.question), indent=2))
             return 0
