@@ -1,0 +1,7 @@
+[Unit]
+Description=Run the GFLO trusted path check every minute
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target

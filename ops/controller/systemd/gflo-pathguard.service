@@ -1,0 +1,5 @@
+[Unit]
+Description=GFLO trusted path check for factory PRs (lab guard item 9), from the deploy checkout ~/gflo-live
+[Service]
+Type=oneshot
+ExecStart=%h/gflo-live/ops/controller/pathguard.sh

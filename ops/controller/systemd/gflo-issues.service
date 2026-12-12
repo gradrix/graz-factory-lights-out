@@ -1,0 +1,9 @@
+[Unit]
+Description=GFLO issue loop: answer and build factory issues (decision 005), from the deploy checkout ~/gflo-live
+[Service]
+Type=oneshot
+# Only pushed commits run: the deploy checkout fast-forwards to Forgejo main before each round (a failed pull keeps
+# the code it has). A working tree's uncommitted edits never go live (unit 30).
+ExecStartPre=-/usr/bin/git -C %h/gflo-live pull --ff-only -q
+ExecStart=%h/gflo-live/ops/controller/issues.sh
+TimeoutStartSec=2h

@@ -154,8 +154,10 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   Nothing is pushed unless the final check accepted the change; `main` takes it only when the owner merges. A comment
   written during a build does not reach it (the reply says so; comment again after it). An edited build note gets one
   stuck note instead of a build (run ids reach rig commands only as `[A-Za-z0-9._-]+/[0-9]+`).
-  The loop runs this checkout's working tree: stop `gflo-issues.timer` while editing it (an unfinished edit went live
-  on 2026-12-11 and started a build with code the rig did not have).
+  The loop runs from the deploy checkout `~/gflo-live` (since 2026-12-12, `ops/controller/install_live.sh`, units in
+  `ops/controller/systemd/`): it fast-forwards to Forgejo `main` before each round, so a pushed commit goes live on the
+  next round and a working tree's edits never do (an unfinished edit went live on 2026-12-11; another Claude session
+  edits the same working tree). Pathguard runs from it too. Rolling back is pushing a revert.
   Every initial and repair round ends with an `end-to-end` step the engine appends: a test that starts the program as its README documents
   (a real process, no backing systems, the project's own code not mocked) and exercises each acceptance criterion a
   running program can show; failures are fixed in the code (control-plane#1: the final check read the code and

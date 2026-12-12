@@ -1,0 +1,7 @@
+[Unit]
+Description=Run the GFLO issue loop every 2 minutes
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+[Install]
+WantedBy=timers.target
