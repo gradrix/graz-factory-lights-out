@@ -236,6 +236,10 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   when it fails them (`record.json` `given_plan.refused`); a master that fails or gives no answer within
   `GFLO_MASTER_WAIT_MIN` (40) leaves the attempt to the local planner. Off with `GFLO_MASTER_ON=0`. First live plan
   (control-plane#1, 83 s): it found that the earlier attempts' tests enforced the wrong `health` type.
+- Issues close on their own (owner 2026-12-12: "would issues accumulate and never close?"): a change that is live,
+  applied or merged closes its issue once its "Done" comment is posted (a lost comment keeps it open, so it is said
+  next round); an answered question closes after `GFLO_CLOSE_ANSWERED_DAYS` (3) days without a follow-up. Stuck
+  issues and changes waiting for review stay open. The loop reads open issues only: reopen and reply to continue.
 - Repairs may search the web (2026-12-11): when the research zone is up on the rig (network `gflo-research`), a
   repair may answer `{"action": "search", "query": ...}` up to `MAX_SEARCHES` (2) times before it decides; it gets
   the results and the top page's text (`request.py zone_search`, the zone's `gflo-webtool` behind its egress proxy).

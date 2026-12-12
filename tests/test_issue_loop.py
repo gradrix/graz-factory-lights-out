@@ -39,6 +39,11 @@ if method == 'POST' and url.endswith('/comments'):
         sys.exit(22)  # this issue's comments cannot be posted
     routes.setdefault(key, []).append({'user': {'login': 'factory'}, 'body': json.loads(data)['body']})
     json.dump(routes, open(os.path.join(fake, 'routes.json'), 'w'))
+if method == 'PATCH' and '/issues/' in url and json.loads(data or '{}').get('state') == 'closed':  # gone from the open list
+    n = int(url.rsplit('/', 1)[1])
+    for key in [k for k in routes if '/issues?state=open' in k]:
+        routes[key] = [i for i in routes[key] if i.get('number') != n]
+    json.dump(routes, open(os.path.join(fake, 'routes.json'), 'w'))
 if method != 'GET':
     print('{}'); sys.exit(0)
 if '/api/v1/query' in url:
@@ -162,6 +167,9 @@ class IssueLoop(unittest.TestCase):
         return [json.loads(c['data'])['body'] for c in calls
                 if c['method'] == 'POST' and c['url'].endswith(f'/issues/{n}/comments')]
 
+    def closes(self, calls, n):  # the issue closed by the loop
+        return [json.loads(c['data']) for c in calls if c['method'] == 'PATCH' and c['url'].endswith(f'/repos/o/lab/issues/{n}')]
+
     def pings(self, calls):
         return [(next(h for h in c['headers'] if h.startswith('Priority:')), next(h for h in c['headers'] if h.startswith('Title:')))
                 for c in calls if c['url'].startswith('https://ntfy.example')]
@@ -187,6 +195,19 @@ class IssueLoop(unittest.TestCase):
         # the next round sees the reply after the owner's message: nothing more is said or sent
         again = self.run_loop()
         self.assertEqual((self.posted(again, 5), self.pings(again)), ([], []))
+
+    def test_an_answered_question_closes_after_days_without_follow_up_but_not_before(self):
+        import datetime
+        at = lambda days: (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).isoformat()
+        answered = lambda days: [{'user': {'login': 'factory'}, 'body': '<!-- gflo:reply -->\nnode-1 has 32 GB.', 'created_at': at(days)}]
+        self.issue(5, 'How much RAM?', 'On node-1.', ['factory', 'question'], answered(4))
+        self.issue(6, 'Which disk?', 'On node-1.', ['factory', 'question'], answered(1))  # too recent
+        self.issue(7, 'Build it', 'x', ['factory', 'change'], answered(9))  # a change waiting for review stays
+        self.issue(8, 'Stuck one', 'x', ['factory', 'question'],
+                   [{'user': {'login': 'factory'}, 'body': '<!-- gflo:stuck -->\nfailed', 'created_at': at(9)}])
+        calls = self.run_loop()
+        self.assertEqual([self.closes(calls, n) for n in (5, 6, 7, 8)], [[{'state': 'closed'}], [], [], []])
+        self.assertEqual((self.posted(calls, 5), self.pings(calls)), ([], []))
 
     def test_the_live_lab_view_reaches_the_answer_run(self):
         self.issue(5, 'Is grafana up?', 'Is it?', ['factory', 'question'])
@@ -313,6 +334,8 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.kinds(calls, 1), ['reply'])
         self.assertIn('Done: built, tested and merged https://git.example/o/lab/pulls/9', self.posted(calls, 1)[0])
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Done: Control plane')])
+        self.assertEqual(self.closes(calls, 1), [{'state': 'closed'}])  # done: the issue does not linger open
+        self.assertIn('reopen it and reply', self.posted(calls, 1)[0])
         self.routes['repos/o/lab/pulls/9'] = dict(pull, merged=True, state='closed')
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
 
@@ -340,6 +363,7 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('Done: built, tested, merged and live at https://lab.ts.vpn.lmgx.site/', self.posted(calls, 1)[0])
         self.assertEqual((self.fake / 'route.log').read_text(), 'add lab 18100 /health {"path":"/","status":200,"contains":"demo"}\n')
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Live: Control plane')])
+        self.assertEqual(self.closes(calls, 1), [{'state': 'closed'}])
         self.issue(2, 'Other', 'x', ['factory', 'app'])
         self.run_loop()
         (self.fake / 'deploy').write_text('{"phase": "deploying"}\ndead\n')  # the deploy died midway
@@ -583,6 +607,7 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual((self.fake / 'labapply.log').read_text(), 'check abc1234\napply def5678\n')
         self.assertIn('Done: built, tested, merged and applied to the lab (leds.yml )', self.posted(calls, 1)[0])
         self.assertEqual(self.pings(calls), [('Priority: default', 'Title: Applied: Dim the lights')])
+        self.assertEqual(self.closes(calls, 1), [{'state': 'closed'}])
         self.routes['repos/o/lab/pulls/9'].update(merged=True, state='closed')
         self.assertEqual(self.kinds(self.run_loop(), 1), [])
         self.assertEqual((self.fake / 'labapply.log').read_text().count('apply'), 1)  # never applied twice
@@ -590,7 +615,7 @@ class IssueLoop(unittest.TestCase):
     def test_a_lost_reply_after_applying_is_said_next_round_without_applying_again(self):
         self.lab_change()
         (self.fake / 'failpost').write_text('/issues/1/')
-        self.run_loop()  # merged and applied, but the reply could not be posted
+        self.assertEqual(self.closes(self.run_loop(), 1), [])  # merged and applied, but the reply could not be posted
         (self.fake / 'failpost').unlink()
         self.routes['repos/o/lab/pulls/9'].update(merged=True, state='closed')
         calls = self.run_loop()

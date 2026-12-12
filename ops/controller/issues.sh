@@ -44,6 +44,10 @@ comment() {  # REPO N KIND TEXT: a factory comment with its machine marker
   as_bot -X POST "$API/repos/$1/issues/$2/comments" -d "$(jq -n --arg b "<!-- gflo:$3 -->"$'\n'"$4" '{body: $b}')" >/dev/null || { log "$1#$2 could not post a $3 comment"; return 1; }
 }
 log() { echo "$(date -Is) $*"; }
+close_issue() {  # REPO N: done with it; reopening it (and replying) brings the factory back
+  as_bot -X PATCH "$API/repos/$1/issues/$2" -d '{"state": "closed"}' >/dev/null || log "$1#$2 could not close the issue"
+}
+CLOSE_ANSWERED_S=$(( ${GFLO_CLOSE_ANSWERED_DAYS:-3} * 86400 ))  # an answered question with no follow-up this long is closed
 # Phone (decision 005 "Owner experience"): only "needs you" (high) and "done" (default), never progress.
 NTFY_URLS=${GFLO_NTFY_URLS:-https://ntfy.lmgx.site}
 NTFY_TOPIC=${GFLO_NTFY_TOPIC:-homelab-alerts}
@@ -418,12 +422,12 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
         "$(jq -r '.verification_version // 0' <<<"$status")")
       case $done in
         live\ *)
-          comment "$repo" "$n" reply "Done: built, tested, merged and live at ${done#live }"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. Reply here if something should change." &&
-            notify default "Live: $title" "The factory built, merged and deployed $repo#$n." "${done#live }"
+          comment "$repo" "$n" reply "Done: built, tested, merged and live at ${done#live }"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. I closed this issue; reopen it and reply if something should change." &&
+            { notify default "Live: $title" "The factory built, merged and deployed $repo#$n." "${done#live }"; close_issue "$repo" "$n"; }
           log "$repo#$n live ${done#live }"; return 0 ;;
         applied\ *)
-          comment "$repo" "$n" reply "Done: built, tested, merged and applied to the lab (${done#applied }) by $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"A dry run passed before the merge; after applying, every monitored target that was up stayed up and Forgejo, Grafana and Prometheus answered (decision 007). Reply here if something should change." &&
-            notify default "Applied: $title" "The factory changed the lab for $repo#$n; health checks passed." "$pr"
+          comment "$repo" "$n" reply "Done: built, tested, merged and applied to the lab (${done#applied }) by $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"A dry run passed before the merge; after applying, every monitored target that was up stayed up and Forgejo, Grafana and Prometheus answered (decision 007). I closed this issue; reopen it and reply if something should change." &&
+            { notify default "Applied: $title" "The factory changed the lab for $repo#$n; health checks passed." "$pr"; close_issue "$repo" "$n"; }
           log "$repo#$n applied"; return 0 ;;
         reverted\ *|lab-down\ *|not-applied\ *)
           case $done in
@@ -446,8 +450,8 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
           log "$repo#$n deploy failed"; return 0 ;;
         waiting) log "$repo#$n $pr waiting for its checks"; return 0 ;;
         merged)
-          comment "$repo" "$n" reply "Done: built, tested and merged $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Its checks passed, so the factory merged it (this repository has the topic \`$AUTOMERGE_TOPIC\`). Reply here if something should change." &&
-            notify default "Done: $title" "The factory built and merged $repo#$n." "$pr"
+          comment "$repo" "$n" reply "Done: built, tested and merged $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Its checks passed, so the factory merged it (this repository has the topic \`$AUTOMERGE_TOPIC\`). I closed this issue; reopen it and reply if something should change." &&
+            { notify default "Done: $title" "The factory built and merged $repo#$n." "$pr"; close_issue "$repo" "$n"; }
           log "$repo#$n merged $pr"; return 0 ;;
         ci-failed)
           local where_pr=${pr#*//*/} checks; where_pr=${where_pr%/pulls/*}
@@ -499,7 +503,7 @@ handle() {  # REPO ISSUE_JSON
   link="$WEB/$repo/issues/$n"
   grep -qx web <<<"$labels" && web=1
   comments=$(thread "$repo" "$n" | jq -c --arg bot "$BOT" \
-    '[.[] | {user: .user.login, body, kind: (if .user.login == $bot then (.body | capture("^<!-- gflo:(?<k>[a-z]+) -->").k // "note") else "owner" end)}]') \
+    '[.[] | {user: .user.login, body, at: .created_at, kind: (if .user.login == $bot then (.body | capture("^<!-- gflo:(?<k>[a-z]+) -->").k // "note") else "owner" end)}]') \
     || { log "$repo#$n could not read its thread, next round"; return 0; }
   # Waiting for the factory: no factory reply or stuck report after the latest owner message (the issue body counts).
   waiting=$(jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) > ([($k | rindex("reply")) // -2, ($k | rindex("stuck")) // -2] | max)' <<<"$comments")
@@ -508,7 +512,14 @@ handle() {  # REPO ISSUE_JSON
   if grep -qx working <<<"$labels"; then  # the lock is ours, so a `working` label is left over from a crashed run
     drop_label "$repo" "$n" working; log "$repo#$n cleared a stale working label"
   fi
-  [ "$waiting" = true ] || return 0
+  if [ "$waiting" != true ]; then  # answered, nothing new from the owner: close it once the answer has stood a while
+    local last; last=$(jq -r '[.[] | select(.kind != "owner")][-1] | "\(.kind) \(.at // "")"' <<<"$comments")
+    if grep -qx question <<<"$labels" && [ "${last%% *}" = reply ] && [ -n "${last#* }" ] &&
+       [ $(( $(date +%s) - $(date -d "${last#* }" +%s 2>/dev/null || date +%s) )) -ge "$CLOSE_ANSWERED_S" ]; then
+      close_issue "$repo" "$n"; log "$repo#$n closed: answered, no follow-up"
+    fi
+    return 0
+  fi
   grep -qx factory-proposed <<<"$labels" && return 0  # the factory's own proposals wait for the owner to accept them
   kind=$(kind_of "$repo" "$n" "$labels" "$(jq -r '.body // ""' <<<"$it")")
   grep -qx stuck <<<"$labels" && drop_label "$repo" "$n" stuck
@@ -543,7 +554,7 @@ handle() {  # REPO ISSUE_JSON
   if [ "$rc" = 0 ] && [ -n "$text" ]; then
     meta=$(jq -r '"researcher · \(.mode) tools · \(.calls) tool calls · \(.seconds) s\(if .forced then " · answered at the tool budget" else "" end)"' <<<"$result")
     if comment "$repo" "$n" reply "$text"$'\n\n'"<sub>GFLO factory · $MODEL · $meta</sub>"; then  # no "Answered" ping for a lost reply
-      notify default "Answered: $title" "The factory answered $repo#$n. Reply in the thread to ask more, or close it." "$link"
+      notify default "Answered: $title" "The factory answered $repo#$n. Reply in the thread to ask more; it closes after a few days without follow-up." "$link"
       log "$repo#$n answered"
     fi
   else
