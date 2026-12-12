@@ -40,7 +40,7 @@ ship_round() {
     --argjson iv "$(jq -c 'map_values((.comments // 0) + (.hand // 0))' <<<"$known")" \
     '{at: $at, rc: $rc, failed_at: (if $rc == 0 then null else $failed end), interventions: $iv}')
   { printf '%s\n' "$summary"; cat "$EVENTS" 2>/dev/null; } | timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=10 "$RIG" \
-    'mkdir -p ~/factory/loop && read -r s && printf "%s\n" "$s" > ~/factory/loop/round.json.new && mv ~/factory/loop/round.json.new ~/factory/loop/round.json && cat >> ~/factory/loop/events.jsonl' \
+    'mkdir -p ~/factory/loop && read -r s && printf "%s\n" "$s" > ~/factory/loop/round.json.new && mv ~/factory/loop/round.json.new ~/factory/loop/round.json && cat >> ~/factory/loop/events.jsonl && f=~/factory/loop/events.jsonl && { [ $(stat -c %s $f) -lt 4000000 ] || { tail -n 10000 $f > $f.new && mv $f.new $f; }; }' \
     && : > "$EVENTS" || true
 }
 API=${FORGEJO_API:-https://git.ts.vpn.lmgx.site/api/v1}
@@ -74,7 +74,7 @@ comment() {  # REPO N KIND TEXT: a factory comment with its machine marker
 }
 log() {
   echo "$(date -Is) $*"
-  case "$*" in *" running") ;; *"#"[0-9]*)
+  case "$*" in *" running"|*" waiting for "*) ;; *"#"[0-9]*)  # progress repeated every round is not an event
     jq -nc --arg at "$(date -Is)" --arg m "$*" '{at: $at, issue: ($m | split(" ")[0]), text: ($m | split(" ")[1:] | join(" "))}' \
       >> "$EVENTS" 2>/dev/null || true ;;
   esac
