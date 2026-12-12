@@ -45,9 +45,23 @@ def review_schema(files):
                            'findings': {'type': 'array', 'maxItems': 20, 'items': finding},
                            'question': {'type': 'string', 'maxLength': 4000}}}
 
+def located(result, files):
+    """Lines past the end (or before the start) of a shown file are clamped into it. A grammar can name the files but
+    cannot bound a line number, and a verdict whose finding is otherwise sound must not stop a run whose candidate
+    passed (2026-12-12: control-plane#1's mesh-gate step was aborted twice so). Unknown paths are left to validate()."""
+    if not isinstance(result, dict) or not isinstance(result.get('findings'), list):
+        return result
+    for finding in result['findings']:
+        if isinstance(finding, dict) and finding.get('path') in files and type(finding.get('line')) is int:
+            finding['line'] = min(max(finding['line'], 1), max(1, len(files[finding['path']].splitlines())))
+    return result
+
+
 class Reviewer:
-    def __init__(self, client):
+    def __init__(self, client, normalize_locations=True):
+        """normalize_locations=False keeps the strict check for measurements of the reviewer itself."""
         self.client = client
+        self.normalize_locations = normalize_locations
 
     def review_files(self, objective, files):
         payload = json.dumps({'objective': objective, 'files': files})
@@ -64,6 +78,13 @@ class Reviewer:
             except (ValueError, MalformedVerdict) as error:
                 self.client.observe('review_invalid', error=str(error)[:500], answer=json.dumps(response)[:2000])
                 if attempt == 2:
+                    if self.normalize_locations and 'valid source location' in str(error):
+                        try:  # the second answer cites a line outside a shown file: keep its findings, fix the line
+                            result = validate(located(response, files), files)
+                            self.client.observe('review_located', findings=len(result['findings']))
+                            break
+                        except ValueError:
+                            pass
                     raise
                 system = (SYSTEM + ' Your previous answer was rejected by the controller: ' + str(error)[:500] +
                           '. Paths must be keys of the files object and lines must exist in that file. '

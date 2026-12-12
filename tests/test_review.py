@@ -154,6 +154,29 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'assessment'):
             worker(workspace, {'objective':'Undecided policy','checks':[],'max_turns':2}, None, 1)
 
+    def test_a_second_answer_citing_a_line_past_the_end_keeps_its_findings_at_a_clamped_line(self):
+        from gflo.review import Reviewer
+        past = lambda line: {'decision': 'repair', 'question': '', 'findings': [
+            {'severity': 'major', 'path': 'app.py', 'line': line, 'evidence': 'off by one', 'repair': 'fix it'}]}
+        class Client:
+            config = {'model': 'local'}
+            def __init__(self, answers):
+                self.answers, self.events = iter(answers), []
+            def observe(self, phase, **fields):
+                self.events.append((phase, fields))
+            def request(self, path, body, **kw):
+                return {'choices': [{'message': {'content': next(self.answers)}}]}
+        files = {'app.py': 'x = 1\ny = 2\n'}
+        client = Client([json.dumps(past(40)), json.dumps(past(41))])
+        result = Reviewer(client).review_files('Objective', files)
+        self.assertEqual((result['decision'], result['findings'][0]['line']), ('repair', 2))  # still blocks: a repair
+        self.assertIn('review_located', [phase for phase, _ in client.events])
+        client = Client([json.dumps(past(0)), json.dumps(past(0))])
+        self.assertEqual(Reviewer(client).review_files('Objective', files)['findings'][0]['line'], 1)
+        client = Client([json.dumps(past(40)), json.dumps(past(41))])
+        with self.assertRaisesRegex(ValueError, 'valid source location'):  # measuring the reviewer: strict
+            Reviewer(client, normalize_locations=False).review_files('Objective', files)
+
     def test_invalid_review_answer_is_retried_once_with_the_rejection(self):
         from gflo.review import Reviewer
         bad = {'decision': 'repair', 'question': '', 'findings': [

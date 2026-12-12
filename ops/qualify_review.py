@@ -25,7 +25,7 @@ def main():
     for name, expected in manifest['sha256'].items():
         assert hashlib.sha256((args.fixtures / name).read_bytes()).hexdigest() == expected, name
     client = ModelWorker(config, Sandbox())
-    reviewer = Reviewer(client)
+    reviewer = Reviewer(client, normalize_locations=False)  # measures the reviewer: strict
     results = []
     paths = [(p, False) for p in sorted((args.fixtures / 'review-inputs').glob('*.json'))]
     supplemental = args.fixtures / 'supplemental/original-money-input.json'

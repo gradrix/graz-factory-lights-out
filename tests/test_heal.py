@@ -185,6 +185,21 @@ class Classify(unittest.TestCase):
             with self.subTest(kwargs=kwargs):
                 self.assertEqual(heal.classify(self.run_dir(**kwargs))['cause'], cause)
 
+    def test_a_step_interrupted_by_a_controller_exception_is_the_factorys(self):
+        run = self.run_dir(status={'phase': 'done', 'outcome': 'stopped'}, record={'outcome': {'stopped_at': 'mesh-gate', 'repairs': 2}})
+        queue = run / 'engine' / 'queue-r2'
+        (queue / 'steps' / 'mesh-gate').mkdir(parents=True)
+        (queue / 'steps' / 'mesh-gate' / 'run.log').write_text('review_invalid line 412 of 40\n')
+        done = {'deploy-json': {'status': 'accepted', 'detail': ''},
+                'mesh-gate': {'status': 'interrupted', 'detail': 'Review finding needs a valid source location'}}
+        (queue / 'queue.json').write_text(json.dumps({'steps': 'h', 'done': done}))
+        found = heal.classify(run)
+        self.assertEqual((found['cause'], found['signature']), ('factory', 'interrupted: Review finding needs a valid source location'))
+        self.assertIn('review_invalid line', found['evidence'])
+        done['mesh-gate'] = {'status': 'rejected', 'detail': '3 new failures'}  # its own tests failed: the request's
+        (queue / 'queue.json').write_text(json.dumps({'steps': 'h', 'done': done}))
+        self.assertEqual(heal.classify(run)['cause'], 'request')
+
     def test_the_evidence_has_the_runs_timeline_and_its_budget(self):
         log = '16:00:01 gpu-lease: waiting\n' + 'noise\n' * 2000 + '16:42:08 gpu-lease: giving way to another request\nend\n'
         run = self.run_dir(status={'phase': 'failed', 'error': 'BudgetExceeded: request wall deadline exhausted'}, log=log)

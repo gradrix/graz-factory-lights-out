@@ -113,8 +113,22 @@ def classify(run):
     outcome = status.get('outcome')
     if status.get('phase') == 'failed' and FACTORY_ERRORS.search(error):
         return {'cause': 'factory', 'signature': signature_of(error), 'evidence': scrub(error + '\n\n' + log)}
-    if outcome == 'stopped' and (record.get('outcome') or {}).get('stopped_at') == 'queue did not start':
+    stopped_at = (record.get('outcome') or {}).get('stopped_at')
+    if outcome == 'stopped' and stopped_at == 'queue did not start':
         return {'cause': 'factory', 'signature': 'queue did not start', 'evidence': scrub(log)}
+    if outcome == 'stopped' and stopped_at:
+        # a step the change queue marks "interrupted" ended on a controller exception, not on its tests or review
+        # (2026-12-12: control-plane#1 stopped at mesh-gate on "Review finding needs a valid source location")
+        queues = sorted((run / 'engine').glob('queue*/queue.json'), key=lambda q: q.stat().st_mtime)
+        step = ((read(queues[-1], {}) or {}).get('done') or {}).get(stopped_at, {}) if queues else {}
+        if step.get('status') == 'interrupted' and step.get('detail'):
+            tail = ''
+            try:
+                tail = (queues[-1].parent / 'steps' / stopped_at / 'run.log').read_text()[-3000:]
+            except OSError:
+                pass
+            return {'cause': 'factory', 'signature': 'interrupted: ' + signature_of(step['detail']),
+                    'evidence': scrub(f'Step {stopped_at} was interrupted: {step["detail"]}\n\nStep log end:\n{tail}\n\n{log}')}
     if explore.get('verdict') == 'error' and explore.get('error'):
         return {'cause': 'factory', 'signature': 'exploration: ' + signature_of(explore['error']),
                 'evidence': scrub(explore['error'])}
