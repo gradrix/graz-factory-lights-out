@@ -46,6 +46,34 @@ RESERVED = {'git', 'grafana', 'prometheus', 'homeassistant', 'zigbee2mqtt', 'imm
 ENV_KEY = re.compile(r'^[A-Z][A-Z0-9_]{0,40}$')
 SECRET = re.compile(r'(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL)', re.I)
 LOOPBACK = re.compile(r'(127(\.\d{1,3}){3}|localhost|::1|\[::1\])(:\d+)?', re.I)  # a listen address nobody outside the container reaches
+DOOR_PORT = 8080
+# The door of a service on an owner's isolated runtime network (--internal: Docker publishes no ports there, so the
+# mesh could not reach the app; control-plane PR 10, 2026-12-12): a trusted forwarder on the default bridge publishes
+# the mesh port and passes TCP to the app over the runtime network. The app itself keeps no route out.
+DOOR = """import asyncio, sys
+host, port, listen = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+async def pipe(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except OSError:
+        pass
+    finally:
+        writer.close()
+async def serve(reader, writer):
+    try:
+        app_reader, app_writer = await asyncio.open_connection(host, port)
+    except OSError:
+        writer.close()
+        return
+    await asyncio.gather(pipe(reader, app_writer), pipe(app_reader, writer))
+async def main():
+    server = await asyncio.start_server(serve, '0.0.0.0', listen)
+    async with server:
+        await server.serve_forever()
+asyncio.run(main())
+"""
 LIMITS = ['--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--cap-drop', 'ALL', '--security-opt',
           'no-new-privileges', '--memory', '1g', '--memory-swap', '1g', '--pids-limit', '256', '--user', '65534:65534']
 DOCKERFILE = f'''FROM {BASE_IMAGE}
@@ -167,14 +195,24 @@ class Docker:
         return out.strip() if code == 0 else None
 
     def switch(self, name, image, spec, host_port):
-        run(['docker', 'rm', '-f', f'gflo-svc-{name}'])
+        app, door = f'gflo-svc-{name}', f'gflo-svc-{name}-door'
+        run(['docker', 'rm', '-f', app, door])
         if image is None:
             return
-        code, out = run(['docker', 'run', '-d', '--name', f'gflo-svc-{name}', '--restart', 'unless-stopped', *LIMITS,
-                         '-p', f'{MESH_IP}:{host_port}:{spec["port"]}', *service_runtime.arguments(spec.get('runtime')),
-                         *env_args(spec), image, *spec['command']])
+        isolated = (spec.get('runtime') or {}).get('network')
+        publish = [] if isolated else ['-p', f'{MESH_IP}:{host_port}:{spec["port"]}']
+        code, out = run(['docker', 'run', '-d', '--name', app, '--restart', 'unless-stopped', *LIMITS, *publish,
+                         *service_runtime.arguments(spec.get('runtime')), *env_args(spec), image, *spec['command']])
         if code:
             raise ServeError(f'starting {image} failed: {out[-1000:]}')
+        if isolated:
+            code, out = run(['docker', 'run', '-d', '--name', door, '--restart', 'unless-stopped', *LIMITS,
+                             '-p', f'{MESH_IP}:{host_port}:{DOOR_PORT}', BASE_IMAGE, 'python', '-c', DOOR,
+                             app, str(spec['port']), str(DOOR_PORT)])
+            if not code:
+                code, out = run(['docker', 'network', 'connect', isolated, door])
+            if code:
+                raise ServeError(f'starting the door of {name} failed: {out[-1000:]}')
 
     def check(self, name, spec, host_port):
         return self.probe_service(f'http://{MESH_IP}:{host_port}', name, spec, ['--network', 'host'])

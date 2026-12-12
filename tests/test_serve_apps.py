@@ -1,6 +1,10 @@
 """Deploying a factory-built service (ops/apps/serve.py, product decision 007): build, stage, switch, check, roll back."""
+import subprocess
+import sys
 import json
 import tempfile
+import time
+import urllib.request
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -202,6 +206,61 @@ class Serve(unittest.TestCase):
             url = f'http://127.0.0.1:{server.server_port}/200'
             self.assertTrue(serve.Docker().probe(url, 'control', tries=1, contains='demo')[0])
             self.assertFalse(serve.Docker().probe(url, 'control', tries=1, contains='not present')[0])
+
+    def test_an_app_on_an_isolated_runtime_network_is_reached_through_its_door(self):
+        commands = []
+        with mock.patch.object(serve, 'run', side_effect=lambda c, **k: commands.append(c) or (0, '')):
+            serve.Docker().switch('control', 'img:1', dict(SPEC, port=8000, runtime={'network': 'gflo-control-runtime'}), 18101)
+        app = next(c for c in commands if c[:2] == ['docker', 'run'] and 'img:1' in c)
+        door = next(c for c in commands if c[:2] == ['docker', 'run'] and 'gflo-svc-control-door' in c)
+        self.assertNotIn('-p', app)  # Docker publishes nothing from an --internal network: the door does
+        self.assertEqual(app[app.index('--network') + 1], 'gflo-control-runtime')
+        self.assertEqual(door[door.index('-p') + 1], f'{serve.MESH_IP}:18101:{serve.DOOR_PORT}')
+        self.assertEqual(door[-3:], ['gflo-svc-control', '8000', str(serve.DOOR_PORT)])
+        self.assertIn(['docker', 'network', 'connect', 'gflo-control-runtime', 'gflo-svc-control-door'], commands)
+        self.assertEqual(commands[0], ['docker', 'rm', '-f', 'gflo-svc-control', 'gflo-svc-control-door'])
+        commands.clear()
+        with mock.patch.object(serve, 'run', side_effect=lambda c, **k: commands.append(c) or (0, '')):
+            serve.Docker().switch('plain', 'img:2', dict(SPEC, port=8000), 18102)
+        self.assertEqual(sum(c[:2] == ['docker', 'run'] for c in commands), 1)  # no runtime network: published directly
+        self.assertIn(f'{serve.MESH_IP}:18102:8000', commands[-1])
+
+    def test_the_door_forwards_http_to_the_app(self):
+        import http.server
+        import socket
+        import threading
+
+        class Hello(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = self.headers.get('Host', '').encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        app = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hello)
+        threading.Thread(target=app.serve_forever, daemon=True).start()
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            listen = probe.getsockname()[1]
+        door = subprocess.Popen([sys.executable, '-c', serve.DOOR, '127.0.0.1', str(app.server_address[1]), str(listen)])
+        try:
+            for _ in range(50):
+                try:
+                    request = urllib.request.Request(f'http://127.0.0.1:{listen}/health', headers={'Host': 'control.example'})
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        self.assertEqual((response.status, response.read()), (200, b'control.example'))
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                self.fail('the door never answered')
+        finally:
+            door.kill()
+            door.wait()
+            app.shutdown()
 
     def test_production_limits_and_mesh_only_publishing(self):
         args = serve.LIMITS

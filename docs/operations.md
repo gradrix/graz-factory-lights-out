@@ -393,6 +393,10 @@ Runtime access is separate from build and staging. The owner may install a mode-
 private `env_file` and read-only metadata mounts below `/run/gflo`. `ops/apps/runtime.py` validates it; generated
 `deploy.json` cannot grant access or override protected environment keys. Keep versioned env files available for
 rollback. For atomically refreshed metadata, bind its dedicated directory rather than the replaced file inode.
+A service on such a network is reached through its door (2026-12-12, control-plane PR 10: Docker publishes no ports
+from an `--internal` network, so the mesh check got "connection refused" while staging, which runs without the grant,
+had passed): `serve.py` starts the app with no published port and a trusted forwarder `gflo-svc-NAME-door` on the
+default bridge that publishes the mesh port and passes TCP to the app over the runtime network (`serve.DOOR`).
 
 `ops/apps/runtime_zone.sh up` creates the owner-managed isolated runtime network and fixed upstream proxy.
 It permits the configured Forgejo and Prometheus endpoints and denies other destinations. A Docker network name
