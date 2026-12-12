@@ -406,7 +406,7 @@ heal_git() { git -c user.name='GFLO self-heal' -c user.email=factory@gflo.invali
 heal_publish() {  # RUNDIR TITLE ISSUE → the short commit on stdout; 1 with the reason on stderr
   local dir=$1 title=$2 issue=$3 tmp files rc=0 commit
   tmp=$(mktemp -d)
-  {
+  (  # a subshell: an early `exit` ends only this, so the reason reaches stderr and tmp is removed
     ssh -o BatchMode=yes "$RIG" "cat $dir/heal/fix.patch" > "$tmp/fix.patch" && [ -s "$tmp/fix.patch" ] || { echo "no patch on the rig"; exit 1; }
     git clone -q --branch main "$HEAL_REMOTE" "$tmp/gflo" 2>&1 || { echo "could not clone gflo"; exit 1; }
     files=$(git -C "$tmp/gflo" apply --numstat "$tmp/fix.patch" | cut -f3) || { echo "the patch does not apply to main"; exit 1; }
@@ -418,7 +418,7 @@ heal_publish() {  # RUNDIR TITLE ISSUE → the short commit on stdout; 1 with th
       git -C "$tmp/gflo" push -q origin HEAD:main 2>&1 || { echo "could not commit or push (main moved?)"; exit 1; }
     [ -z "$HEAL_MIRROR" ] || timeout 120 git -C "$tmp/gflo" push -q "$HEAL_MIRROR" HEAD:main >/dev/null 2>&1 || true
     git -C "$tmp/gflo" rev-parse --short HEAD
-  } > "$tmp/out" 2>&1 < /dev/null || rc=$?
+  ) > "$tmp/out" 2>&1 < /dev/null || rc=$?
   commit=$(tail -1 "$tmp/out"); [ "$rc" = 0 ] && echo "$commit" || tail -c 400 "$tmp/out" >&2
   rm -rf "$tmp"; return "$rc"
 }
@@ -481,7 +481,7 @@ healing() {  # REPO N COMMENTS DIR ID: 0 when self-healing took this round (star
   [ -e "$HEAL_STATE/paused" ] && { log "$repo#$n self-healing is paused: the verified fix is not applied"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1; }
   title=$(jq -r '.title // "factory failure"' <<<"$state")
   if ! commit=$(heal_publish "$dir" "$title" "$repo#$n" 2> "$ERR.heal"); then
-    log "$repo#$n self-heal not applied: $(head -c 300 "$ERR.heal")"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
+    log "$repo#$n self-heal not applied: $(head -c 300 "$ERR.heal" | tr "\n" " ")"; rig "touch $dir/heal/given-up" >/dev/null 2>&1 || true; return 1
   fi
   heal_ledger fixed "$sig" "$repo#$n" "$commit"
   comment "$repo" "$n" healed "I fixed the factory (\`$sig\`): commit \`$commit\` in gflo, $title. $(jq -r '.explanation // "" | gsub("\\s+"; " ") | .[-600:]' <<<"$state") Building this again with the fix."

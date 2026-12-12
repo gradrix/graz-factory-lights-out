@@ -177,6 +177,7 @@ class IssueLoop(unittest.TestCase):
                    GFLO_MASTER_ON=getattr(self, 'master', '0'), GFLO_MASTER=str(self.bin / 'master'), GFLO_MASTER_LAUNCH=getattr(self, 'master_launch', ''),
                    GFLO_MASTER_DIR=str(self.fake / 'master'), GFLO_MASTER_WAIT_MIN=getattr(self, 'master_wait', '40'))  # 0: what the owner hears once the budget is spent
         done = subprocess.run(['bash', str(LOOP)], env=env, capture_output=True, text=True, timeout=120)
+        self.out = done.stdout
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.routes = json.loads((self.fake / 'routes.json').read_text())
         calls = [json.loads(line) for line in (self.fake / 'calls.jsonl').read_text().splitlines()]
@@ -603,6 +604,8 @@ class IssueLoop(unittest.TestCase):
                 calls = self.run_loop()
                 self.assertEqual(self.kinds(calls, n), ['stuck'])
                 self.assertEqual(log(), ['base'])
+                if name == 'protected':  # the reason is logged (2026-12-12: "self-heal not applied:" said nothing)
+                    self.assertRegex(self.out, r'self-heal not applied: ops/lab/gate.py the patch changes protected paths')
 
     def test_a_service_whose_intended_route_fails_is_not_reported_as_a_completed_release(self):
         import datetime
