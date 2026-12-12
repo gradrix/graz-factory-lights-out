@@ -209,6 +209,63 @@ def remember(ledger, args, out, result):
         f.write(json.dumps(entry) + '\n')
 
 
+RUNTIME_DIR = Path('~/.config/gflo/runtime').expanduser()  # owner grants, the same ones serve.py applies in production
+PLAIN = re.compile(r'.*(_URL|_PATH|_REPOS|_USER|_SECONDS|_DIR|_HOST)|(HTTPS?|NO)_PROXY')  # settings, not secrets
+
+
+def shape(value, depth=0):
+    """A JSON value's structure without its data: key names and types (first items of lists)."""
+    if isinstance(value, dict) and depth < 5:
+        return {key: shape(item, depth + 1) for key, item in list(value.items())[:25]}
+    if isinstance(value, list) and depth < 5:
+        items = [item for item in value[:3]]
+        merged = {}
+        for item in items:
+            if isinstance(item, dict):
+                merged.update(shape(item, depth + 1))
+        return [merged] if merged else [shape(items[0], depth + 1)] if items else []
+    return "null" if value is None else type(value).__name__
+
+
+def runtime_contract(repo, directory=None):
+    """What the deployed service receives from the owner's runtime grant (ops/apps/runtime.py): environment settings
+    (values only for plain settings such as URLs and paths, secret names only), read-only files and their JSON shape,
+    and the isolated network. Empty when the repository has no grant. 2026-12-12: control-plane went live built
+    against settings nobody had told it about, and showed nothing."""
+    from ops.apps import runtime as service_runtime
+    try:
+        grant = service_runtime.load(Path(directory or RUNTIME_DIR) / (repo.replace('/', '-') + '.json'), repo)
+    except (OSError, ValueError):
+        return ''
+    if not grant:
+        return ''
+    lines = ['Production runtime (from the owner\'s runtime grant; the deployed service receives exactly this, staging and '
+             'tests do not, so read these settings at startup and degrade clearly when one is missing):']
+    if grant.get('env_file'):
+        lines.append('- Environment variables:')
+        for line in Path(grant['env_file']).read_text().splitlines():
+            key, _, value = line.partition('=')
+            if not line.strip() or line.startswith('#'):
+                continue
+            lines.append(f'  - {key}={value}' if PLAIN.fullmatch(key) else
+                         f'  - {key}: a secret, set at runtime; send it only to the service it is for, never log or show it')
+    for mount in grant.get('mounts', []):
+        source = Path(mount['source'])
+        files = sorted(source.iterdir())[:10] if source.is_dir() else [source]
+        for file in files:
+            target = mount['target'] + ('/' + file.name if source.is_dir() else '')
+            if file.suffix == '.json':
+                try:
+                    lines.append(f'- Read-only file {target}, JSON shaped like: {json.dumps(shape(json.loads(file.read_text())))[:3000]}')
+                    continue
+                except (OSError, ValueError):
+                    pass
+            lines.append(f'- Read-only file {target}')
+    lines.append(f'- Network: isolated ({grant["network"]}); outbound only through the configured HTTP(S)_PROXY to the '
+                 'services named above; the mesh reaches the app through a forwarder on its declared port.')
+    return '\n'.join(lines)
+
+
 def run(args, *, run_request=None, opener=None):
     result = build(args, run_request=run_request, opener=opener)
     if result.get('phase') in ('done', 'failed') and not result.get('remembered'):
@@ -233,8 +290,15 @@ def build(args, *, run_request=None, opener=None):
         config = json.loads(Path(args.config).read_text())
         # Timestamp attempts of one issue share a controller-owned ledger.
         config['budget_file'] = str(Path(config.get('budget_file', out.parent / 'request-budget.json')).resolve())
+        text = Path(args.request).read_text()
+        recorded = out / 'engine' / 'record.json'
+        if recorded.exists() and 'request' in json.loads(recorded.read_text()):
+            text = json.loads(recorded.read_text())['request']  # a resumed run keeps the request it started with
+        else:
+            contract = runtime_contract(args.repo, getattr(args, 'runtime_directory', None))
+            text = text + ('\n\n' + contract if contract else '')
         record = (run_request or engine.run_request)(
-            Path(args.request).read_text(), out / 'repo', out / 'engine', config=config,
+            text, out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),
             client_for=client_for,
             run_steps=engine.queue_runner(getattr(args, 'state', None) or str(out / 'state'), args.environment_store), add_dependencies=True,

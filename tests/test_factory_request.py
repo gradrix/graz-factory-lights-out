@@ -89,6 +89,34 @@ class IssueToPR(unittest.TestCase):
             return record
         return run_request
 
+    def test_the_owner_runtime_grant_is_told_to_the_build_without_secret_values(self):
+        grants = self.root / 'grants'
+        grants.mkdir(mode=0o700)
+        data = self.root / 'metadata'
+        data.mkdir()
+        (data / 'catalog.json').write_text(json.dumps({'schema_version': 1, 'hosts': [{'name': 'node-1', 'groups': ['web']}]}))
+        env = self.root / 'control.env'
+        env.write_text('CATALOG_PATH=/run/gflo/catalog.json\nFORGEJO_READ_TOKEN=tok-very-secret\nAPI_KEY=k-secret\n')
+        env.chmod(0o600)
+        grant = grants / 'o-r.json'
+        grant.write_text(json.dumps({'repo': 'o/r', 'name': 'r', 'network': 'gflo-r-runtime', 'env_file': str(env),
+                                     'mounts': [{'source': str(data), 'target': '/run/gflo'}]}))
+        grant.chmod(0o600)
+        args = self.args()
+        args.runtime_directory = str(grants)
+        request.run(args, run_request=self.fake_engine(), opener=self.pr)
+        text = self.seen['text']
+        self.assertTrue(text.startswith('Add a line two.'))
+        self.assertIn('CATALOG_PATH=/run/gflo/catalog.json', text)
+        self.assertIn('FORGEJO_READ_TOKEN: a secret', text)
+        self.assertIn('API_KEY: a secret', text)
+        self.assertIn('/run/gflo/catalog.json, JSON shaped like: {"schema_version": "int", "hosts": [{"name": "str", "groups": ["str"]}]}', text)
+        for secret in ('tok-very-secret', 'k-secret', 'node-1'):
+            self.assertNotIn(secret, text)  # names and shapes only: no secret and no catalog data
+        grant.chmod(0o644)  # a grant that is not private is refused by the deploy; the build is told nothing from it
+        self.assertEqual(request.runtime_contract('o/r', grants), '')
+        self.assertEqual(request.runtime_contract('o/other', grants), '')
+
     def test_a_delivered_request_becomes_a_branch_of_main_and_one_pull_request(self):
         result = request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
         self.assertEqual((result['phase'], result['pr']), ('done', 'https://forge/pr/1'))
