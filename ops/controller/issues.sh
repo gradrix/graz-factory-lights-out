@@ -602,15 +602,18 @@ handle() {  # REPO ISSUE_JSON
 }
 
 YIELD=0
-if [ "${1:-}" = --intervention ]; then  # REPO N TEXT: a hand action on an issue, for the rescue counter
-  shift; known=$(cat "$INTERVENTIONS_FILE" 2>/dev/null || echo '{}')
+hand_action() {  # REPO N: one more recorded hand action on the issue
+  local known; known=$(cat "$INTERVENTIONS_FILE" 2>/dev/null || echo '{}')
   mkdir -p "$(dirname "$INTERVENTIONS_FILE")"
   jq -c --arg i "$1#$2" '.[$i].hand = ((.[$i].hand // 0) + 1)' <<<"$known" > "$INTERVENTIONS_FILE.new" && mv "$INTERVENTIONS_FILE.new" "$INTERVENTIONS_FILE"
-  ROUND=1; log "$1#$2 intervention: $3"; exit 0
+}
+if [ "${1:-}" = --intervention ]; then  # REPO N TEXT: a hand action on an issue, for the rescue counter
+  shift; hand_action "$1" "$2"; ROUND=1; log "$1#$2 intervention: $3"; exit 0
 fi
-if [ "${1:-}" = --finish ]; then
+if [ "${1:-}" = --finish ]; then  # by hand: a release the loop did not finish; its outcome is an event and an intervention
   shift
-  finish "$@"
+  out=$(finish "$@"); echo "$out"
+  hand_action "$1" "$2"; ROUND=1; log "$1#$2 ${out:-nothing} (released by hand with --finish)"
   exit 0
 fi
 

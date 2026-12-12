@@ -783,6 +783,11 @@ class IssueLoop(unittest.TestCase):
         rounds, events = self.shipped()
         self.assertEqual(rounds[-1]['interventions'], {'o/lab#7': 2})
         self.assertEqual([e['text'] for e in events], ['intervention: deployed by hand'] * 2)
+        done = subprocess.run(['bash', str(LOOP), '--finish', 'o/lab', '7', 'T', 'link', 'https://git.example/pr/3', '/run/x', 'abc', '1'],
+                              env=env, capture_output=True, text=True, timeout=60)
+        rounds, events = self.shipped()
+        self.assertEqual(rounds[-1]['interventions'], {'o/lab#7': 3})  # a hand release is a rescue too
+        self.assertTrue(events[-1]['text'].endswith('(released by hand with --finish)'), events)
 
     def building(self, run_id):
         return {'user': {'login': 'factory'}, 'body': f'<!-- gflo:building -->\nGot it.\n\n<sub>GFLO factory · run `{run_id}`</sub>'}
