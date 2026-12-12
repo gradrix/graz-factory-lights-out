@@ -1,5 +1,5 @@
 {
- "about": "Image service settings (decision 019). models: each entry is a model the service can load (files under the models directory, fetched by `launch.py fetch`; family picks the loader in generator.py); presets are per model: steps and CFG as the model card recommends. sizes: WIDTHxHEIGHT choices, limited per model by max_pixels. upscale: Real-ESRGAN x4plus (BSD-3-Clause, spandrel loader) in one or two passes to the chosen long edge, optionally followed by a tiled low-strength Z-Image-Turbo img2img pass that adds real detail.",
+ "about": "Image service settings (decision 019). models: each entry is a model the service can load (files under the models directory, fetched by `launch.py fetch`; family picks the loader in generator.py); presets are per model: steps and CFG as the model card recommends. sizes: WIDTHxHEIGHT choices, limited per model by max_pixels. upscale: Real-ESRGAN x4plus (BSD-3-Clause, spandrel loader) in one or two passes to the chosen long edge.",
  "default_model": "qwen-omni",
  "models": {
   "qwen-omni": {
@@ -173,15 +173,6 @@
    5120,
    7680
   ],
-  "default_target": 3840,
-  "refine": {
-   "model": "z-image-turbo",
-   "label": "Z-Image-Turbo detail pass",
-   "steps": 9,
-   "max_strength": 0.5,
-   "default_strength": 0.25,
-   "tile": 1024,
-   "overlap": 128
-  }
+  "default_target": 3840
  }
 }

@@ -1,8 +1,9 @@
 """The image models and the upscaler, loaded for a lease and unloaded before it ends. Modes: generate (text), edit (a reference
 image and an instruction), upscale. Families (presets.json `models`): qwen21 (Qwen-Image-2.1 GGUF with the Turbo LoRA, CPU
 offload because the text encoder and transformer do not fit together), zimage (Z-Image Turbo and base, resident on the GPU),
-flux2klein (FLUX.2 klein 4B, resident). Upscale: Real-ESRGAN x4plus in one or two passes to the chosen long edge, then
-optionally a tiled low-strength Z-Image-Turbo img2img pass ("detail pass") that adds real detail the GAN cannot invent.
+flux2klein (FLUX.2 klein 4B, resident). Upscale: Real-ESRGAN x4plus in one or two passes to the chosen long edge. (A tiled
+low-strength Z-Image-Turbo img2img "detail pass" was built and measured 2026-12-12: at 0.25 and 0.5 it made fur softer than plain
+Real-ESRGAN, so it was removed; see decision 019.)
 
 Imported only inside the image (torch, diffusers, gguf, peft); service.py and its tests never import it. One model is held at a
 time: asking for another frees the first. `unload` drops everything before the GPU lease is released, so the router and the
@@ -32,12 +33,11 @@ class Generator:
     def __init__(self, presets, models_dir):
         self.presets, self.root = presets, Path(models_dir)
         self.name, self.pipe = None, None
-        self.refiner = None
         self.upscaler = None
 
     # ------------------------------------------------------------ loading
     def _free(self):
-        self.name = self.pipe = self.refiner = None
+        self.name = self.pipe = None
         gc.collect()
         try:
             import torch
@@ -50,7 +50,6 @@ class Generator:
         if self.name == name and self.pipe is not None:
             return
         self._free()
-        self.refiner = None
         spec = self.presets['models'][name]
         import torch
         folder = self.root / spec['dir']
@@ -80,11 +79,11 @@ class Generator:
     def generate(self, job, preset, check, source=None):
         """PNG bytes. `check` raises when the GPU lease was lost (called every denoising step or tile)."""
         if job.get('mode') == 'upscale':
-            result = self._upscale(source, job['upscale'], job.get('prompt'), job['seed'], check)
+            result = self._upscale(source, job['upscale'], check)
         else:
             result = self._draw(job, preset, check, source)
             if job.get('upscale'):
-                result = self._upscale(result, job['upscale'], job['prompt'] if job['mode'] == 'generate' else '', job['seed'], check)
+                result = self._upscale(result, job['upscale'], check)
         return result
 
     def _draw(self, job, preset, check, source):
@@ -152,7 +151,7 @@ class Generator:
                 check()
         return out
 
-    def _upscale(self, source, options, prompt, seed, check):
+    def _upscale(self, source, options, check):
         from PIL import Image
         up, target = self.presets['upscale'], options['target']
         image = Image.open(io.BytesIO(source)) if isinstance(source, bytes) else source
@@ -172,63 +171,9 @@ class Generator:
         if max(image.size) * 4 < target:  # a second pass: x4 again from the first result resized to a quarter of the target
             result = Image.fromarray(self._esrgan(fit(result, max(target // 4, 256)), check))
         result = fit(result, target)
-        if options.get('refine'):
-            result = self._refine(result, options['refine'], prompt, seed, check)
         buffer = io.BytesIO()
         result.save(buffer, format='PNG')
         return buffer.getvalue()
-
-    def _refine(self, image, strength, prompt, seed, check):
-        """A tiled img2img pass at low strength over the upscaled image: each tile is redrawn a little by Z-Image-Turbo, tiles blend
-        in their overlaps. The prompt of a generated image steers it; an edited or uploaded one gets a neutral photo prompt."""
-        import numpy as np
-        import torch
-        cfg = self.presets['upscale']['refine']
-        self.upscaler = None  # Real-ESRGAN is done; its VRAM goes to the refiner
-        gc.collect()
-        torch.cuda.empty_cache()
-        if self.refiner is None:
-            from diffusers import ZImageImg2ImgPipeline
-            self.refiner = ZImageImg2ImgPipeline.from_pretrained(str(self.root / self.presets['models'][cfg['model']]['dir']),
-                                                                 torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')
-            self.refiner.set_progress_bar_config(disable=True)
-        vram('refiner ready')
-        from PIL import Image
-        width, height, tile, overlap = image.width, image.height, cfg['tile'], cfg['overlap']
-        source = np.asarray(image.convert('RGB')).astype('float32')
-        total, weight = np.zeros_like(source), np.zeros((height, width, 1), dtype='float32')
-
-        def starts(size):
-            if size <= tile:
-                return [0]
-            step = tile - overlap
-            positions = list(range(0, size - tile, step)) + [size - tile]
-            return positions
-
-        def ramp(n, inner_start, inner_end):
-            """1 across the tile, falling to near 0 over the overlap on the sides that touch another tile (not on the image edge)."""
-            w = np.ones(n, dtype='float32')
-            if inner_start:
-                w[:overlap] = np.linspace(0.02, 1, overlap)
-            if inner_end:
-                w[-overlap:] = np.minimum(w[-overlap:], np.linspace(1, 0.02, overlap))
-            return w
-
-        began = time.time()
-        for y0 in starts(height):
-            for x0 in starts(width):
-                th, tw = min(tile, height - y0), min(tile, width - x0)
-                crop = Image.fromarray(source[y0:y0 + th, x0:x0 + tw].astype('uint8'))
-                out = self.refiner(prompt=prompt or 'a sharp, highly detailed, high resolution photograph', image=crop, strength=strength,
-                                   num_inference_steps=cfg['steps'], guidance_scale=0.0, height=th, width=tw,
-                                   generator=torch.Generator('cpu').manual_seed(seed)).images[0]
-                log(f'detail tile {x0},{y0} {tw}x{th} done at {time.time() - began:.0f}s, {torch.cuda.memory_allocated() / 2 ** 30:.1f} GB allocated')
-                piece = np.asarray(out.convert('RGB')).astype('float32')
-                feather = (ramp(th, y0 > 0, y0 + th < height)[:, None] * ramp(tw, x0 > 0, x0 + tw < width)[None, :])[..., None]
-                total[y0:y0 + th, x0:x0 + tw] += piece * feather
-                weight[y0:y0 + th, x0:x0 + tw] += feather
-                check()
-        return Image.fromarray((total / weight).round().clip(0, 255).astype('uint8'))
 
     def thumbnail(self, png, edge=640):
         from PIL import Image
@@ -239,6 +184,5 @@ class Generator:
         return buffer.getvalue()
 
     def unload(self):
-        self.refiner = None
         self.upscaler = None
         self._free()

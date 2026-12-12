@@ -484,20 +484,20 @@ class Models(Base):
         self.assertEqual(self.service.submit({'prompt': 'a fox', 'size': '2048x2048', 'model': 'z-image-turbo'})['size'], '2048x2048')
 
     def test_upscale_is_an_option_of_a_generate_or_edit_job_and_validated(self):
-        job = self.done(self.service.submit({'prompt': 'a fox', 'upscale': {'target': 7680, 'refine': 0.3}})['id'])
-        self.assertEqual(job['upscale'], {'target': 7680, 'refine': 0.3})
-        self.assertEqual(self.generator.jobs_seen[-1]['upscale'], {'target': 7680, 'refine': 0.3})
+        job = self.done(self.service.submit({'prompt': 'a fox', 'upscale': {'target': 7680}})['id'])
+        self.assertEqual(job['upscale'], {'target': 7680})
+        self.assertEqual(self.generator.jobs_seen[-1]['upscale'], {'target': 7680})
         text = self.immich.descriptions[-1][1]
         self.assertIn('Made with Qwen-Image-2.1', text)
-        self.assertIn('Upscaled to 7680 px on the long edge with Real-ESRGAN x4plus, then a Z-Image-Turbo detail pass at strength 0.3', text)
+        self.assertIn('Upscaled to 7680 px on the long edge with Real-ESRGAN x4plus', text)
         plain = self.done(self.service.submit({'prompt': 'a fox'})['id'])
         self.assertIsNone(plain['upscale'])
         self.assertNotIn('Upscaled', self.immich.descriptions[-1][1])
         only = self.done(self.service.submit({'mode': 'upscale', 'source': {'job': plain['id']}, 'upscale': {'target': 2560}})['id'])
-        self.assertEqual(only['upscale'], {'target': 2560, 'refine': 0.0})
-        for bad in ({'target': 1234}, {'target': '3840'}, {'refine': 0.9}, {'refine': 0.01}, {'refine': -0.1}, {'refine': 'x'}, {'refine': True}):
+        self.assertEqual(only['upscale'], {'target': 2560})
+        for bad in ({'target': 1234}, {'target': '3840'}, {'target': True}, {'target': None, 'x': 1}):
             with self.assertRaises(service.Refused, msg=str(bad)):
-                self.service.submit({'prompt': 'a fox', 'upscale': {'target': 3840, **bad}})
+                self.service.submit({'prompt': 'a fox', 'upscale': bad})
 
     def test_a_small_thumbnail_is_kept_served_and_removed_with_the_result(self):
         job = self.done(self.service.submit({'prompt': 'a fox'})['id'])
@@ -673,7 +673,6 @@ class Startup(unittest.TestCase):
             broken(sizes=['1024x1024; rm'], default_size='1024x1024; rm')
             broken(sizes=['1000x1000'], default_size='1000x1000')  # not a multiple of 16
             broken(upscale={**data['upscale'], 'targets': [3840, 99999], 'default_target': 3840})
-            broken(upscale={**data['upscale'], 'refine': {**data['upscale']['refine'], 'model': 'qwen-omni'}})
 
 
 if __name__ == '__main__':

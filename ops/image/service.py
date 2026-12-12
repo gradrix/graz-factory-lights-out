@@ -16,8 +16,7 @@ HTTP (all JSON except / and the image bytes):
   GET  /api/presets           presets and sizes GET /api/jobs          newest first (the last 50)
   POST /api/generate          {mode?, prompt, model?, preset?, size?, seed?, steps?, cfg?, negative?, upscale?, source?} -> 202 {id, ...};
                               mode generate (default), edit (prompt + source) or upscale (source); source is {"job": ID} or
-                              {"upload": ID}; model is a key of presets.json `models`; upscale is {target, refine} (long edge in px,
-                              detail pass strength) and is also applied to a generate or edit result when present
+                              {"upload": ID}; model is a key of presets.json `models`; upscale is {target} (long edge in px) and is also applied to a generate or edit result when present
   POST /api/upload            the image bytes (image/png, jpeg or webp, up to 25 MB) -> 201 {"upload": ID}
   GET  /api/jobs/ID           one job           GET /api/jobs/ID/image the PNG (kept for the last 50 jobs), /thumb a small JPEG
   POST /api/jobs/ID/retry     upload again after `upload_failed`
@@ -122,12 +121,10 @@ def describe(job, presets):
         if negative.strip():
             line += f' · negative prompt: {negative.strip()}'
         lines.append(line)
-    options = job.get('upscale') or ({'target': 3840, 'refine': 0} if mode == 'upscale' else None)
+    options = job.get('upscale') or ({'target': 3840} if mode == 'upscale' else None)
     if options:
         up = presets['upscale']
         line = f'Upscaled to {options["target"]} px on the long edge with {up["label"]}'
-        if options.get('refine'):
-            line += f', then a {up["refine"]["label"]} at strength {options["refine"]}'
         lines.append(line)
     source = job.get('source')
     if source and 'job' in source:
@@ -157,8 +154,6 @@ def load_presets(path=None):
     up = data['upscale']
     if not (up.get('weights') and up.get('targets') and all(isinstance(t, int) and 512 <= t <= 16384 for t in up['targets']) and up.get('default_target') in up['targets']):
         raise ValueError('upscale: weights, targets (512-16384) and a default_target from them are required')
-    if up['refine']['model'] not in data['models'] or data['models'][up['refine']['model']]['family'] != 'zimage':
-        raise ValueError('upscale.refine.model must be a Z-Image model')
     if data['default_size'] not in data['sizes']:
         raise ValueError('default size is not listed')
     return data
@@ -359,7 +354,7 @@ class Service:
         return data, {kind: key}, prompt
 
     def _upscale_options(self, raw, required):
-        """{'target': long edge in px, 'refine': 0 or the detail pass strength}, or None when the job is not upscaled."""
+        """{'target': long edge in px}, or None when the job is not upscaled."""
         up = self.presets['upscale']
         if not raw and not required:
             return None
@@ -367,10 +362,7 @@ class Service:
         target = raw.get('target', up['default_target'])
         if target not in up['targets']:
             raise Refused(f'the upscale size must be one of {up["targets"]}')
-        refine = raw.get('refine') or 0
-        if isinstance(refine, bool) or not isinstance(refine, (int, float)) or not (refine == 0 or 0.05 <= refine <= up['refine']['max_strength']):
-            raise Refused(f'the detail strength must be 0 (off) or 0.05 to {up["refine"]["max_strength"]}')
-        return {'target': target, 'refine': round(float(refine), 2)}
+        return {'target': target}
 
     def submit(self, body):
         mode = body.get('mode') or 'generate'

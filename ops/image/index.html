@@ -94,11 +94,8 @@
     </div>
     <div id="upscale-box">
       <label class="check" id="upscale-check"><input type="checkbox" id="upscale-on"> Upscale the result (Real-ESRGAN)</label>
-      <div id="upscale-opts" class="row" style="grid-template-columns:1fr 1fr">
-        <label>Long edge<select id="target"></select></label>
-        <label>Detail pass: <output id="refine-value">off</output><input id="refine" type="range" min="0" max="0.5" step="0.05" value="0"></label>
-      </div>
-      <p class="hint" id="upscale-note"></p>
+      <div id="upscale-opts"><label>Long edge<select id="target"></select></label></div>
+      <p class="hint" id="upscale-note">Real-ESRGAN x4plus, one or two passes (photographic detail; it can leave slight halos on hard edges).</p>
     </div>
     <button id="go" type="submit">Generate</button>
     <div id="msg" role="status" aria-live="polite"></div>
@@ -152,7 +149,6 @@ function fillPresets() {
 }
 $('model').onchange = fillPresets;
 $('preset').onchange = fillPresets;
-$('refine').oninput = () => { $('refine-value').textContent = Number($('refine').value) === 0 ? 'off' : $('refine').value; };
 $('upscale-on').onchange = () => setMode(mode);
 
 function setMode(next) {
@@ -224,7 +220,7 @@ function render(jobs) {
     const state = document.createElement('div');
     state.className = 'state' + (job.state === 'failed' || job.state === 'upload_failed' ? ' failed' : '');
     const model = job.model && presets && presets.models[job.model] ? presets.models[job.model].label.replace(/ \(.*$/, '') : null;
-    const up = job.upscale ? 'upscale ' + job.upscale.target + (job.upscale.refine ? ' + detail ' + job.upscale.refine : '') : null;
+    const up = job.upscale ? 'upscale ' + job.upscale.target : null;
     const settings = [model, job.preset, job.size, job.steps ? job.steps + ' steps' : null, job.mode === 'upscale' ? null : 'seed ' + job.seed, job.mode === 'upscale' ? null : up].filter(Boolean).join(' · ');
     state.textContent = (STATES[job.state] || job.state) + (settings ? ' · ' + settings : '') + (job.error ? ' · ' + (job.error.length > 200 ? job.error.slice(0, 200) + '…' : job.error) : '');
     state.title = job.error || job.warning || '';
@@ -283,7 +279,7 @@ $('form').addEventListener('submit', async (event) => {
       if (text !== '') { body[field] = Number(text); if (Number.isNaN(body[field])) throw new Error('The ' + field + ' must be a number.'); }
     }
     if ($('negative').value.trim()) body.negative = $('negative').value;
-    if (mode === 'upscale' || $('upscale-on').checked) body.upscale = {target: Number($('target').value), refine: Number($('refine').value)};
+    if (mode === 'upscale' || $('upscale-on').checked) body.upscale = {target: Number($('target').value)};
     if (mode !== 'upscale') {
       body.prompt = $('prompt').value;
       if (!body.prompt.trim()) throw new Error(mode === 'edit' ? 'Describe the change you want.' : 'A prompt is required.');
@@ -313,9 +309,6 @@ $('form').addEventListener('submit', async (event) => {
   presets = await api('/api/presets');
   const up = presets.upscale;
   for (const t of up.targets) $('target').add(new Option((t === 2560 ? '2.5K' : t === 3840 ? '4K' : t === 5120 ? '5K' : t === 7680 ? '8K' : '') + ' (' + t + ' px)', t, false, t === up.default_target));
-  $('refine').max = up.refine.max_strength;
-  $('refine').value = 0;
-  $('upscale-note').textContent = 'Real-ESRGAN x4plus, one or two passes. The detail pass redraws the result in tiles with ' + up.refine.label.replace(' detail pass', '') + ' to add texture; above 0.3 it starts changing fine details.';
   setMode('generate');
   poll();
 })();
