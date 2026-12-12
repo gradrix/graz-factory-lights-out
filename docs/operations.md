@@ -382,7 +382,8 @@ branch, and every repair still ends with the independent E2E gate. All model cal
 the existing wall deadline and invocation budget.
 
 `request_budget: {max_calls: 140, seconds: 5400}` and `budget_file` configure a persistent cross-process ledger.
-Automatic attempts for the same issue/owner-message generation share that file and its invocation cap; the wall
+Automatic attempts for the same issue/owner-message generation share that file and its invocation cap; the cap counts hosted
+(`codex:`) calls only, local calls are recorded but never refused; the wall
 deadline counts per attempt (`budget_attempt`, the run id, set by the issue loop; 2026-12-12: a shared 1.5 h deadline
 made every retry after one long attempt die at once). Reservations are made before a
 model execution, so interrupted calls consume an invocation; unreported usage remains unknown. One hosted CLI

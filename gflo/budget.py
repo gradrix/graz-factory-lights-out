@@ -14,6 +14,10 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+def hosted(model):
+    return str(model or '').startswith('codex:')
+
+
 class Budget:
     def __init__(self, path, *, max_calls=300, seconds=5400, attempt=None):
         """`attempt` (a run id): the wall deadline counts per attempt, the invocation cap across all attempts that
@@ -62,7 +66,9 @@ class Budget:
         with self.locked() as data:
             if time.time() >= self._deadline(data):
                 raise BudgetExceeded('request wall deadline exhausted')
-            if len(data['calls']) >= data['max_calls']:
+            # The cap limits hosted spending: local calls are recorded but never refused (2026-12-12: control-plane#1's
+            # owner round had spent 250 of 300 on the local model, so its next attempt would have died on the cap).
+            if hosted(model) and sum(hosted(c.get('model')) for c in data['calls']) >= data['max_calls']:
                 raise BudgetExceeded('request model invocation budget exhausted')
             index = len(data['calls'])
             data['calls'].append({'model': model, 'started': time.time(), 'usage': None, 'status': 'incomplete'})

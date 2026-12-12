@@ -11,10 +11,11 @@ class BudgetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'budget.json'
             first = Budget(path, max_calls=1, seconds=100)
-            call = first.reserve('hosted')
+            call = first.reserve('codex:hosted')
             first.finish(call, None, 'transport failed')
             with self.assertRaises(BudgetExceeded):
-                Budget(path, max_calls=99, seconds=999).reserve('local')
+                Budget(path, max_calls=99, seconds=999).reserve('codex:other')
+            Budget(path, max_calls=99, seconds=999).reserve('local')  # local calls are never refused
             data = json.loads(path.read_text())
             self.assertIsNone(data['calls'][0]['usage'])
             self.assertEqual(data['max_calls'], 1)
@@ -47,15 +48,17 @@ class BudgetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'budget.json'
             first = Budget(path, max_calls=3, seconds=.03, attempt='o-r-1/100')
-            first.reserve('m')
+            first.reserve('local-m')
             time.sleep(.05)
             with self.assertRaises(BudgetExceeded):
                 first.remaining()  # the first attempt ran out of time
             second = Budget(path, max_calls=3, seconds=100, attempt='o-r-1/200')
             self.assertGreater(second.remaining(), 50)  # a retry gets its own time
-            second.reserve('m'); second.reserve('m')
+            second.reserve('codex:m'); second.reserve('codex:m'); second.reserve('codex:m')
             with self.assertRaisesRegex(BudgetExceeded, 'invocation'):
-                second.reserve('m')  # but not more calls: the cap is shared by the attempts
+                second.reserve('codex:m')  # but not more hosted calls: the cap is shared by the attempts
+            for _ in range(5):
+                second.reserve('qwen-local')  # local calls are recorded, never refused
             with self.assertRaises(BudgetExceeded):
                 Budget(path, seconds=100, attempt='o-r-1/100').remaining()  # a resumed attempt keeps its deadline
             config = {'budget_file': str(path), 'budget_attempt': 'o-r-1/300', 'request_budget': {'seconds': 100}}
@@ -74,10 +77,13 @@ class BudgetTests(unittest.TestCase):
                 return {'text':'{}', 'usage':None, 'status':'done'}
             hosted = HostedClient(dict(config, mode='hybrid', model='codex:test'), launcher=launch)
             hosted.request('/v1/chat/completions', {'model':'codex:test', 'messages':[]})
+            hosted.request('/v1/chat/completions', {'model':'codex:test', 'messages':[]})
             with self.assertRaises(BudgetExceeded):
-                worker.request('/v1/chat/completions', {'model':'local'})
+                hosted.request('/v1/chat/completions', {'model':'codex:test', 'messages':[]})
+            with patch.object(worker, '_request', return_value={'usage':{'total_tokens':4}}):
+                worker.request('/v1/chat/completions', {'model':'local'})  # the shared ledger never stops local calls
             data = json.loads(Path(config['budget_file']).read_text())
-            self.assertEqual([c['model'] for c in data['calls']], ['local','codex:test'])
+            self.assertEqual([c['model'] for c in data['calls']], ['local','codex:test','codex:test','local'])
             self.assertIsNone(data['calls'][1]['usage'])
 
     def test_codex_worker_leaves_acceptance_to_factory_and_preserves_frozen_environment(self):
