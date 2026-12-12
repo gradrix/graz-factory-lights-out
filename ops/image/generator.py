@@ -19,6 +19,11 @@ def log(message):
     print(f'generator: {message}', file=sys.stderr, flush=True)
 
 
+def vram(label):
+    import torch
+    log(f'{label}: {torch.cuda.memory_allocated() / 2 ** 30:.1f} GB allocated, {torch.cuda.memory_reserved() / 2 ** 30:.1f} GB reserved')
+
+
 def round16(value):
     return max(16, int(round(value / 16)) * 16)
 
@@ -69,6 +74,7 @@ class Generator:
             pipe = Flux2KleinPipeline.from_pretrained(str(folder), torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')
         pipe.set_progress_bar_config(disable=True)
         self.name, self.pipe = name, pipe
+        vram(f'{name} loaded')
 
     # ------------------------------------------------------------ the three modes
     def generate(self, job, preset, check, source=None):
@@ -168,6 +174,7 @@ class Generator:
         began = time.time()
         result = Image.fromarray(self._esrgan(image, check))
         log(f'Real-ESRGAN pass 1 to {result.width}x{result.height} in {time.time() - began:.0f}s')
+        vram('after Real-ESRGAN')
         if max(image.size) * 4 < target:  # a second pass: x4 again from the first result resized to a quarter of the target
             result = Image.fromarray(self._esrgan(fit(result, max(target // 4, 256)), check))
         result = fit(result, target)
@@ -191,6 +198,7 @@ class Generator:
             self.refiner = ZImageImg2ImgPipeline.from_pretrained(str(self.root / self.presets['models'][cfg['model']]['dir']),
                                                                  torch_dtype=torch.bfloat16, local_files_only=True).to('cuda')
             self.refiner.set_progress_bar_config(disable=True)
+        vram('refiner ready')
         from PIL import Image
         width, height, tile, overlap = image.width, image.height, cfg['tile'], cfg['overlap']
         source = np.asarray(image.convert('RGB')).astype('float32')
