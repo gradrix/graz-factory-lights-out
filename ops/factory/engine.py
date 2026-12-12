@@ -771,7 +771,12 @@ def queue_runner(state, environment_store):
         budget = Budget.from_config(json.loads(Path(coder_config).read_text()))
         process = subprocess.Popen(command, cwd=HERE.parents[1], start_new_session=True)
         try:
-            process.wait(timeout=budget.remaining() if budget else None)
+            while True:  # the deadline moves on while the GPU lease is paused (gflo/budget.py), so it is re-read: a wait
+                try:  # fixed at the start killed gflo#2's queue on a deadline that had moved (2026-12-12)
+                    process.wait(timeout=min(budget.remaining(), 60) if budget else None)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue  # remaining() raises BudgetExceeded once the deadline has really passed
         except BaseException:
             os.killpg(process.pid, signal.SIGTERM)
             try:

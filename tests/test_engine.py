@@ -625,3 +625,42 @@ class Engine(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class QueueRunnerWait(unittest.TestCase):
+    def test_the_queue_wait_follows_a_deadline_that_moves_and_stops_when_it_has_really_passed(self):
+        from gflo.budget import BudgetExceeded
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, config = Path(tmp) / 'spec.json', Path(tmp) / 'coder.json'
+            spec.write_text(json.dumps({'steps': [{'id': 'a'}]})); config.write_text('{}')
+            class Process:
+                pid = 4242
+                def __init__(self, finish_after):
+                    self.waits, self.finish_after = [], finish_after
+                    self.killed = False
+                def wait(self, timeout=None):
+                    self.waits.append(timeout)
+                    if len(self.waits) <= self.finish_after and not self.killed:
+                        raise subprocess.TimeoutExpired('queue', timeout)
+                    return 0
+            class Budget:  # the first wait's deadline passes, then a GPU pause moves it on
+                def __init__(self, left):
+                    self.left = iter(left)
+                def remaining(self):
+                    left = next(self.left)
+                    if left <= 0:
+                        raise BudgetExceeded('request wall deadline exhausted')
+                    return left
+            for finish_after, left, outcome in ((2, [5, 300, 300], 'done'), (5, [5, 3, 0], BudgetExceeded)):
+                process = Process(finish_after)
+                with mock.patch.object(engine.subprocess, 'Popen', return_value=process), \
+                     mock.patch('gflo.budget.Budget.from_config', return_value=Budget(left)), mock.patch('os.killpg', side_effect=lambda *a: setattr(process, 'killed', True)) as kill:
+                    run = engine.queue_runner(tmp, tmp)
+                    if outcome == 'done':
+                        self.assertEqual(run(spec, Path(tmp) / 'out', config)['steps'], 1)
+                        self.assertEqual(process.waits[:2], [5, 60])  # re-read, and never longer than a minute
+                        kill.assert_not_called()
+                    else:
+                        with self.assertRaises(BudgetExceeded):
+                            run(spec, Path(tmp) / 'out', config)
+                        kill.assert_called()
