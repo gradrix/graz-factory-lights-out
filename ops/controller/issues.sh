@@ -374,6 +374,23 @@ autoretry() {  # REPO N COMMENTS WHAT DETAILS: another attempt on its own (owner
   comment "$1" "$2" retry "$4 I'm trying again on my own with a different approach (attempt $((used + 2)) of $((AUTO_ATTEMPTS + 1))). What failed:"$'\n\n```\n'"$(tail -c 3000 <<<"$5")"$'\n```' || return 0
   log "$1#$2 trying again on its own ($((used + 2)) of $((AUTO_ATTEMPTS + 1)))"
 }
+# Live exploration (unit 30 slice B, decision 008): before a deployed change is called done, explore.py uses the live
+# app (Playwright on the rig, read-only) and judges it against the request. Gaps start another build on their own with
+# the findings in its request, at most GFLO_EXPLORE_ROUNDS times since the owner last wrote; then the issue is stuck.
+EXPLORE_ROUNDS=${GFLO_EXPLORE_ROUNDS:-2}
+explore_rounds() { jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "explore")] | length' <<<"$1"; }
+explored() {  # REPO N DIR URL → running | ok | gaps | error; starts the exploration the first time
+  local st sha hold=""
+  st=$(rig "if [ -s $3/explore/explore.json ]; then jq -r .verdict $3/explore/explore.json; elif kill -0 \$(cat $3/explore.pid 2>/dev/null) 2>/dev/null; then echo running; elif [ -e $3/explore.pid ]; then echo error; else echo none; fi") || { echo running; return 0; }
+  [ "$st" = none ] || { echo "$st"; return 0; }
+  [[ $4 =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] || { echo error; return 0; }
+  sha=$(code_on_rig) || { echo error; return 0; }
+  [ "$LEASED" != 1 ] || hold="$LEASE run --name explore:${1//\//-}-$2 --class factory --"
+  rig "mkdir -p $3/explore && cd ~/gflo-mm/$sha && { nohup $hold python3 ops/factory/explore.py run --url $4 --request $3/request.txt --record $3/engine/record.json --config $3/config.json --out $3/explore > $3/explore/log 2>&1 < /dev/null & echo \$! > $3/explore.pid; }" \
+    || { echo error; return 0; }
+  log "$1#$2 exploring $4" >&2
+  echo running
+}
 tried() { local used; used=$(retries "$1"); [ "$used" -gt 0 ] && echo " I tried $((used + 1)) times on my own; what each attempt ran into is above." || true; }
 
 change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in the background on the rig (unit 23c)
@@ -382,7 +399,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   local repo=$1 n=$2 it=$3 comments=$4 title=$5 link=$6 target=${7:-$1} id dir sha text out status alive record outcome pr where=""
   # The latest build still without an outcome (no reply or stuck after its note), whatever the owner said since: a
   # comment during a build must not start a second one (QA 23c F1).
-  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck" or .kind == "retry")] | length) > 0
+  id=$(jq -r '([.[].kind] | rindex("building")) as $b | if $b == null or ([.[$b + 1:][] | select(.kind == "reply" or .kind == "stuck" or .kind == "retry" or .kind == "explore")] | length) > 0
     then empty else (.[$b].body | capture("run `(?<id>[^`]+)`").id // empty) end' <<<"$comments")
   # a reply to a "checks" note (CI failed or never ran on the factory's pull request) checks that pull request again before
   # building anew: the cause is often outside the change (a runner, a guard), and the build itself was accepted
@@ -397,7 +414,7 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   if [ -z "$id" ]; then
     id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
     sha=$(code_on_rig)
-    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or (.kind == "reply" and (.body | contains("Before building this, one question:")))) | (if .kind == "owner" then "Owner: " else "Factory clarification: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater requirements and clarifications:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
+    text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "explore" or (.kind == "reply" and (.body | contains("Before building this, one question:")))) | (if .kind == "owner" then "Owner: " elif .kind == "explore" then "Found when the factory used the live app (fix these): " else "Factory clarification: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater requirements and clarifications:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")
     # the last attempt the factory makes on its own gets its plan from the hybrid master (Codex on acer, in the background:
     # the master's plan is waited for, and a master that fails or times out leaves the plan to the local planner)
     local planned=0 attempt; attempt=$(( $(retries "$comments") + 1 ))
@@ -453,13 +470,35 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   case $outcome in
     delivered)
       pr=$(jq -r .pr <<<"$status")
-      local done; done=$(finish "$repo" "$n" "$title" "$link" "$pr" "$dir" "$(jq -r '.head // ""' <<<"$status")" \
-        "$(jq -r '.verification_version // 0' <<<"$status")")
+      # a release is done once: later rounds (while the live app is explored) do not merge, deploy or route again
+      local done; done=$(rig "cat $dir/released 2>/dev/null" 2>/dev/null) || done=""
+      if [ -z "$done" ]; then
+        done=$(finish "$repo" "$n" "$title" "$link" "$pr" "$dir" "$(jq -r '.head // ""' <<<"$status")" \
+          "$(jq -r '.verification_version // 0' <<<"$status")")
+        case $done in live\ *) ssh -o BatchMode=yes "$RIG" "cat > $dir/released" <<<"$done" || true ;; esac
+      fi
       case $done in
         live\ *)
-          comment "$repo" "$n" reply "Done: built, tested, merged and live at ${done#live }"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. I closed this issue; reopen it and reply if something should change." &&
+          local url=${done#live } ex report seen
+          ex=$(explored "$repo" "$n" "$dir" "$url")
+          [ "$ex" = running ] && { log "$repo#$n live at $url, exploring: running"; return 0; }
+          report=$(rig "cd ~/gflo-mm/$(code_on_rig) && python3 ops/factory/explore.py show $dir/explore" 2>/dev/null) || report=""
+          if [ "$ex" = gaps ]; then
+            local rounds; rounds=$(explore_rounds "$comments")
+            if [ "$rounds" -lt "$EXPLORE_ROUNDS" ]; then
+              comment "$repo" "$n" explore "It is live at $url, but when I used it I found gaps, so I'm building a fix on my own (round $((rounds + 1)) of $EXPLORE_ROUNDS):"$'\n\n'"$report" &&
+                log "$repo#$n explored $url: gaps, building a fix"
+              return 0
+            fi
+            comment "$repo" "$n" stuck "It is live at $url, but when I used it I still found gaps after $EXPLORE_ROUNDS rounds of fixes:"$'\n\n'"$report"$'\n\n'"Reply here with what matters most and I'll build it." && {
+              add_label "$repo" "$n" stuck; notify high "Needs you: $title" "The factory's change for $repo#$n is live but still has gaps." "$url"; }
+            log "$repo#$n explored $url: gaps remain"; return 0
+          fi
+          if [ "$ex" = ok ]; then seen="I used it in a browser and checked it against your request: ${report:-every criterion met}"
+          else seen="I could not check it in a browser this time (${report:-the exploration failed}); please look yourself."; fi
+          comment "$repo" "$n" reply "Done: built, tested, merged and live at $url"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"$seen"$'\n\n'"Pull request: $pr. Its checks passed, so the factory merged it on its own (topic \`$AUTOMERGE_TOPIC\`) and deployed it: staged without backing systems, then switched with an automatic rollback. I closed this issue; reopen it and reply if something should change." &&
             { notify default "Live: $title" "The factory built, merged and deployed $repo#$n." "${done#live }"; close_issue "$repo" "$n"; }
-          log "$repo#$n live ${done#live }"; return 0 ;;
+          log "$repo#$n live $url (explored: $ex)"; return 0 ;;
         applied\ *)
           comment "$repo" "$n" reply "Done: built, tested, merged and applied to the lab (${done#applied }) by $pr"$'\n\n'"$(jq -r .summary <<<"$record")"$'\n\n'"A dry run passed before the merge; after applying, every monitored target that was up stayed up and Forgejo, Grafana and Prometheus answered (decision 007). I closed this issue; reopen it and reply if something should change." &&
             { notify default "Applied: $title" "The factory changed the lab for $repo#$n; health checks passed." "$pr"; close_issue "$repo" "$n"; }

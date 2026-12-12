@@ -70,6 +70,11 @@ SSH = r'''#!/bin/sh
 for last; do :; done
 echo "$last" >> "$FAKE/rig.log"
 case "$last" in
+  *explore/explore.json*) cat "$FAKE/explore_state" 2>/dev/null || echo ok ;;
+  *"explore.py run"*) echo "$last" >> "$FAKE/explore_started" ;;
+  *"explore.py show"*) cat "$FAKE/explore_report" 2>/dev/null || echo "Every criterion met." ;;
+  *"/released 2>"*) cat "$FAKE/released$(echo "$last" | sed -E 's|.*cat ([^ ]*)/released.*|\1|' | tr / _)" 2>/dev/null ;;
+  *"cat > "*"/released") cat > "$FAKE/released$(echo "$last" | sed -E 's|.*cat > ([^ ]*)/released.*|\1|' | tr / _)" ;;
   *"test -x"*) [ -f "$FAKE/leased" ] && echo 1 ;;
   *"gpu-lease status"*) cat "$FAKE/holder" 2>/dev/null || echo '{"holder": null}' ;;
   *gflo.prom*) cat "$FAKE/unleased" 2>/dev/null ;;
@@ -384,6 +389,63 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/lab/issues/2/comments'].append({'user': {'login': 'o'}, 'body': 'try again'})
         self.run_loop()  # the owner's rebuild sees why the last deploy failed
         self.assertIn('Owner: try again', (self.fake / 'request.txt').read_text())
+
+    def live_service(self, n=1):
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'merge_commit_sha': 'merged-sha', 'state': 'closed', 'user': {'login': 'factory'},
+                                              'head': {'sha': 'abc'}, 'title': 't', 'created_at': old}
+        self.routes['repos/o/lab/contents/deploy.json'] = {'name': 'deploy.json'}
+        (self.fake / 'deploy').write_text('{"phase": "live", "commit":"merged-sha", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/health"}\ndead\n')
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
+
+    def test_a_live_service_is_explored_before_it_is_done_and_gaps_are_built_again_twice_then_stuck(self):
+        (self.fake / 'leased').write_text('')
+        self.issue(1, 'Control plane', 'Show every host.', ['factory', 'app'])
+        self.run_loop()
+        self.live_service()
+        (self.fake / 'explore_state').write_text('none\n')
+        calls = self.run_loop()  # live: the exploration starts, nothing said yet
+        self.assertEqual(self.kinds(calls, 1), [])
+        started = (self.fake / 'explore_started').read_text()
+        self.assertIn('explore.py run --url https://lab.ts.vpn.lmgx.site/ --request ', started)
+        self.assertIn('gpu-lease run --name explore:o-lab-1 --class factory --', started)
+        (self.fake / 'explore_state').write_text('running\n')
+        self.assertEqual(self.kinds(self.run_loop(), 1), [])
+        self.assertEqual((self.fake / 'route.log').read_text().count('add lab'), 1)  # released once, not every round
+        (self.fake / 'explore_state').write_text('gaps\n')
+        (self.fake / 'explore_report').write_text('- says it is not set up: "Set INVENTORY_PATH" (https://lab/)\n')
+        builds = lambda: sum('request.py run' in l for l in self.rig_log().splitlines())
+        before = builds()
+        for round_ in (1, 2):
+            calls = self.run_loop()  # gaps: said once, and a fix is built on its own with the findings in its request
+            self.assertEqual((self.kinds(calls, 1), self.pings(calls)), (['explore'], []))
+            self.assertIn(f'round {round_} of 2', self.posted(calls, 1)[0])
+            self.assertEqual(self.kinds(self.run_loop(), 1), ['building'])
+            self.assertEqual(builds(), before + round_)
+            self.assertIn('Found when the factory used the live app (fix these): ', (self.fake / 'request.txt').read_text())
+            self.assertIn('INVENTORY_PATH', (self.fake / 'request.txt').read_text())
+            self.live_service()
+        calls = self.run_loop()  # still gaps after two fixes: the owner is asked
+        self.assertEqual(self.kinds(calls, 1), ['stuck'])
+        self.assertIn('still found gaps after 2 rounds', self.posted(calls, 1)[0])
+        self.assertEqual(self.pings(calls), [('Priority: high', 'Title: Needs you: Control plane')])
+        self.assertEqual(self.closes(calls, 1), [])
+
+    def test_an_explored_service_is_done_with_what_was_seen_and_a_failed_exploration_is_said(self):
+        for n, state, expected in ((1, 'ok', 'I used it in a browser and checked it against your request: Every criterion met.'),
+                                   (2, 'error', 'I could not check it in a browser this time')):
+            with self.subTest(state=state):
+                self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50'] = []
+                (self.fake / 'route.log').unlink(missing_ok=True)
+                self.issue(n, 'Control plane', 'Show every host.', ['factory', 'app'])
+                self.run_loop()
+                self.live_service(n)
+                (self.fake / 'explore_state').write_text(state + '\n')
+                calls = self.run_loop()
+                self.assertIn(expected, self.posted(calls, n)[0])
+                self.assertEqual(self.closes(calls, n), [{'state': 'closed'}])
 
     def test_a_service_whose_intended_route_fails_is_not_reported_as_a_completed_release(self):
         import datetime

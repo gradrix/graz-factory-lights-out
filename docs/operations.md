@@ -263,6 +263,13 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   "running"; kept on acer while the rig is unreachable). An intervention is an owner comment labelled as posted by
   Claude or Codex for the owner, or a hand action recorded with `issues.sh --intervention REPO N TEXT`; counts persist in
   `~/.local/state/gflo-issues/interventions.json`. A delivery of an issue with any intervention counts as rescued.
+- Live exploration (unit 30 slice B, decision 008): a change that goes live is not called done until
+  `ops/factory/explore.py` has used it (Playwright on the rig under a factory GPU lease, GET only, same-origin pages,
+  model-free checks for load errors and "not set up" text, the role model judging each acceptance criterion). The release
+  is remembered in RUN/released so later rounds do not merge, deploy or route again. Gaps: an `explore` note with the
+  findings, and a new build on its own whose request carries them ("Found when the factory used the live app"), at most
+  `GFLO_EXPLORE_ROUNDS` (2) times since the owner last wrote; then stuck with a ping. OK: "Done" says what was checked; a
+  failed exploration says so and still closes.
 - Branches: a merged pull request deletes its branch; hourly, a `gflo/issue-*` branch with no open pull request (its
   attempt was replaced, or it never got one) is deleted once its last commit is a day old (`GFLO_SWEEP_EVERY_S`, 0 off).
 - Repairs may search the web (2026-12-11): when the research zone is up on the rig (network `gflo-research`), a
