@@ -37,6 +37,19 @@ class ReviewScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(CandidateContentError, 'exceed independent review bounds'):
             review_scope(root, {'changed_paths': sorted(big)})  # no hunks known: whole files exceed the bounds
 
+    def test_unchanged_files_the_objective_names_are_shown_too_within_bounds(self):
+        big = {f'lib/m{index}.py': 'x' * 1000 for index in range(250)}
+        root = self.workspace({**big, 'control_plane/config.py': 'TOKENS = 2\n', 'control_plane/forgejo.py': 'y = 1\n',
+                               'docs/huge.md': 'z' * 250000, 'tests/test_factory.py': 'pass\n'})
+        objective = ('Edit ONLY control_plane/config.py, control_plane/forgejo.py and tests/test_factory.py. Ensure '
+                     'config.py parses both; see docs/huge.md, ../etc/passwd and missing/file.py.')
+        files, note = review_scope(root, {'changed_paths': ['control_plane/forgejo.py', 'tests/test_factory.py'], 'objective': objective})
+        self.assertEqual(sorted(files), ['control_plane/config.py', 'control_plane/forgejo.py', 'tests/test_factory.py'])
+        self.assertIn('control_plane/config.py', note)  # the reviewer is told it is unchanged on purpose
+        self.assertIn('unchanged', note)
+        files, note = review_scope(root, {'changed_paths': ['control_plane/forgejo.py']})  # no objective: as before
+        self.assertEqual((sorted(files), note), (['control_plane/forgejo.py'], SCOPE_NOTE))
+
     def test_without_changed_paths_large_projects_still_fail_closed(self):
         root = self.workspace({f'lib/m{index}.py': 'x' * 1000 for index in range(250)})
         with self.assertRaisesRegex(CandidateContentError, 'too large'):

@@ -1,5 +1,6 @@
 """Fresh-context local review. Findings advise repairs; the controller owns acceptance."""
 import json
+import re
 from pathlib import Path
 
 SYSTEM = '''You independently review a software candidate against its exact objective.
@@ -163,7 +164,36 @@ def review_scope(workspace, task):
         if sum(len(text.encode()) for text in files.values()) > REVIEW_BYTES or len(files) >= REVIEW_FILES:
             raise CandidateContentError('Changed hunks exceed independent review bounds; split the task explicitly')
         return files, SCOPE_NOTE + ' ' + HUNK_NOTE
+    named = named_context(workspace, task.get('objective') or '', files)
+    if named:
+        files.update(named)
+        return files, SCOPE_NOTE + ' ' + NAMED_NOTE + ', '.join(sorted(named)) + '.'
     return files, SCOPE_NOTE
+
+
+NAMED_NOTE = 'Also shown, unchanged, because the objective names them (the candidate did not need to edit them): '
+PATH_IN_TEXT = re.compile(r'(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,8})(?![\w/-])')
+
+
+def named_context(workspace, objective, files):
+    """Unchanged project files the objective names, whole, while they fit the review bounds. A step told to "ensure"
+    a file already right leaves it unchanged, and a reviewer shown only changed files rejected every attempt as
+    "config.py was not modified" (2026-12-12, control-plane#1 tokens-config)."""
+    size = sum(len(text.encode()) for text in files.values())
+    named = {}
+    for name in dict.fromkeys(m.group(1).rstrip('.') for m in PATH_IN_TEXT.finditer(objective)):
+        path = Path(workspace) / name
+        if name in files or '..' in Path(name).parts or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        if size + len(text.encode()) > REVIEW_BYTES or len(files) + len(named) + 1 >= REVIEW_FILES:
+            continue  # too big to show whole: the others may still fit
+        named[name] = text
+        size += len(text.encode())
+    return named
 
 
 HUNK_CONTEXT = 40
