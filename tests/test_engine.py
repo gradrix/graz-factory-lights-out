@@ -368,9 +368,27 @@ class Engine(unittest.TestCase):
         record = self.request()
         self.assertEqual(record['status'], 'delivered')
         self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'repair', 'final'])  # no model judged the bad one
+        # two targeted fix rounds (here they change nothing) come first and do not use up the planner's repairs
+        self.assertEqual([r.get('kind') for r in record['repairs']], ['manifest', 'manifest', None])
+        self.assertIn('The deploy refuses deploy.json', self.objectives[-4])
         evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
         self.assertIn('"health" must be a path', evidence['final_check']['unmet'][0]['evidence'])
         self.assertEqual(json.loads((Path(record['integration']) / 'deploy.json').read_text())['health'], '/healthz')
+
+    def test_a_refused_deploy_json_gets_a_targeted_fix_round_outside_the_repair_budget(self):
+        bad = '{"command": ["python", "-m", "app"], "port": 8000, "health": {"path": "/healthz"}}'
+        good = '{"command": ["python", "-m", "app"], "port": 8000, "health": "/healthz", "smoke": {"path": "/", "status": 200, "contains": "demo"}}'
+        self.answers['plan'] = {'steps': PLAN['steps'] + [{'id': 'manifest-file', 'objective': 'deploy:' + bad}]}
+        fix = 'deploy:' + good.replace('{', '{{').replace('}', '}}') + '\n\n{}'  # the stand-in coder writes the good one
+        with mock.patch.object(engine, 'MANIFEST_FIX', fix):
+            record = self.request()
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'final'])  # no planner repair spent on it
+        self.assertEqual([(r['kind'], r['queue']) for r in record['repairs']], [('manifest', 'manifest-1')])
+        self.assertIn('"health" must be a path', record['repairs'][0]['diagnosis'])
+        self.assertEqual((record['steps']['queue'], record['steps']['e2e_id']), ('manifest-1', 'end-to-end-manifest-1'))
+        self.assertEqual(json.loads((Path(record['integration']) / 'deploy.json').read_text())['health'], '/healthz')
+        self.assertEqual(record['verification']['queue'], 'manifest-1')
 
     def test_the_deploy_check_is_the_deploys_own(self):
         self.assertIsNone(engine.deploy_problem(self.repo))  # no deploy.json: nothing to check

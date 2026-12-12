@@ -236,6 +236,10 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   when it fails them (`record.json` `given_plan.refused`); a master that fails or gives no answer within
   `GFLO_MASTER_WAIT_MIN` (40) leaves the attempt to the local planner. Off with `GFLO_MASTER_ON=0`. First live plan
   (control-plane#1, 83 s): it found that the earlier attempts' tests enforced the wrong `health` type.
+- A refused `deploy.json` gets a targeted fix round (2026-12-12, control-plane#1 failed on its manifest in 3
+  attempts): when the deploy's own check refuses the manifest, the engine runs one step with the exact error and the
+  schema, plus the end-to-end gate, at most `MAX_MANIFEST_FIXES` (2) times before the planner's repairs; these rounds
+  (`record.json` repairs with `kind: manifest`, queues `manifest-N`) do not count against `MAX_REPAIRS`.
 - Issues close on their own (owner 2026-12-12: "would issues accumulate and never close?"): a change that is live,
   applied or merged closes its issue once its "Done" comment is posted (a lost comment keeps it open, so it is said
   next round); an answered question closes after `GFLO_CLOSE_ANSWERED_DAYS` (3) days without a follow-up. Stuck

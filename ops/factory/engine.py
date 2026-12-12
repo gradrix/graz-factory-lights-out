@@ -303,6 +303,12 @@ dependency manifests (pyproject.toml, requirements*.txt): declare packages in "d
 asking; smaller steps fail less. "web" holds your earlier searches and their results. "earlier_attempts", when given, are earlier runs of the same request that failed as
 described: avoid their approaches.""" % MAX_STEPS
 MAX_REPAIRS = 2  # repair rounds per request before the owner hears that it stopped
+MAX_MANIFEST_FIXES = 2  # targeted deploy.json fix rounds, outside the repair budget (control-plane#1 failed on its manifest 3 times)
+MANIFEST_FIX = ('The deploy refuses deploy.json at the top of the repository: {}. Make deploy.json exactly this shape: '
+                '{{"command": [how to start it], "port": the port number, "health": a path string such as "/health", '
+                '"smoke": {{"path": a real user-operation path, "status": 200, "contains": non-empty text (at most 200 characters) '
+                'its successful response contains}}, "env": {{plain non-secret settings}}}}, listening on 0.0.0.0. Where the code, '
+                'README or end-to-end test disagree with it, make them agree. Change nothing else.')
 MAX_DIAGNOSTICS = 2
 MAX_INTERNAL_QUESTIONS = 2
 DIAGNOSE = '''
@@ -570,6 +576,15 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
             if (record.data.get('final') or {}).get('decision') == 'accept' and check_final(record.data['final'], expected):
                 record.save('final', None, verification=None)
             problem = deploy_problem(integration)
+            fixes = [r for r in repairs if r.get('kind') == 'manifest']
+            if problem and not record.data.get('final') and len(fixes) < MAX_MANIFEST_FIXES:
+                # a mechanical contract: one targeted step (and the end-to-end gate) fixes it, not a whole repair round
+                number = len(fixes) + 1
+                record.save('repairs', repairs + [{'kind': 'manifest', 'after': last['queue'], 'failed_step': 'deploy manifest',
+                                                  'diagnosis': problem, 'action': 'retry', 'queue': f'manifest-{number}',
+                                                  'steps': [{'id': f'deploy-manifest-{number}',
+                                                             'objective': MANIFEST_FIX.format(problem)}]}])
+                continue
             if problem and not record.data.get('final'):  # the deploy would refuse it: repaired like a rejection
                 record.save('final', {'decision': 'reject', 'summary': 'deploy.json would be refused by the deploy: ' + problem,
                                      'criteria': [{'criterion': 'deploy.json is what the deploy accepts', 'met': False,
@@ -599,8 +614,9 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
             stop, status = {'stopped_at': failed}, 'stopped'
             extra = {'failed_step': failed, 'result': last['done'].get(failed, {}),
                      'log_tail': log.read_text(errors='replace')[-LOG_TAIL:] if log.exists() else ''}
-        if len(repairs) >= MAX_REPAIRS:
-            record.save('outcome', dict(stop, repairs=len(repairs)), status=status)
+        planned = [r for r in repairs if r.get('kind') != 'manifest']
+        if len(planned) >= MAX_REPAIRS:
+            record.save('outcome', dict(stop, repairs=len(planned)), status=status)
             return record.data
         evidence = {'change': {k: intent[k] for k in ('objective', 'acceptance') if k in intent},
                     'plan': record.data['plan']['steps'], 'accepted': accepted, **extra,
