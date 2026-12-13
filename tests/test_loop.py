@@ -155,6 +155,22 @@ class LoopTests(unittest.TestCase):
         self.assertIn('alpha.txt', prompt)  # the changed files are named
         self.assertIn('files the change did not touch', prompt)
 
+    def test_revisions_go_on_while_each_final_check_finds_fewer_criteria_unmet(self):
+        class Shrinking(FakeFinal):  # 3, 2, 1 criteria unmet, then none
+            def request(self, path, body, timeout=0):
+                brief = json.loads(body['messages'][1]['content'])
+                unmet = 3 - len(self.briefs)
+                self.briefs.append(brief)
+                return {'choices': [{'message': {'content': json.dumps({
+                    'decision': 'reject' if unmet > 0 else 'accept', 'summary': 'checked',
+                    'criteria': [dict(c, met=i >= unmet, evidence='app.py') for i, c in enumerate(brief['acceptance'])]})}}]}
+        criteria = ('one', 'two', 'three')
+        answers = [plan(n, acceptance=criteria) for n in ('alpha', 'beta', 'gamma', 'delta')]
+        record = self.run_loop(answers, FakeQueue(), Shrinking())
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(len(record['rounds']), 4)  # past MAX_REVISIONS: each check found fewer unmet
+        self.assertEqual([c['unmet'] for c in record['unmet_counts']], [3, 2, 1])
+
     def test_a_plan_without_acceptance_criteria_is_asked_again(self):
         bare = json.dumps({'atoms': [atom('alpha')]})
         record = self.run_loop([bare, plan('alpha')], FakeQueue(), FakeFinal('accept'))

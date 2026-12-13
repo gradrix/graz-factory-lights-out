@@ -93,7 +93,7 @@ and the result covers more acceptance criteria than the step-based run. Results 
 ## Implemented
 
 - The atom loop `ops/factory/loop.py` (2026-12-13): plan → atoms → a failed atom, a refused deploy manifest or unmet
-  criteria back to the planner (at most 2 revisions, replacement atoms only) → final check by the qa slot. Selected by
+  criteria back to the planner (2 revisions, up to 5 while the unmet criteria shrink; replacement atoms only) → final check by the qa slot. Selected by
   `"loop": "atoms"` in the factory config; the step engine stays until the loop has delivered (then it is retired).
 
 ## Not yet decided

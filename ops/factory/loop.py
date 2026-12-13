@@ -3,7 +3,7 @@
 The hosted master (planner role) reads the repository and plans atoms (gflo/atoms.py): one behaviour each, specified by
 a failing test. The local coder builds them in the change queue; each is accepted by its test and the suite, with no
 model review. An atom that fails, or a final check that finds a criterion unmet, goes back to the master with its
-evidence, which plans replacement atoms on the work accepted so far (MAX_REVISIONS rounds: only what failed is redone).
+evidence, which plans replacement atoms on the work accepted so far (MAX_REVISIONS, more while the final check finds fewer criteria unmet each time: only what failed is redone).
 The final check (qa role) reads the whole change against the request's acceptance criteria.
 
 It replaces the step engine (ops/factory/engine.py: intent, steps, harness, repairs) for configs with "loop": "atoms";
@@ -23,7 +23,9 @@ from gflo import atoms  # noqa: E402
 import engine  # noqa: E402
 import modes  # noqa: E402
 
-MAX_REVISIONS = 2
+MAX_REVISIONS = 2  # revisions always allowed
+MAX_PROGRESS_REVISIONS = 5  # while each final check finds fewer criteria unmet than the one before (control-plane#1
+# 2026-12-14: unmet 2, 2, 1 and the run stopped with one 20-line gap left)
 PLAN_MINUTES = 40
 LOG_TAIL = 4000
 MAX_CRITERIA = 12
@@ -255,7 +257,13 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                 record.save('outcome', {'summary': final.get('summary', '')}, status='delivered')
                 return record.data
             evidence = {'final_check': final.get('summary', ''), 'unmet': [c for c in final['criteria'] if not c['met']]}
-        if len(rounds) > MAX_REVISIONS:
+            counts = record.data.get('unmet_counts', [])
+            if final.get('commit') not in [c.get('commit') for c in counts]:
+                counts = counts + [{'commit': final.get('commit'), 'unmet': len(evidence['unmet'])}]
+                record.save('unmet_counts', counts)
+        counts = [c['unmet'] for c in record.data.get('unmet_counts', [])]
+        progressing = len(counts) >= 2 and counts[-1] < counts[-2] and 'unmet' in evidence
+        if len(rounds) > (MAX_PROGRESS_REVISIONS if progressing else MAX_REVISIONS):
             where = evidence.get('atom') or ('final check' if 'unmet' in evidence else 'deploy manifest')
             record.save('outcome', {'stopped_at': where, 'evidence': evidence},
                         status='rejected' if 'unmet' in evidence else 'stopped', integration=str(work))
