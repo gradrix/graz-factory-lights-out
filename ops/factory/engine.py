@@ -560,9 +560,12 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
         # A repair planner controls the repairs, never whether the final behavioral gate runs.
         gate_id = E2E_ID if name == 'queue' else f'{E2E_ID}-{name}'
         criteria = '\n'.join('- ' + c for c in intent['acceptance'])
-        # the first round builds the end-to-end test in two steps, its harness first: one step doing harness,
-        # deploy.json and every criterion took 2 attempts in one control-plane#1 run and ran out of all 3 in the next (2026-12-13)
-        harness = [{'id': HARNESS_ID, 'objective': HARNESS.format(criteria)}] if name == 'queue' else []
+        # the end-to-end test comes in two steps, its harness first, until a round has accepted the harness: one step
+        # doing harness, deploy.json and every criterion took 2 attempts in one control-plane#1 run and ran out of all 3
+        # in the next (2026-12-13); a round that stopped before its harness leaves the next round without one
+        built = any(((json.loads(q.read_text()).get('done') or {}).get(HARNESS_ID) or {}).get('status') == 'accepted'
+                    for q in record.out.glob('queue*/queue.json'))
+        harness = [] if built else [{'id': HARNESS_ID, 'objective': HARNESS.format(criteria)}]
         round_steps = [s for s in round_steps if not s['id'].startswith(E2E_ID)] + harness + [
             {'id': gate_id, 'objective': E2E.format(criteria)}]
         note = FIXED.format(', '.join(record.data['dependencies']) or 'those already declared, else the standard library only')

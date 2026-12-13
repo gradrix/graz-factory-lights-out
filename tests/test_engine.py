@@ -144,6 +144,9 @@ class Engine(unittest.TestCase):
         self.assertTrue((final / 'notes.txt').read_text().startswith('base\nadd parse\nadd store\nadd show\n'))
         self.assertIn('start the program exactly as the README', self.objectives[-1])
         self.assertEqual([s for s, *_ in self.log], ['intent', 'plan', 'repair', 'final'])
+        # the first round stopped before its end-to-end harness, so the repair round builds it (control-plane#1, 2026-12-13)
+        repair_spec = json.loads((self.root / 'out' / 'queue-r1-spec.json').read_text())
+        self.assertEqual([s['id'] for s in repair_spec['steps']], ['store2', 'show2', 'end-to-end-harness', 'end-to-end-queue-r1'])
         self.assertIn('[\\"parse\\"]', json.dumps(json.dumps(self.repair_evidence())))  # the repair saw what was accepted
 
     def test_an_accepted_run_with_a_later_commit_loses_its_end_to_end_evidence(self):

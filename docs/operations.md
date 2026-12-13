@@ -161,7 +161,7 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   Every initial and repair round ends with an `end-to-end` step the engine appends: a test that starts the program as its README documents
   (a real process, no backing systems, the project's own code not mocked) and exercises each acceptance criterion a
   running program can show; failures are fixed in the code (control-plane#1: the final check read the code and
-  accepted, and `/api/services` returned 500 when the app was started). In the first round an `end-to-end-harness` step comes
+  accepted, and `/api/services` returned 500 when the app was started). Until a round of the run has accepted it, an `end-to-end-harness` step comes
   before it: the fixture that starts and stops the program, a health test and deploy.json, so the end-to-end step only adds
   the criteria (one step doing all of it ran out of turns, control-plane#1, 2026-12-13). The same pre-delivery check refuses a CI
   workflow that sets an env value to a loopback address for its steps (the service must listen on 0.0.0.0; control-plane PR 12
