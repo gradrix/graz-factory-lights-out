@@ -23,6 +23,7 @@ import argparse
 import hmac
 import http.client
 import json
+import os
 import sys
 import threading
 import time
@@ -160,6 +161,14 @@ def serve(listen, relay):
     return server
 
 
+def watch_parent(stop, parent, interval=5.0, getppid=os.getppid):
+    """Call stop() once the process that started the relay is gone (re-parented). A relay that outlives its cell
+    keeps the port, so the next cell's relay cannot bind, and asks for the GPU on its own (2026-12-14)."""
+    while getppid() == parent:
+        time.sleep(interval)
+    stop()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--listen', required=True, help='HOST:PORT (the Docker bridge address, never 0.0.0.0)')
@@ -172,6 +181,7 @@ def main(argv=None):
                   Path(args.client_key_file).read_text().strip(), args.log)
     server = serve(args.listen, relay)
     print(f'relay listening on {args.listen}', flush=True)
+    threading.Thread(target=watch_parent, args=(server.shutdown, os.getppid()), daemon=True).start()
     server.serve_forever()
 
 

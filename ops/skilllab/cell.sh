@@ -44,6 +44,8 @@ inner() {
     --log "$out/calls.jsonl" >> "$out/relay.log" 2>&1 &
   local relay=$!; trap 'kill $relay 2>/dev/null' EXIT
   for _ in 1 2 3 4 5; do curl -s -o /dev/null "http://172.17.0.1:$port/" && break; sleep 1; done
+  # our own relay must be the one answering: a leftover one on the port would take the calls (2026-12-14)
+  kill -0 "$relay" 2>/dev/null || { echo "relay did not start (port $port taken?), see relay.log" >> "$out/harbor.log"; return 70; }
   PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" "${filters[@]}" -n 1 -k "$k" -a pi -m "openai/$model" \
     --base-url "http://172.17.0.1:$port/v1" --api-key-name SKILLS_KEY --ak model_api=openai-completions \
     --ak context_window=131072 --effort "$effort" --timeout-multiplier "$tmul" \

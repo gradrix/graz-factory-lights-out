@@ -131,3 +131,41 @@ class UsageOf(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Orphan(unittest.TestCase):
+    """2026-12-14: a relay outlived its killed cell, kept the port and asked for the GPU on its own; the next cell's
+    relay could not bind and its agent talked to the orphan."""
+
+    def test_the_relay_stops_when_its_parent_is_gone(self):
+        parents = iter([500, 500, 1])
+        stopped = threading.Event()
+        watcher = threading.Thread(target=relay.watch_parent, args=(stopped.set, 500),
+                                   kwargs={'interval': 0.01, 'getppid': lambda: next(parents)})
+        watcher.start()
+        watcher.join(2)
+        self.assertTrue(stopped.is_set())
+
+    def test_the_relay_keeps_serving_while_its_parent_lives(self):
+        stopped = threading.Event()
+        done = threading.Event()
+        calls = []
+
+        def getppid():
+            calls.append(1)
+            if len(calls) >= 5:
+                done.set()
+                raise SystemExit  # ends the watcher thread after five checks
+            return 500
+        watcher = threading.Thread(target=lambda: self._run(stopped, getppid))
+        watcher.start()
+        done.wait(2)
+        watcher.join(2)
+        self.assertFalse(stopped.is_set())
+
+    @staticmethod
+    def _run(stopped, getppid):
+        try:
+            relay.watch_parent(stopped.set, 500, interval=0.01, getppid=getppid)
+        except SystemExit:
+            pass
