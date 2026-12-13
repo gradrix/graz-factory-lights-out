@@ -613,7 +613,10 @@ in `OUT/record.json` and `OUT/events.jsonl` before the next starts; rerunning th
 show OUT` replays the run. When a round of steps stops, a repair (planner slot, at most 2 rounds) reads the failed
 step's result, acceptance message and log, diagnoses it, and retries or replans the remaining steps as a new queue
 round on top of the accepted work (`OUT/queue-r1`, `-r2`; packages may be declared), or asks the owner one question;
-only then is the build stopped. A rejected final check is repaired the same way, from its unmet criteria. The final check sees
+only then is the build stopped. Every repair receives `used_step_ids`, the complete sorted set of IDs from the
+original plan and all earlier repairs, including failed steps and steps that never ran. It must choose fresh IDs;
+the controller still rejects reused IDs with one corrective retry. A rejected final check is repaired the same way,
+from its unmet criteria. The final check sees
 the whole change file by file (code and tests before stylesheets, images and lock files) up to half its model's
 context, is told the names of files that did not fit, and judges criteria that only a running system can show by the
 code that implements them, naming what the owner should check after merging. Outcomes: delivered, rejected, stopped, needs owner. Steps may not change dependency

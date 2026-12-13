@@ -328,7 +328,8 @@ was accepted but the final check rejected the change, its unmet criteria), and e
 why it failed, then answer with one JSON object: {"diagnosis": one or two sentences naming the cause, "action":
 "retry" (same remaining work, instructions corrected) or "replan" (different remaining steps) or "ask" (only when the
 owner must decide something), "steps": the steps still to do for retry and replan, 1 to %d of {"id": a short name not
-used before, "objective": a self-contained instruction that avoids the failure}, "dependencies": PyPI requirement
+used before ("used_step_ids" lists all unavailable IDs, including failed and unstarted steps from earlier repairs),
+"objective": a self-contained instruction that avoids the failure}, "dependencies": PyPI requirement
 strings the remaining work needs that are not declared yet (may be empty), "question": for ask only}. Steps cannot edit
 dependency manifests (pyproject.toml, requirements*.txt): declare packages in "dependencies". Prefer fixing over
 asking; smaller steps fail less. "web" holds your earlier searches and their results. "earlier_attempts", when given, are earlier runs of the same request that failed as
@@ -662,6 +663,7 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
                     'files': tree(integration if integration.exists() else repo),
                     **({'earlier_attempts': earlier} if earlier else {})}
         used = {s['id'] for s in record.data['plan']['steps']} | {s['id'] for r in repairs for s in r.get('steps', [])}
+        evidence['used_step_ids'] = sorted(used)
         candidate_tree = subprocess.run(['git', '-C', str(integration if integration.exists() else repo),
                                          'rev-parse', 'HEAD^{tree}'], check=True, capture_output=True, text=True).stdout.strip()
         result = last['done'].get(failed, {})

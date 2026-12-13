@@ -243,6 +243,31 @@ class Engine(unittest.TestCase):
         retry = [b for s, b in self.bodies if s == 'repair'][-1]['messages'][-1]['content']
         self.assertIn('step ids already used: store', retry)
 
+    def test_a_second_repair_sees_ids_from_failed_and_unstarted_repair_steps(self):
+        class RepairModel(FakeModel):
+            def request(model, path, body, timeout=None):
+                if body['messages'][0]['content'].startswith(engine.REPAIR):
+                    evidence = json.loads(body['messages'][1]['content'])
+                    used = {s['id'] for s in evidence['plan']} | set(evidence.get('used_step_ids', []))
+                    number = 2
+                    while {f'store-r{number}', f'show-r{number}'} & used:
+                        number += 1
+                    model.answers['repair'] = {'diagnosis': 'Split the remaining work', 'action': 'replan',
+                        'steps': [{'id': f'store-r{number}', 'objective': f'add store {number}'},
+                                  {'id': f'show-r{number}', 'objective': f'add show {number}'}]}
+                return super().request(path, body, timeout)
+
+        record = engine.run_request('List the parts.', self.repo, self.root / 'out', config=self.config,
+                                    registry=REGISTRY,
+                                    client_for=lambda role, local: RepairModel(self.answers, self.log, self.bodies),
+                                    run_steps=self.run_steps(['accepted', 'exhausted', 'exhausted']))
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(len(record['repairs']), 2)
+        evidence = [json.loads(b['messages'][1]['content']) for s, b in self.bodies if s == 'repair']
+        self.assertEqual(evidence[0]['used_step_ids'], sorted(s['id'] for s in record['plan']['steps']))
+        self.assertEqual(evidence[1]['used_step_ids'], sorted(evidence[0]['used_step_ids'] + ['store-r2', 'show-r2']))
+        self.assertEqual([s['id'] for s in record['repairs'][1]['steps']], ['store-r3', 'show-r3'])
+
     def test_repair_uses_named_observation_then_preserves_accepted_work_and_final_gate(self):
         from types import SimpleNamespace
         observation = {'target_id': 'https-operation', 'phase': 'https', 'passed': False, 'error_category': 'auth'}
