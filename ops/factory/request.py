@@ -81,8 +81,49 @@ def prepare(url, out, token):
         model_head = git(repo, 'rev-parse', 'HEAD')  # the last local-only commit; the start commit after it is pushed
         if not manifest_names(repo):
             start_project(repo, url.rstrip('/').removesuffix('.git').rsplit('/', 1)[-1])
+        (Path(out) / 'carried.json').write_text(json.dumps(carry(out, repo)) + '\n')
         mark.write_text(model_head + '\n')  # ready: written last
     return git(repo, 'rev-parse', 'origin/main'), mark.read_text().strip()
+
+
+def carry(out, repo):
+    """Put the accepted work of this request's latest earlier run on top of OUT/repo (owner 2026-12-13: a new attempt
+    rebuilt from nothing what earlier ones had accepted; control-plane#1 ran 25 times). Replays that run's step commits
+    (its model head to the head of its last integration clone) with cherry-pick; any conflict, and nothing is carried.
+    Returns [{run, steps: [subject]}] (empty when nothing was carried); OUT/carried.json keeps it for a resumed run."""
+    out, repo = Path(out), Path(repo)
+    runs = sorted((p for p in out.parent.iterdir() if p.is_dir() and p.name.isdigit() and int(p.name) < int(out.name)),
+                  key=lambda p: int(p.name), reverse=True) if out.parent.is_dir() and out.name.isdigit() else []
+    start = git(repo, 'rev-parse', 'HEAD')
+    for run in runs:
+        try:
+            record = json.loads((run / 'engine' / 'record.json').read_text())
+            head = (run / 'model_head').read_text().strip()
+        except (OSError, ValueError):
+            continue
+        clone = Path(record.get('integration') or run / 'engine' / 'queue' / 'integration')
+        if not (clone / '.git').exists():
+            continue
+        try:
+            git(repo, 'fetch', '-q', str(clone), '+gflo/queue:refs/gflo/carry')
+            commits = git(repo, 'rev-list', '--reverse', '--no-merges', f'{head}..refs/gflo/carry').split()
+        except subprocess.CalledProcessError:
+            continue
+        kept = []
+        for commit in commits:
+            subject = git(repo, 'log', '-1', '--format=%s', commit)
+            if subject in (START_MESSAGE, VAULT_MESSAGE):
+                continue  # this clone has its own
+            try:
+                git(repo, 'cherry-pick', '--allow-empty', commit)
+            except subprocess.CalledProcessError:
+                subprocess.run(['git', '-C', str(repo), 'cherry-pick', '--abort'], capture_output=True)
+                git(repo, 'reset', '-q', '--hard', start)
+                return []
+            kept.append(subject)
+        if kept:
+            return [{'run': run.name, 'steps': kept}]
+    return []
 
 
 def start_project(repo, name):
@@ -302,6 +343,10 @@ def build(args, *, run_request=None, opener=None):
         # Timestamp attempts of one issue share a controller-owned ledger.
         config['budget_file'] = str(Path(config.get('budget_file', out.parent / 'request-budget.json')).resolve())
         config['protected_env'] = protected_env(args.repo, getattr(args, 'runtime_directory', None))
+        carried = json.loads((out / 'carried.json').read_text()) if (out / 'carried.json').exists() else []
+        if carried:  # the change is shown from before the carried work: it is part of what this run delivers
+            config['change_base'] = model_head
+            config['carried'] = carried
         text = Path(args.request).read_text()
         recorded = out / 'engine' / 'record.json'
         if recorded.exists() and 'request' in json.loads(recorded.read_text()):

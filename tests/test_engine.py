@@ -92,6 +92,15 @@ class Engine(unittest.TestCase):
                                   client_for=lambda role, local: FakeModel(self.answers, self.log, self.bodies),
                                   run_steps=self.run_steps(verdicts))
 
+    def test_work_kept_from_an_earlier_run_reaches_the_planner_and_the_change_is_shown_from_before_it(self):
+        start = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        self.config = dict(self.config, carried=[{'run': '100', 'steps': ['gflo queue step parse (run x)']}], change_base=start)
+        record = self.request()
+        plan = json.loads(next(b for s, b in self.bodies if s == 'plan')['messages'][1]['content'])
+        self.assertEqual(plan['already_done'], ['gflo queue step parse (run x)'])
+        self.assertIn('already_done', next(b for s, b in self.bodies if s == 'plan')['messages'][0]['content'])
+        self.assertEqual(record['base'], start)
+
     def test_a_three_step_request_is_delivered_end_to_end(self):
         record = self.request()
         self.assertEqual(record['status'], 'delivered')

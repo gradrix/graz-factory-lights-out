@@ -244,7 +244,10 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   (`request.py earlier_attempts`: plan, repair diagnoses, failed steps, unmet criteria, deploy error, failed checks
   with their CI log lines kept as `checks.txt` in the run, last 4 runs)
   as `earlier_attempts`: the planner must say in `different` what it does differently, a plan equal to an earlier
-  one is refused (`engine.check_different`), and repairs see them too. An owner message gives a fresh budget. A run
+  one is refused (`engine.check_different`), and repairs see them too. A new build also keeps the work the latest earlier run had
+  accepted (`request.py carry`, owner 2026-12-13: control-plane#1 rebuilt it 25 times): that run's step commits are
+  replayed onto the fresh clone (any conflict: a clean start), listed in `carried.json`, given to the planner as
+  `already_done` (plan only what remains), and the change is shown and delivered from before them (`change_base`). An owner message gives a fresh budget. A run
   whose process vanished without an outcome (the rig's WSL restarted under two builds at 21:42) carries on in the same
   directory, up to `GFLO_RESUMES` (2) times, without spending an attempt.
 - The last attempt on its own is planned by the hybrid master (decision 006, 2026-12-11): before it, the loop runs

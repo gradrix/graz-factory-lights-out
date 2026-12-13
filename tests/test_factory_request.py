@@ -140,6 +140,59 @@ class IssueToPR(unittest.TestCase):
         request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
         self.assertEqual((len(self.pr.calls), self.seen['runs']), (1, 1))
 
+    def test_a_new_attempt_keeps_the_work_an_earlier_one_had_accepted(self):
+        # owner 2026-12-13: each attempt rebuilt from nothing what the last had accepted (control-plane#1: 25 runs)
+        first = self.args()
+        first.out = str(self.root / 'out' / '100')
+        request.run(first, run_request=self.fake_engine(status='rejected'), opener=self.pr)
+        self.assertEqual(self.pr.calls, [])
+        seen = {}
+
+        def second_engine(text, repo, out, **kwargs):
+            seen['app'] = (Path(repo) / 'app.txt').read_text()
+            seen['config'] = kwargs['config']
+            clone = Path(out) / 'queue' / 'integration'
+            subprocess.run(['git', 'clone', '-q', str(repo), str(clone)], check=True)
+            git(clone, 'checkout', '-qb', 'gflo/queue')
+            with (clone / 'app.txt').open('a') as f:
+                f.write('four\n')
+            git(clone, 'commit', '-qam', 'step four')
+            record = {'status': 'delivered', 'intent': {'objective': 'Lines two to four.'}, 'plan': {'steps': [{'objective': 'add four'}]},
+                      'final': {'summary': 'Done.', 'criteria': [{'criterion': 'four lines', 'met': True}]}}
+            (Path(out) / 'record.json').write_text(json.dumps(record))
+            return record
+        second = self.args()
+        second.out = str(self.root / 'out' / '200')
+        result = request.run(second, run_request=second_engine, opener=self.pr)
+        self.assertEqual(seen['app'], 'one\ntwo\nthree\n')  # the new attempt starts from the accepted steps
+        self.assertEqual(seen['config']['carried'], [{'run': '100', 'steps': ['step two', 'step three']}])
+        model_head = (self.root / 'out' / '200' / 'model_head').read_text().strip()
+        self.assertEqual(seen['config']['change_base'], model_head)  # the change is shown with the carried work in it
+        self.assertEqual(result['outcome'], 'delivered')
+        log = git(self.remote, 'log', '--format=%s', 'gflo/issue-7-200').split('\n')
+        self.assertEqual(log, ['step four', 'step three', 'step two', request.START_MESSAGE, 'base'])  # one start commit
+
+    def test_carried_work_that_no_longer_applies_is_left_behind(self):
+        first = self.args()
+        first.out = str(self.root / 'out' / '100')
+        request.run(first, run_request=self.fake_engine(status='rejected'), opener=self.pr)
+        work = self.root / 'w3'  # main moved on and changed the same line
+        subprocess.run(['git', 'clone', '-q', str(self.remote), str(work)], check=True)
+        (work / 'app.txt').write_text('one\nTWO\n')
+        git(work, 'commit', '-qam', 'main changed')
+        git(work, 'push', '-q', 'origin', 'HEAD:main')
+        seen = {}
+
+        def engine(text, repo, out, **kwargs):
+            seen['app'], seen['config'] = (Path(repo) / 'app.txt').read_text(), kwargs['config']
+            return {'status': 'rejected'}
+        second = self.args()
+        second.out = str(self.root / 'out' / '200')
+        request.run(second, run_request=engine, opener=self.pr)
+        self.assertEqual(seen['app'], 'one\nTWO\n')  # a clean start from main
+        self.assertNotIn('carried', seen['config'])
+        self.assertEqual(git(self.root / 'out' / '200' / 'repo', 'status', '--porcelain'), '')
+
     def test_a_new_project_links_its_pull_request_to_the_issue_where_it_was_asked(self):
         args = self.args()
         args.thread = 'o/lab#3'

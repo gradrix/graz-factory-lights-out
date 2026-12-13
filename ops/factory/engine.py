@@ -102,6 +102,12 @@ unmet criteria, deploy errors). Do not repeat an approach that failed: find the 
 around it, and add "different": one or two sentences on what this plan does differently and why that avoids the
 earlier failures."""
 
+PLAN_KEPT = """
+
+"already_done" lists steps an earlier attempt finished and that are already in the code you see (kept so they are not
+rebuilt): plan only the work that remains, building on them; change them only where the earlier attempts' evidence
+shows they are wrong."""
+
 
 def same_plan(objectives):
     return {re.sub(r'\s+', ' ', o.lower()).strip()[:300] for o in objectives}
@@ -534,9 +540,11 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
                 record.save('given_plan', {'refused': problem})
             else:
                 given = dict(plan, by='master')
-        plan = given or ask_json(client, local, PLAN + (PLAN_AGAIN if earlier else ''),
+        kept = [step for carried in config.get('carried') or [] for step in carried.get('steps', [])]
+        plan = given or ask_json(client, local, PLAN + (PLAN_AGAIN if earlier else '') + (PLAN_KEPT if kept else ''),
                         json.dumps({'change': brief, 'files': tree(repo), 'successful_experiences': list(examples),
-                                    **({'earlier_attempts': earlier} if earlier else {})}),
+                                    **({'earlier_attempts': earlier} if earlier else {}),
+                                    **({'already_done': kept} if kept else {})}),
                         lambda a: check_plan(a) or check_different(a, earlier) or package_problems([d.strip() for d in a.get('dependencies', [])]), 'plan')
         # every change ends with a test that runs it as its user would (control-plane#1: the final check read the
         # code and accepted, and the main page's API returned a server error when the app was started)
@@ -582,9 +590,9 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
                 'report': report['report'], 'done': {k: {f: v.get(f) for f in ('status', 'run', 'commit', 'detail', 'acceptance')
                                                          if f in v} for k, v in queue['done'].items()}}
 
-    if 'base' not in record.data:
-        record.save('base', subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], check=True, capture_output=True,
-                                              text=True).stdout.strip())
+    if 'base' not in record.data:  # where the change is shown from: before work carried from an earlier run, if any
+        record.save('base', config.get('change_base') or subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+                                                                        check=True, capture_output=True, text=True).stdout.strip())
     if 'steps' not in record.data:
         record.save('steps', run_round('queue', repo, steps))
     while True:
