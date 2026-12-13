@@ -127,8 +127,18 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
                 shutil.rmtree(directory, ignore_errors=True)
                 directory.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    stretch_budget(config, build_task(clone, step['objective'], directory))
+                    built = (build_task(clone, step['objective'], directory, atom=step['atom']) if step.get('atom')
+                             else build_task(clone, step['objective'], directory))
+                    stretch_budget(config, built)
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
+                    if step.get('atom') and git(clone, 'log', '-1', '--format=%s') == f'atom test: {step["atom"]["id"]}':
+                        git(clone, 'reset', '-q', '--hard', 'HEAD~1')
+                    if step.get('atom') and 'passes before any change' in str(error):  # the behaviour exists already
+                        queue['done'][step['id']] = {'status': 'already satisfied', 'detail': str(error)[:300],
+                                                     'commit': git(clone, 'rev-parse', 'HEAD')}
+                        queue_path.write_text(json.dumps(queue, indent=1) + '\n')
+                        shutil.rmtree(directory, ignore_errors=True)
+                        continue
                     queue['done'][step['id']] = {'status': 'not built', 'detail': str(error)[:300]}
                     break
             run = [*command, '--state', str(state), '--config', str(config), 'run', str(directory / 'task.json'),
@@ -142,6 +152,8 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
             if result['status'] == 'accepted':
                 result['commit'] = merge(clone, step, result)
                 queue_path.write_text(json.dumps(queue, indent=1) + '\n')
+            if step.get('atom') and not result.get('commit') and git(clone, 'log', '-1', '--format=%s') == f'atom test: {step["atom"]["id"]}':
+                git(clone, 'reset', '-q', '--hard', 'HEAD~1')  # an atom not built leaves no failing test on the branch
             if not result.get('commit'):
                 break
         head = git(clone, 'rev-parse', 'HEAD')

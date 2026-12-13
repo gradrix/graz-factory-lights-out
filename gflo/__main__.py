@@ -148,7 +148,10 @@ def main(argv=None):
             from .taskinit import build as build_change_task
             spec, _ = load(args.spec)
             sandbox, prepared = project_sandbox((Path(args.spec).parent / spec['repo']).resolve())
-            def build_step(repo, objective, out):
+            def build_step(repo, objective, out, atom=None):
+                if atom:  # an atom (gflo/atoms.py): its committed failing test is the step's specification
+                    from .atoms import build as build_atom_task
+                    return build_atom_task(repo, atom, out, sandbox, pytest_args=spec.get('pytest_args', 'tests'), env=spec.get('env', []))
                 return build_change_task(repo, objective, out, sandbox, pytest_args=spec.get('pytest_args', 'tests'), env=spec.get('env', []))
             report = run_queue(args.spec, args.out, state=Path(args.state).resolve(), config=Path(args.config).resolve(),
                                environment_store=Path(args.environment_store).resolve(), environment=prepared.id,

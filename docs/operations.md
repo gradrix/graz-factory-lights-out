@@ -563,6 +563,25 @@ containers and the benchmark queue. It reads no secrets (no run login, runtime e
 everything it shows. Install or update: `ops/factory/flow_install.sh` (a transient user unit `gflo-flow`, no
 daemon-reload, plus a crontab `@reboot` line); tests `tests/test_flow.py`.
 
+## Atoms: steps for the local coder (product decision 009, on trial since 2026-12-13)
+
+A change-queue step may carry an `atom` (`gflo/atoms.py`): one behaviour, specified by a new failing pytest file the
+planner wrote, 1-3 files the coder may change and up to 3 to read (inlined in its prompt), and `max_lines`, the
+planner's size estimate. The builder commits the test (it must fail first: a test that already passes marks the atom
+"already satisfied" and the queue goes on), measures the suite with `--continue-on-collection-errors` (a red test that
+fails at import would otherwise stop the session), and leaves the atom's own tests out of the tolerated failures, so
+the usual no-new-failures check accepts the step only when they pass. A guard check (`gflo/recipes/atom_guard.py`)
+refuses a changed test file; there is no model review; 2 attempts of at most 20 turns. An atom that is not accepted
+or not built leaves no failing test on the branch. Planning (hosted master, repository read-only):
+
+```sh
+GFLO_EXTERNAL_IMAGE=IMAGE_WITH_DEPS python3 ops/factory/atoms.py plan --repo DIR --goal goal.txt --out plan.json
+python3 ops/factory/atoms.py spec --plan plan.json --repo DIR --out spec.json
+python3 -m gflo --config CODER.json queue run spec.json --out OUT
+```
+
+`atoms.growth(repo, base, head)` counts code and test lines added and removed, for the growth budget.
+
 ## Observe and control a run
 
 ```sh

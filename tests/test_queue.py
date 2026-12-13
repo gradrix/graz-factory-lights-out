@@ -121,6 +121,33 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.queue()['committed'], 1)  # a final outcome is not retried
         self.assertEqual(len(self.statuses), 2)
 
+    def test_atom_steps_keep_no_failing_test_on_the_branch_and_skip_what_already_holds(self):
+        # gflo/atoms.py: an atom's builder commits its red test; a step not built leaves none behind
+        self.spec.write_text(json.dumps({'repo': 'repo', 'steps': [
+            {'id': 'a', 'objective': 'atom a', 'atom': {'id': 'a'}}, {'id': 'held', 'objective': 'atom held', 'atom': {'id': 'held'}},
+            {'id': 'b', 'objective': 'atom b', 'atom': {'id': 'b'}}]}))
+        def build(repo, objective, out, atom=None):
+            (Path(repo) / f'test_{atom["id"]}.txt').write_text('red\n')
+            subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@l', 'commit', '-qm', f'atom test: {atom["id"]}'], check=True)
+            if atom['id'] == 'held':
+                raise ValueError('held: its test passes before any change, so it specifies nothing new')
+            out.mkdir(parents=True)
+            (out / 'task.json').write_text(json.dumps({'repo': str(repo), 'objective': objective}))
+        verdicts = iter(['accepted', 'exhausted'])
+        result = run_queue(self.spec, self.root / 'out', state=self.root / 'state', config=self.root / 'config.json',
+                           environment_store=self.root / 'envs', build_task=build, command=[sys.executable, '-c', FAKE_RUN],
+                           status=lambda run: {'status': next(verdicts)})
+        clone = self.root / 'out' / 'integration'
+        log = subprocess.run(['git', '-C', str(clone), 'log', '--format=%s', f'{self.base}..HEAD'], check=True, capture_output=True,
+                             text=True).stdout.strip().split('\n')
+        self.assertTrue(log[0].startswith('gflo queue step a '), log)  # a's test and work; held's and b's tests removed
+        self.assertEqual(log[1], 'atom test: a')
+        self.assertEqual(len(log), 2)
+        done = json.loads((self.root / 'out' / 'queue.json').read_text())['done']
+        self.assertEqual((done['held']['status'], done['b']['status']), ('already satisfied', 'exhausted'))
+        self.assertEqual(result['committed'], 2)
+
     def test_runs_that_could_not_start_are_retried_on_the_next_invocation(self):
         down = [sys.executable, '-c', 'import sys; print("GFLO: model endpoint unreachable", file=sys.stderr); sys.exit(1)']
         result = self.queue(command=down)
