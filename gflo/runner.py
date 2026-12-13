@@ -360,20 +360,29 @@ class Factory:
                     changed = self._snapshot_git(root, 'diff', '--cached', '--name-only', '--no-renames', base_tree, '--')
                     hunks = self._snapshot_git(root, 'diff', '--cached', '-U0', '--no-renames', '--no-color', base_tree, '--')
                     review_task = dict(task, changed_paths=changed.decode().splitlines(), changed_lines=changed_lines(hunks))
-                    try:
-                        files, _ = review_scope(workspace, review_task)
-                    except CandidateContentError as error:
-                        verdict.update(passed=False, reviewability={'passed':False, 'error':str(error)})
+                    if not review_task['changed_paths'] and not result.get('limited'):
+                        # the worker finished on its own and changed nothing because earlier work already did it, and the
+                        # checks pass: there is nothing to review, and the step is done (control-plane#1, 2026-12-13: a
+                        # step whose work an earlier step had done could never be accepted and ran out of turns twice)
+                        review = {'decision': 'pass', 'findings': [], 'question': '',
+                                  'no_change': 'the candidate changes no files: nothing to review'}
+                        save(attempt / 'review.json', review)
+                        verdict['review'] = review
                     else:
                         try:
-                            review = self.reviewer(workspace, review_task)
-                        except TimeoutError as error:  # a slow review is a failed check, not a stopped run
-                            verdict.update(passed=False, reviewability={'passed': False, 'error': f'review timed out: {error}'})
+                            files, _ = review_scope(workspace, review_task)
+                        except CandidateContentError as error:
+                            verdict.update(passed=False, reviewability={'passed':False, 'error':str(error)})
                         else:
-                            validate(review, files)
-                            save(attempt / 'review.json', review)
-                            verdict['review'] = review
-                            verdict['passed'] = review['decision'] == 'pass'
+                            try:
+                                review = self.reviewer(workspace, review_task)
+                            except TimeoutError as error:  # a slow review is a failed check, not a stopped run
+                                verdict.update(passed=False, reviewability={'passed': False, 'error': f'review timed out: {error}'})
+                            else:
+                                validate(review, files)
+                                save(attempt / 'review.json', review)
+                                verdict['review'] = review
+                                verdict['passed'] = review['decision'] == 'pass'
                 verdict['candidate'] = fingerprint(workspace)
                 save(attempt / 'verification.json', verdict)
                 if self._finish(root, run_id, number, verdict):

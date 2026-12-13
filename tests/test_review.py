@@ -6,8 +6,36 @@ import test_runner
 from gflo.runner import Factory
 
 
+def change(workspace, task, previous, attempt):
+    (workspace / 'app.py').write_text('value = 2\n')
+    return {}
+
+
 class ReviewTests(unittest.TestCase):
     setUp = test_runner.RunnerTests.setUp
+
+    def test_a_step_with_nothing_left_to_change_is_accepted_without_a_review(self):
+        # control-plane#1, 2026-12-13: earlier steps had done a step's work; the worker said so and the checks passed,
+        # but the review refused an empty change, so the step could never be accepted
+        f = Factory(self.root / 'state', lambda *a: {'summary': 'already done'}, lambda *a: {'passed': True},
+                    reviewer=lambda *a: self.fail('nothing to review'))
+        run = f.create(self.task)
+        self.assertEqual(f.resume(run)['status'], 'accepted')
+        self.assertIn('no_change', json.loads((f.state / run / 'attempts/1/review.json').read_text()))
+        self.assertEqual(f.status(run)['status'], 'accepted')  # the receipt keeps it intact on a later read
+
+    def test_an_empty_change_from_a_worker_cut_off_by_its_limits_is_not_accepted(self):
+        reviewed = []
+
+        def reviewer(*args):
+            reviewed.append(args)
+            return {'decision': 'needs_input', 'findings': [], 'question': 'What is left to do?'}
+        f = Factory(self.root / 'state', lambda *a: {'summary': 'Model turn budget exhausted', 'limited': True},
+                    lambda *a: {'passed': True}, reviewer=reviewer)
+        run = f.create(self.task)
+        self.assertNotEqual(f.resume(run)['status'], 'accepted')  # no shortcut: the usual review path decides
+        self.assertTrue(reviewed)
+        self.assertNotIn('no_change', json.loads((f.state / run / 'attempts/1/review.json').read_text()))
 
     def test_checks_alone_cannot_accept_and_review_findings_drive_repair(self):
         seen = []
@@ -56,7 +84,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_incomplete_or_contradictory_review_never_accepts(self):
         for index, review in enumerate([{'decision': 'pass'}, {'decision':'pass','findings':[],'question':'Which policy?'}]):
-            f = Factory(self.root / f'state-{index}', lambda *a: {}, lambda *a: {'passed': True}, reviewer=lambda *a: review)
+            f = Factory(self.root / f'state-{index}', change, lambda *a: {'passed': True}, reviewer=lambda *a: review)
             run = f.create(self.task)
             with self.assertRaises(ValueError): f.resume(run)
             self.assertNotEqual(f.status(run)['status'], 'accepted')
@@ -70,7 +98,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(Observer(f.state).status(run)['status'], 'invalidated')
 
     def test_review_needs_input_is_not_repaired_without_a_new_contract(self):
-        f = Factory(self.root / 'state', lambda *a: {}, lambda *a: {'passed': True}, reviewer=lambda *a: {'decision':'needs_input','findings':[],'question':'Which rate?'})
+        f = Factory(self.root / 'state', change, lambda *a: {'passed': True}, reviewer=lambda *a: {'decision':'needs_input','findings':[],'question':'Which rate?'})
         run = f.create(self.task)
         self.assertEqual(f.resume(run)['status'], 'needs_input')
         self.assertEqual(f.resume(run)['attempts'], 1)
