@@ -399,6 +399,14 @@ class Engine(unittest.TestCase):
         (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '0.0.0.0'},
                                                         'smoke': {'path': '/', 'status': 200, 'contains': 'demo'}}))
         self.assertIsNone(engine.deploy_problem(self.repo))
+        # a setting the owner's runtime grant supplies may not be set again (control-plane#1, 2026-12-13)
+        (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h',
+                                                        'env': {'BIND': '0.0.0.0', 'CATALOG_PATH': '/run/gflo/catalog.json'},
+                                                        'smoke': {'path': '/', 'status': 200, 'contains': 'demo'}}))
+        self.assertIsNone(engine.deploy_problem(self.repo))  # no grant: nothing protected
+        problem = engine.deploy_problem(self.repo, ['CATALOG_PATH', 'FORGEJO_READ_TOKEN'])
+        self.assertIn('owner-supplied runtime setting: CATALOG_PATH', problem)
+        self.assertNotIn('FORGEJO_READ_TOKEN', problem)
 
     def test_earlier_attempts_reach_the_planner_which_must_differ_and_never_repeat_one(self):
         earlier = [{'run': '1', 'outcome': 'rejected', 'plan': ['add parse', 'add store', 'add show'],

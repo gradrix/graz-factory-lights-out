@@ -39,7 +39,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 import modes  # noqa: E402
 
 
-def deploy_problem(root):
+def deploy_problem(root, protected=()):
     """Why the deploy would refuse ROOT's deploy.json (None when there is none or it is fine): the same check ops/apps/serve.py
     runs before building, so a manifest the deploy refuses never leaves the factory (control-plane#1 sent its health
     path as an object, and listened on 127.0.0.1)."""
@@ -50,9 +50,17 @@ def deploy_problem(root):
     serve = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(serve)
     try:
-        serve.manifest(root, 'service')
+        spec = serve.manifest(root, 'service')
     except serve.ServeError as error:
         return str(error)
+    # the owner's runtime grant sets these (config protected_env, from ops/factory/request.py); serve.py refuses a
+    # manifest that sets them too (2026-12-13: control-plane#1 was delivered with CATALOG_PATH in deploy.json and its
+    # deploy was refused)
+    clash = sorted(set(spec.get('env') or {}) & set(protected or ()))
+    if clash:
+        return ('deploy.json cannot override an owner-supplied runtime setting: ' + ', '.join(clash) +
+                ' (the owner\'s runtime grant sets them in production; remove them from deploy.json "env" and read them '
+                'from the environment)')
     return None
 
 REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'
@@ -575,7 +583,7 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
                 record.save('final', None, verification=None)
             if (record.data.get('final') or {}).get('decision') == 'accept' and check_final(record.data['final'], expected):
                 record.save('final', None, verification=None)
-            problem = deploy_problem(integration)
+            problem = deploy_problem(integration, config.get('protected_env') or ())
             fixes = [r for r in repairs if r.get('kind') == 'manifest']
             if problem and not record.data.get('final') and len(fixes) < MAX_MANIFEST_FIXES:
                 # a mechanical contract: one targeted step (and the end-to-end gate) fixes it, not a whole repair round

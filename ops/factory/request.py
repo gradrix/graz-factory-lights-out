@@ -227,6 +227,16 @@ def shape(value, depth=0):
     return "null" if value is None else type(value).__name__
 
 
+def protected_env(repo, directory=None):
+    """The environment keys the owner's runtime grant sets for REPO's service (none without a valid grant)."""
+    from ops.apps import runtime as service_runtime
+    try:
+        grant = service_runtime.load(Path(directory or RUNTIME_DIR) / (repo.replace('/', '-') + '.json'), repo)
+    except (OSError, ValueError):
+        return []
+    return list((grant or {}).get('protected_env') or [])
+
+
 def runtime_contract(repo, directory=None):
     """What the deployed service receives from the owner's runtime grant (ops/apps/runtime.py): environment settings
     (values only for plain settings such as URLs and paths, secret names only), read-only files and their JSON shape,
@@ -240,7 +250,8 @@ def runtime_contract(repo, directory=None):
     if not grant:
         return ''
     lines = ['Production runtime (from the owner\'s runtime grant; the deployed service receives exactly this, staging and '
-             'tests do not, so read these settings at startup and degrade clearly when one is missing):']
+             'tests do not, so read these settings at startup and degrade clearly when one is missing; never set them '
+             'in deploy.json "env", the deploy refuses that):']
     if grant.get('env_file'):
         lines.append('- Environment variables:')
         for line in Path(grant['env_file']).read_text().splitlines():
@@ -290,6 +301,7 @@ def build(args, *, run_request=None, opener=None):
         config = json.loads(Path(args.config).read_text())
         # Timestamp attempts of one issue share a controller-owned ledger.
         config['budget_file'] = str(Path(config.get('budget_file', out.parent / 'request-budget.json')).resolve())
+        config['protected_env'] = protected_env(args.repo, getattr(args, 'runtime_directory', None))
         text = Path(args.request).read_text()
         recorded = out / 'engine' / 'record.json'
         if recorded.exists() and 'request' in json.loads(recorded.read_text()):

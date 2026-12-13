@@ -75,6 +75,7 @@ class IssueToPR(unittest.TestCase):
             self.seen['runs'] = self.seen.get('runs', 0) + 1
             self.seen['vault'] = (Path(repo) / 'secrets.yml').read_bytes()
             self.seen['text'] = text
+            self.seen['protected'] = kwargs.get('config', {}).get('protected_env')
             clone = Path(out) / 'queue' / 'integration'
             subprocess.run(['git', 'clone', '-q', str(repo), str(clone)], check=True)
             git(clone, 'checkout', '-qb', 'gflo/queue')
@@ -108,6 +109,8 @@ class IssueToPR(unittest.TestCase):
         text = self.seen['text']
         self.assertTrue(text.startswith('Add a line two.'))
         self.assertIn('CATALOG_PATH=/run/gflo/catalog.json', text)
+        self.assertIn('never set them in deploy.json', text)
+        self.assertEqual(self.seen['protected'], ['CATALOG_PATH', 'FORGEJO_READ_TOKEN', 'API_KEY'])  # the deploy check knows them
         self.assertIn('FORGEJO_READ_TOKEN: a secret', text)
         self.assertIn('API_KEY: a secret', text)
         self.assertIn('/run/gflo/catalog.json, JSON shaped like: {"schema_version": "int", "hosts": [{"name": "str", "groups": ["str"]}]}', text)
