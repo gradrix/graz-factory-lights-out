@@ -140,6 +140,10 @@ def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, 
 
 def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier):
     pytest_args, env = config.get('pytest_args', 'tests'), config.get('env', [])
+    if 'request' not in record.data:
+        record.save('request', text, loop='atoms')
+    elif record.data['request'] != text:
+        raise engine.EngineError('the request changed since this run started; start a new run')
     if 'base' not in record.data:
         record.save('base', config.get('change_base') or git(repo, 'rev-parse', 'HEAD'))
     coder = record.out / 'coder-config.json'
@@ -148,8 +152,10 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         prompt = atoms.PLAN + GOAL + text + (
             '\n\nEarlier attempts at this request (do not repeat what failed): ' + json.dumps(list(earlier))[:6000]
             if earlier else '')
-        record.save('plan', ask_plan(planner, prompt, repo, record.out / 'planner' / 'plan',
-                                     lambda a: check_plan(a, repo)))
+        answer = ask_plan(planner, prompt, repo, record.out / 'planner' / 'plan', lambda a: check_plan(a, repo))
+        # the fields the issue loop, the pull request, explore and the flow view read from a step-engine record
+        record.save('intent', {'objective': text.strip().split('\n\n')[0][:600], 'acceptance': answer['acceptance']})
+        record.save('plan', dict(answer, steps=[{'id': a['id'], 'objective': a['behaviour']} for a in answer['atoms']]))
     criteria = [{'id': f'A{i}', 'criterion': c} for i, c in enumerate(record.data['plan']['acceptance'], 1)]
     rounds = record.data.setdefault('rounds', [])
     if not rounds:
@@ -164,7 +170,10 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                                                         pytest_args=pytest_args, env=env), indent=1) + '\n')
             run_steps(spec, queue_dir, coder)
             state = queue_dir / 'queue.json'
-            current['done'] = json.loads(state.read_text())['done'] if state.exists() else {}
+            if not state.exists():  # an environment or repository fault, not an atom's: the issue loop sends it to heal
+                record.save('outcome', {'stopped_at': 'queue did not start'}, status='stopped')
+                return record.data
+            current['done'] = json.loads(state.read_text())['done']
             record.save('rounds', rounds, steps={'queue': current['queue'], 'done': {
                 k: v for r in rounds for k, v in r.get('done', {}).items()}})
         integration = queue_dir / 'integration'
@@ -208,4 +217,5 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                                                      for a in answer['atoms'] if a['id'] in used or a['test_path'] in used), None)
         revised = ask_plan(planner, prompt, work, record.out / 'planner' / name, fresh)
         rounds.append({'queue': name, 'base': str(work), 'atoms': revised['atoms'], 'after': evidence})
+        record.data['plan']['steps'] += [{'id': a['id'], 'objective': a['behaviour']} for a in revised['atoms']]
         record.save('rounds', rounds)

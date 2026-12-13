@@ -172,13 +172,18 @@ def open_pr(api, token, repo, issue, title, branch, body, opener=None):
 def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     record = json.loads((Path(out) / 'engine' / 'record.json').read_text())
     final = record.get('final') or {}
-    lines = [f'For {issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + record['intent']['objective'], '',
+    lines = [f'For {issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + (record.get('intent') or {}).get('objective', ''), '',
              '**Checked against:**'] + [f'- {"✅" if c["met"] else "❌"} {c.get("criterion", "")}' for c in final.get('criteria', [])]
-    lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate(record['plan']['steps'], 1)]
-    kinds = {profile.get('kind') for profile in record.get('profiles', {}).values()}
-    mode = 'frontier-only' if kinds == {'hosted'} else 'hybrid' if 'hosted' in kinds else 'local'
-    lines += ['', f'Built by the GFLO factory in {mode} mode; each step passed the repository\'s tests (no new failures) '
-              'and a review. Release requires the trusted controller checks. Close to reject and explain why in the issue.']
+    lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate((record.get('plan') or {}).get('steps', []), 1)]
+    if record.get('loop') == 'atoms':
+        how = ('Built by the GFLO factory\'s atom loop: the hosted master planned each step as a failing test, the local '
+               'model made it pass with no new failures in the suite, and the master checked the whole change.')
+    else:
+        kinds = {profile.get('kind') for profile in record.get('profiles', {}).values()}
+        mode = 'frontier-only' if kinds == {'hosted'} else 'hybrid' if 'hosted' in kinds else 'local'
+        how = (f'Built by the GFLO factory in {mode} mode; each step passed the repository\'s tests (no new failures) '
+               'and a review.')
+    lines += ['', how + ' Release requires the trusted controller checks. Close to reject and explain why in the issue.']
     return '\n'.join(lines)
 
 

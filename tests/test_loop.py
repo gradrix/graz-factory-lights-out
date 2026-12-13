@@ -143,6 +143,30 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(record['status'], 'delivered')
         self.assertEqual(len(self.prompts), 1)
 
+    def test_a_delivered_loop_record_gives_the_pull_request_its_request_criteria_and_steps(self):
+        import request
+        self.run_loop([plan('alpha', 'beta', acceptance=('the app answers alpha',))], FakeQueue(), FakeFinal('accept'))
+        (self.root / 'run' / 'engine').mkdir(parents=True)
+        (self.root / 'run' / 'engine' / 'record.json').write_text((self.root / 'out' / 'record.json').read_text())
+        body = request.pr_body('#1', self.root / 'run')
+        self.assertIn('**What was asked:** Make the app answer.', body)
+        self.assertIn('the app answers alpha', body)
+        self.assertIn('1. app.alpha() returns', body)
+        self.assertIn('atom loop', body)
+        self.assertNotIn('a review', body)
+
+    def test_a_queue_that_never_started_stops_for_the_factory_not_the_planner(self):
+        def no_queue(spec, queue_out, coder):
+            return {'committed': 0, 'steps': 1}
+        record = self.run_loop([plan('alpha')], no_queue, FakeFinal())
+        self.assertEqual((record['status'], record['outcome']['stopped_at']), ('stopped', 'queue did not start'))
+        self.assertEqual(len(self.prompts), 1)  # no revision spent on it
+
+    def test_revised_atoms_join_the_plan_s_steps(self):
+        record = self.run_loop([plan('alpha', 'beta'), plan('beta_two')], FakeQueue(fail={'beta'}), FakeFinal('accept'))
+        self.assertEqual([s['id'] for s in record['plan']['steps']], ['alpha', 'beta', 'beta_two'])
+        self.assertEqual(record['intent']['acceptance'], ['the app answers'])
+
 
 if __name__ == '__main__':
     unittest.main()
