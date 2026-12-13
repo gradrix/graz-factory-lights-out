@@ -587,8 +587,8 @@ says `"loop": "atoms"` (on the rig's `hybrid.json` since 2026-12-13); otherwise 
 The planner slot (hosted master) reads the repository read-only in the project's prepared environment and answers the
 atoms plus the request's acceptance criteria; the queue builds the atoms with the coder slot; an atom that fails (its
 log, status and the atoms not reached), a deploy manifest the deploy refuses, or criteria the final check (qa slot)
-finds unmet go back to the planner, which plans replacement atoms on the work accepted so far (new ids and test paths;
-at most 2 revisions, so 3 rounds `queue`, `queue-r2`, `queue-r3`). Record `engine/record.json`: `plan`, `rounds` (each
+finds unmet (a hosted qa slot reads the integration clone itself, untouched files included; a local one gets the patch) go back to the planner, which plans replacement atoms on the work accepted so far (new ids and test paths;
+at most 2 revisions, so 3 rounds `queue`, `queue-r2`, `queue-r3`). The planner is told the coder's sandbox has no network and no browser, so atom tests go through the app's test client; a run that stops hands its failing tests to the next attempt (`earlier_attempts` evidence). Record `engine/record.json`: `plan`, `rounds` (each
 with its atoms, `done` and the evidence it answers), `final` (with the commit it checked), `verification`, `outcome`;
 `steps.done` merges every round's results for the issue comments and the flow view.
 
