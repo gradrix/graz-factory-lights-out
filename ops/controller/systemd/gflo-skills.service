@@ -1,0 +1,8 @@
+[Unit]
+Description=GFLO skills lab steward: rig code, runner alive, judge login, phone ping per published skill (ops/skilllab/steward.sh, unit 31)
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=-/usr/bin/git -C %h/gflo-live pull --ff-only -q
+ExecStart=%h/gflo-live/ops/skilllab/steward.sh
+TimeoutStartSec=20min

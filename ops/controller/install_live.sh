@@ -14,9 +14,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ -z "$(git -C "$live" status --porcelain)" ] || { echo "$live has local changes; it must only hold pushed commits" >&2; exit 1; }
 git -C "$live" pull --ff-only -q
 mkdir -p "$units"
-for unit in gflo-issues.service gflo-issues.timer gflo-pathguard.service gflo-pathguard.timer; do
+for unit in gflo-issues.service gflo-issues.timer gflo-pathguard.service gflo-pathguard.timer gflo-skills.service gflo-skills.timer; do
   install -m 644 "$here/systemd/$unit" "$units/$unit"
 done
 systemctl --user daemon-reload
-systemctl --user enable -q --now gflo-issues.timer gflo-pathguard.timer
+systemctl --user enable -q --now gflo-issues.timer gflo-pathguard.timer gflo-skills.timer
 echo "controller runs from $live at $(git -C "$live" rev-parse --short HEAD)"

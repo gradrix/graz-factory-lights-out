@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Skills-lab steward on acer (unit 31), run by the user timer gflo-skills (every 15 min):
+#   0. ships this checkout's commit (the deploy checkout ~/gflo-live holds only pushed commits) to the rig as
+#      ~/skills-lab/code-<sha> and points ~/skills-lab/code at it; the runner picks it up at its next action;
+#      the view is reinstalled when ops/skilllab/view.py or lab.py changed;
 #   1. keeps ops/skilllab/runner.sh alive on the rig (unless ~/skills-lab/STOP exists there);
 #   2. stages a fresh hosted login for the judge when the runner asks (LAB/state/needs-auth), with
 #      ops/controller/hosted_auth.sh (access token only, never the refresh capability);
@@ -17,6 +20,16 @@ log() { echo "$(date -Is) $*" >> "$STATE/steward.log"; }
 rig() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$RIG" "$@"; }
 
 rig true 2>/dev/null || { log "rig unreachable"; exit 0; }
+sha=$(git -C "$REPO" rev-parse --short HEAD)
+deployed=$(rig 'basename "$(readlink ~/skills-lab/code)"' 2>/dev/null)
+if [ "$deployed" != "code-$sha" ]; then
+  git -C "$REPO" archive HEAD | rig "mkdir -p ~/skills-lab/code-$sha && tar -x -C ~/skills-lab/code-$sha && ln -sfn ~/skills-lab/code-$sha ~/skills-lab/code" &&
+    log "rig code $deployed -> code-$sha"
+  if [ -n "$(git -C "$REPO" diff --name-only "${deployed#code-}" HEAD -- ops/skilllab/view.py ops/skilllab/lab.py 2>/dev/null || echo changed)" ]; then
+    "$REPO/ops/skilllab/view_install.sh" >> "$STATE/steward.log" 2>&1 && log "view reinstalled"
+  fi
+  rig 'ls -dt ~/skills-lab/code-* | tail -n +6 | xargs -r rm -rf'  # keep the last five
+fi
 rig 'L=~/skills-lab; [ -e $L/STOP ] && exit 0; [ -s $L/runner.pid ] && kill -0 $(cat $L/runner.pid) 2>/dev/null && exit 0
      setsid nohup bash $L/code/ops/skilllab/runner.sh >/dev/null 2>&1 < /dev/null & echo started' | grep -q started && log "runner started"
 
