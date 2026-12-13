@@ -161,7 +161,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   Every initial and repair round ends with an `end-to-end` step the engine appends: a test that starts the program as its README documents
   (a real process, no backing systems, the project's own code not mocked) and exercises each acceptance criterion a
   running program can show; failures are fixed in the code (control-plane#1: the final check read the code and
-  accepted, and `/api/services` returned 500 when the app was started). Packages the factory declares must exist on
+  accepted, and `/api/services` returned 500 when the app was started). In the first round an `end-to-end-harness` step comes
+  before it: the fixture that starts and stops the program, a health test and deploy.json, so the end-to-end step only adds
+  the criteria (one step doing all of it ran out of turns, control-plane#1, 2026-12-13). Packages the factory declares must exist on
   PyPI with a first release at least 90 days old (`package_problems`); otherwise the planner chooses again.
 - Merging on its own (product decision 007): in a repository with the topic `gflo-automerge`, a delivered build's
   pull request is merged by the issue loop (owner's token on acer, `force_merge`) once it was opened by the factory and

@@ -95,8 +95,12 @@ class Engine(unittest.TestCase):
     def test_a_three_step_request_is_delivered_end_to_end(self):
         record = self.request()
         self.assertEqual(record['status'], 'delivered')
-        self.assertEqual(record['steps']['committed'], 4)  # the plan's three steps, then the end-to-end test
+        self.assertEqual(record['steps']['committed'], 5)  # the plan's three steps, then the end-to-end test in two
         self.assertEqual([s['id'] for s in record['plan']['steps']], ['parse', 'store', 'show', 'end-to-end'])
+        spec = json.loads((self.root / 'out' / 'queue-spec.json').read_text())
+        self.assertEqual([s['id'] for s in spec['steps']], ['parse', 'store', 'show', 'end-to-end-harness', 'end-to-end'])
+        self.assertIn('only its harness', self.objectives[-2])  # first the process that starts and stops the program
+        self.assertIn('Leave the acceptance criteria to the next step', self.objectives[-2])
         self.assertIn('start the program exactly as the README', self.objectives[-1])
         self.assertIn('- notes.txt names parse, store and show', self.objectives[-1])  # the criteria it exercises
         self.assertIn('deploy.json at the top of the repository, {"command": [how to start it]', self.objectives[-1])
@@ -313,7 +317,7 @@ class Engine(unittest.TestCase):
         self.request()
         text = engine.show(self.root / 'out')
         for expected in ('# Request: delivered', 'Notes list the three parts.', '1. `parse`: add parse',
-                         '4 of 4 committed.', 'Decision: accept', 'met: notes.txt names parse'):
+                         '5 of 5 committed.', 'Decision: accept', 'met: notes.txt names parse'):
             self.assertIn(expected, text)
         stages = [json.loads(line)['stage'] for line in (self.root / 'out' / 'events.jsonl').read_text().splitlines()]
         self.assertEqual(stages, ['request', 'intent', 'plan', 'dependencies', 'base', 'steps', 'integration', 'final', 'verification', 'outcome'])
@@ -351,7 +355,9 @@ class Engine(unittest.TestCase):
         self.assertEqual(record['status'], 'delivered')
         evidence = json.loads(next(b for s, b in self.bodies if s == 'repair')['messages'][1]['content'])
         self.assertEqual(evidence['final_check']['unmet'][0]['evidence'], 'no show')
-        self.assertEqual(evidence['accepted'], ['parse', 'store', 'show', 'end-to-end'])
+        self.assertEqual(evidence['accepted'], ['parse', 'store', 'show', 'end-to-end-harness', 'end-to-end'])
+        repair_spec = json.loads((self.root / 'out' / 'queue-r1-spec.json').read_text())  # the harness exists by then
+        self.assertNotIn('end-to-end-harness', [s['id'] for s in repair_spec['steps']])
         repair = record['repairs'][0]
         self.assertEqual((repair['failed_step'], repair['final_check']['decision'], repair['queue']), ('final check', 'reject', 'queue-r1'))
         self.assertIn('add wiring\nAdd or extend an end-to-end test', (Path(record['integration']) / 'notes.txt').read_text())
@@ -576,7 +582,7 @@ class Engine(unittest.TestCase):
         self.assertEqual((record['status'], record['dependencies']), ('delivered', ['flask>=3', 'pytest']))
         clone = self.root / 'out' / 'queue' / 'integration'
         self.assertIn('dependencies = ["flask>=3", "pytest"]', (clone / 'pyproject.toml').read_text())
-        self.assertEqual(len(self.objectives), 4)
+        self.assertEqual(len(self.objectives), 5)
         for objective in self.objectives:
             self.assertIn('do not edit them. Third-party packages available: flask>=3, pytest.', objective)
         self.assertIn('Packages declared for the change: flask>=3, pytest', engine.show(self.root / 'out'))

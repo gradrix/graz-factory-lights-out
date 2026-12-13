@@ -203,6 +203,17 @@ E2E = ('Add or extend an end-to-end test (tests/test_end_to_end.py) that uses th
        'non-empty text its successful response must contain}}, "env": {{plain non-secret settings it needs}}}}, and start it in the test with exactly '
        'that command and env. It runs in its own container and is reached from outside it: it must listen on 0.0.0.0 '
        '(all interfaces), never 127.0.0.1 or localhost. Acceptance criteria:\n{}')
+HARNESS_ID = 'end-to-end-harness'
+HARNESS = ('Start tests/test_end_to_end.py with only its harness: a fixture that starts the program exactly as the README or '
+           'the entry point documents it (a real process: server, command line or script, no backing systems unless the '
+           'project documents fakes for them), waits until it is ready and stops it, and one test that it starts and '
+           '(for a service) answers its health path with HTTP 200. Do not mock or patch the project\'s own code. When the '
+           'program is a long-running service (a web app or API), also add deploy.json at the top of the repository, '
+           '{{"command": [how to start it], "port": the port it listens on, "health": a path string (such as "/health"), '
+           '"smoke": {{"path": a real user-operation path, "status": 200, "contains": non-empty text its successful response '
+           'must contain}}, "env": {{plain non-secret settings it needs}}}}, and start it in the fixture with exactly that '
+           'command and env, listening on 0.0.0.0 (never 127.0.0.1 or localhost). Leave the acceptance criteria to the next '
+           'step; they are:\n{}')
 PACKAGE_MIN_DAYS = 90  # a package the factory adds must have been on PyPI this long (typosquats, fresh malicious uploads)
 
 
@@ -536,8 +547,12 @@ def _run_request(text, repo, out, *, config, registry, client_for, run_steps, ad
         """One change-queue round on BASE (the source repository, or the previous round's integration clone)."""
         # A repair planner controls the repairs, never whether the final behavioral gate runs.
         gate_id = E2E_ID if name == 'queue' else f'{E2E_ID}-{name}'
-        round_steps = [s for s in round_steps if not s['id'].startswith(E2E_ID)] + [
-            {'id': gate_id, 'objective': E2E.format('\n'.join('- ' + c for c in intent['acceptance']))}]
+        criteria = '\n'.join('- ' + c for c in intent['acceptance'])
+        # the first round builds the end-to-end test in two steps, its harness first: one step doing harness,
+        # deploy.json and every criterion took 2 attempts in one control-plane#1 run and ran out of all 3 in the next (2026-12-13)
+        harness = [{'id': HARNESS_ID, 'objective': HARNESS.format(criteria)}] if name == 'queue' else []
+        round_steps = [s for s in round_steps if not s['id'].startswith(E2E_ID)] + harness + [
+            {'id': gate_id, 'objective': E2E.format(criteria)}]
         note = FIXED.format(', '.join(record.data['dependencies']) or 'those already declared, else the standard library only')
         spec = record.out / f'{name}-spec.json'
         spec.write_text(json.dumps({'repo': str(base), 'pytest_args': config.get('pytest_args', 'tests'),
