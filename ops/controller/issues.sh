@@ -827,7 +827,9 @@ if [ "${1:-}" = --stop ]; then  # REPO N TEXT: by hand, stop every process of th
   shift
   [[ $# = 3 && $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $2 =~ ^[0-9]+$ && -n $3 ]] || { echo "usage: issues.sh --stop OWNER/REPO N TEXT" >&2; exit 2; }
   folder="factory/change[s]/${1//\//-}-$2/"  # the bracket keeps the pattern from matching the shell that runs it
-  stopped=$(rig "pids=\$(pgrep -f '$folder' | tr '\n' ' '); [ -z \"\$pids\" ] || kill -TERM \$pids; sleep 3; left=\$(pgrep -f '$folder' | tr '\n' ' '); [ -z \"\$left\" ] || kill -KILL \$left; echo \$pids" 2>/dev/null) || stopped=
+  # pkill, not kill $pids: the rig's login shell is zsh, which passes "$pids" as one word, so kill refused it and the
+  # build kept running while the log said stopped (control-plane#1, 2026-12-13)
+  stopped=$(rig "pgrep -f '$folder' | tr '\n' ' '; pkill -TERM -f '$folder'; sleep 3; pkill -KILL -f '$folder'; true" 2>/dev/null) || stopped=
   hand_action "$1" "$2"; ROUND=1; log "$1#$2 stopped by hand (processes: ${stopped:-none}): $3"; exit 0
 fi
 if [ "${1:-}" = --finish ]; then  # by hand: a release the loop did not finish; its outcome is an event and an intervention

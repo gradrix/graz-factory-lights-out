@@ -1068,6 +1068,9 @@ class IssueLoop(unittest.TestCase):
         done = subprocess.run(['bash', str(LOOP), '--stop', 'o/my-lab', '7', 'parked'], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("pgrep -f 'factory/change[s]/o-my-lab-7/'", (self.fake / 'stops').read_text())
+        # pkill matches by pattern: no list of pids for the rig's zsh to keep as one word
+        self.assertIn("pkill -KILL -f 'factory/change[s]/o-my-lab-7/'", (self.fake / 'stops').read_text())
+        self.assertNotIn('kill -TERM $', (self.fake / 'stops').read_text())
         rounds, events = self.shipped()
         self.assertEqual(rounds[-1]['interventions'].get('o/my-lab#7'), 1)
         self.assertEqual(events[-1]['text'], 'stopped by hand (processes: 101 102): parked')
