@@ -220,6 +220,8 @@ def collect(now=None):
 
 COLORS = {'request': '#64748b', 'intent': '#8b5cf6', 'plan': '#6366f1', 'steps': '#0ea5e9', 'integration': '#14b8a6',
           'final': '#f59e0b', 'repairs': '#ef4444', 'verification': '#10b981', 'outcome': '#10b981'}
+LABELS = {'request': 'setup + waiting for the GPU', 'intent': 'understand', 'final': 'final check', 'repairs': 'repair plan',
+          'integration': 'integrate', 'outcome': 'outcome'}
 STATUS = {'accepted': 'ok', 'delivered': 'ok', 'live': 'ok', 'verified': 'ok', 'running': 'run', 'waiting': 'wait',
           'exhausted': 'bad', 'rejected': 'bad', 'failed': 'bad', 'stopped': 'bad', 'refused': 'bad', 'interrupted': 'bad',
           'needs_input': 'warn', 'not built': 'bad', 'gaps': 'warn', 'ok': 'ok'}
@@ -251,7 +253,7 @@ def bar(spans, start, end, label=True):
         left = max(0.0, (span['start'] - start) / total * 100)
         width = max(0.4, min(100 - left, (span['end'] - span['start']) / total * 100))
         color = span.get('color') or COLORS.get(span.get('stage'), '#94a3b8')
-        text = span.get('label', span.get('stage', ''))
+        text = span.get('label') or LABELS.get(span.get('stage'), span.get('stage', ''))
         out.append(f'<div class="seg" style="left:{left:.2f}%;width:{width:.2f}%;background:{color}" '
                    f'title="{e(text)} {clock(span["start"])}–{clock(span["end"])} ({dur(span["end"] - span["start"])})">'
                    f'{e(text) if label and width > 6 else ""}</div>')
@@ -333,7 +335,7 @@ def render(data):
                     f'<div class="reqbody"><a href="{e(req["link"])}">issue thread</a>'
                     + (f'<div class="objective">{e(latest["objective"])}</div>' if latest and latest['objective'] else '')
                     + runs + older + f'<details class="log"><summary>loop log</summary>{log}</details></div></details>')
-    legend = ''.join(f'<span class="key" style="background:{c}">{e(k)}</span>' for k, c in COLORS.items())
+    legend = ''.join(f'<span class="key" style="background:{c}">{e(LABELS.get(k, k))}</span>' for k, c in COLORS.items())
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style></head><body>
 <header><h1>Factory</h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/api.json">data</a></span></header>
@@ -355,7 +357,7 @@ header{display:flex;gap:16px;align-items:baseline}.muted,small{color:var(--muted
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}.big{font-size:26px;font-weight:700}
 .cols{display:grid;grid-template-columns:2fr 1fr;gap:16px}table{border-collapse:collapse;width:100%;background:var(--card)}
 td{border-bottom:1px solid var(--line);padding:5px 8px;font-size:13px}.mono{font:12px ui-monospace,monospace;white-space:pre-wrap}
-.pill{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;background:#475569;color:#fff}
+.pill{display:inline-block;white-space:nowrap;padding:0 8px;border-radius:999px;font-size:12px;background:#475569;color:#fff}
 .pill.ok{background:#059669}.pill.bad{background:#dc2626}.pill.warn{background:#d97706}.pill.run{background:#0284c7}.pill.wait{background:#64748b}
 .req{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:8px 12px}
 .req>summary{cursor:pointer;font-size:15px}.issue{font-weight:700;margin-right:6px}.reqbody{margin-top:8px}

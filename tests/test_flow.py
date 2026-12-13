@@ -97,6 +97,7 @@ class Flow(unittest.TestCase):
         page = self.flow.render(self.flow.collect(self.now))
         self.assertIn('router on CPU', page)
         self.assertIn('queue:210', page)
+        self.assertIn('setup + waiting for the GPU', page)  # the time before the engine's first stage, named for what it is
 
     def test_the_page_escapes_what_it_shows_and_never_reads_secrets(self):
         data = self.flow.collect(self.now)
