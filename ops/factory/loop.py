@@ -113,7 +113,21 @@ def git(repo, *args):
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def failure(round_dir, done, spec_atoms):
+def checks_of(state, run):
+    """The last attempt's acceptance output for RUN under the queue's STATE (its failing tests), or ''. The progress log
+    alone shows only model turns (control-plane#1 2026-12-13: the planner got "model turn 20/20" as the evidence)."""
+    attempts = sorted((Path(state) / str(run) / 'attempts').glob('*/verification.json'),
+                      key=lambda p: int(p.parent.name) if p.parent.name.isdigit() else 0) if state and run else []
+    if not attempts:
+        return ''
+    try:
+        checks = json.loads(attempts[-1].read_text()).get('checks') or []
+    except (OSError, ValueError):
+        return ''
+    return '\n'.join((c.get('output') or '')[-2000:] for c in checks if isinstance(c, dict))[-LOG_TAIL:]
+
+
+def failure(round_dir, done, spec_atoms, state=None):
     """The first atom of a round that was not committed, with its evidence; None when all were."""
     for atom in spec_atoms:
         result = done.get(atom['id'])
@@ -122,7 +136,8 @@ def failure(round_dir, done, spec_atoms):
         log = Path(round_dir) / 'steps' / atom['id'] / 'run.log'
         return {'atom': atom['id'], 'behaviour': atom['behaviour'], 'test_path': atom['test_path'], 'files': atom['files'],
                 'status': (result or {}).get('status', 'not reached'), 'detail': (result or {}).get('detail', ''),
-                'log_tail': log.read_text(errors='replace')[-LOG_TAIL:] if log.exists() else '',
+                'checks': checks_of(state, (result or {}).get('run')),
+                'log_tail': log.read_text(errors='replace')[-LOG_TAIL // 4:] if log.exists() else '',
                 'not_reached': [a['id'] for a in spec_atoms if a['id'] not in done]}
     return None
 
@@ -178,7 +193,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                 k: v for r in rounds for k, v in r.get('done', {}).items()}})
         integration = queue_dir / 'integration'
         work = integration if (integration / '.git').exists() else Path(current['base'])
-        evidence = failure(queue_dir, current['done'], current['atoms'])
+        evidence = failure(queue_dir, current['done'], current['atoms'], config.get('queue_state', record.out.parent / 'state'))
         if evidence is None:
             problem = engine.deploy_problem(work, config.get('protected_env') or ())
             if problem:

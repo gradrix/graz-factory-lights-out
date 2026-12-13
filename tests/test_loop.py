@@ -47,7 +47,11 @@ class FakeQueue:
         done = {}
         for step in spec['steps']:
             if step['id'] in self.fail:
-                done[step['id']] = {'status': 'exhausted', 'detail': 'Acceptance failed within the attempt budget'}
+                done[step['id']] = {'status': 'exhausted', 'detail': 'Acceptance failed within the attempt budget', 'run': 'r1'}
+                for n, text in ((1, 'first try'), (2, 'NEW FAILURE tests.test_views::test_services_list')):
+                    attempt = queue_out.parent.parent / 'state' / 'r1' / 'attempts' / str(n)
+                    attempt.mkdir(parents=True, exist_ok=True)
+                    (attempt / 'verification.json').write_text(json.dumps({'checks': [{'output': text}]}))
                 (queue_out / 'steps' / step['id']).mkdir(parents=True)
                 (queue_out / 'steps' / step['id'] / 'run.log').write_text('NEW FAILURE tests.test_e2e::test_label\n')
                 break
@@ -107,6 +111,8 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(record['status'], 'delivered')
         revise, workspace = self.prompts[1]
         self.assertIn('NEW FAILURE tests.test_e2e::test_label', revise)
+        self.assertIn('NEW FAILURE tests.test_views::test_services_list', revise)  # the last attempt's failing tests
+        self.assertNotIn('first try', revise)
         self.assertIn('Accepted so far: alpha', revise)
         self.assertIn('"not_reached"', revise)
         # the second round builds on the first round's accepted work, with the new atoms only
