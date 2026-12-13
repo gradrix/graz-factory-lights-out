@@ -279,7 +279,9 @@ def heal(workspace, signature, evidence, issue, out, *, codex=codex_box, run_tes
                 return result
         (out / 'fix.patch').write_text(patch_of(workspace))
         kind = FACTORY_ERRORS.search(signature)
-        code = next(f for f in files if not f.startswith('tests/'))
+        # the code it fixed, not its docs (2026-12-13: "EngineError in docs/operations.md" for a fix to ops/factory/engine.py)
+        others = [f for f in files if not f.startswith('tests/')]
+        code = next((f for f in others if not f.startswith('docs/') and not f.endswith('.md')), others[0])
         result['title'] = f'{kind.group(1) if kind else "factory failure"} in {code}'  # the public commit says no more
         result['outcome'] = 'verified'
         return result

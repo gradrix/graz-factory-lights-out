@@ -51,6 +51,8 @@ class Heal(unittest.TestCase):
     @staticmethod
     def good_fix(ws):
         (ws / 'gflo' / 'loop.py').write_text('LIMIT = 3\nFIXED = True\n')
+        (ws / 'docs').mkdir(exist_ok=True)
+        (ws / 'docs' / 'operations.md').write_text('The loop is fixed.\n')
         (ws / 'tests' / 'test_loop.py').write_text('import unittest\n# reproduces the failure\n')
 
     @staticmethod
@@ -80,11 +82,11 @@ class Heal(unittest.TestCase):
     def test_a_fix_with_a_red_then_green_test_a_passing_suite_and_an_approving_review_is_verified_as_a_patch(self):
         result = self.run_heal(self.good_fix)
         self.assertEqual(result['outcome'], 'verified', result['reason'])
-        self.assertEqual((result['files'], result['base']), (['gflo/loop.py', 'tests/test_loop.py'], self.base))
+        self.assertEqual((result['files'], result['base']), (['docs/operations.md', 'gflo/loop.py', 'tests/test_loop.py'], self.base))
         self.assertEqual([m for m, _ in self.prompts], ['rw', 'ro'])  # fixer, then a fresh read-only reviewer
         self.assertIn('FIXED = True', self.prompts[1][1])  # the reviewer sees the diff
         self.assertEqual(json.loads((self.root / 'out' / 'heal.json').read_text())['outcome'], 'verified')
-        self.assertEqual(result['title'], 'KeyError in gflo/loop.py')
+        self.assertEqual(result['title'], 'KeyError in gflo/loop.py')  # the code, not the docs that sort first
         self.assertIn('This repository is public', self.prompts[0][1])
         fresh = self.root / 'fresh'
         subprocess.run(['git', 'clone', '-q', str(self.ws), str(fresh)], check=True)
