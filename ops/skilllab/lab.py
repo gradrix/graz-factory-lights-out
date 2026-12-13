@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Skills lab (unit 31): does a skill help a local model in a plain agent harness?
+
+A trial cell is one arm (a skill directory, or `none`) on a fixed task list, each task run k times through Harbor with
+the Pi agent, its model calls going through the GPU relay (`ops/gpu/relay.py`). This module holds the parts that need
+no GPU:
+
+  lab.py pick SUITE_DIR --n N [--split search|heldout] [--complexity standard] [--images python,node] > tasks.txt
+      a fixed task list: stratified by archetype, ordered by a salted hash, split by task (never by sample)
+  lab.py rows JOB_DIR --arm ARM [--calls calls.jsonl] > rows.jsonl
+      one row per trial: score (mean of the verifier's reward dimensions), passed (all dimensions 1), turns, tool calls,
+      tokens, agent seconds without GPU waits, whether the agent opened a SKILL.md, exceptions
+  lab.py compare ROWS.jsonl... --arm ARM [--base none] [--json]
+      per-task paired differences (arm minus base, each the mean over its samples) with a task bootstrap interval for
+      every metric; the base arm's own split-half difference is the noise floor. Verdict for the score: helps when
+      the 90% interval is above 0 and the gain exceeds the noise floor, hurts when it is below 0, else no evidence.
+
+Rows never hold task text or model output, so results can be committed as aggregates.
+"""
+import argparse
+import hashlib
+import json
+import random
+import re
+import statistics
+import sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+SALT = 'unit31'
+HELDOUT_SHARE = 0.4
+METRICS = ('score', 'passed', 'turns', 'tool_calls', 'tokens_in', 'tokens_out', 'agent_s')
+LOWER_IS_BETTER = {'turns', 'tool_calls', 'tokens_in', 'tokens_out', 'agent_s'}
+
+
+def _rank(name, salt=SALT):
+    return int(hashlib.sha256(f'{salt}:{name}'.encode()).hexdigest(), 16)
+
+
+def split_of(name):
+    return 'heldout' if _rank(name, SALT + ':split') % 1000 < HELDOUT_SHARE * 1000 else 'search'
+
+
+def _toml_field(text, key):
+    found = re.search(rf'^{key}\s*=\s*"([^"]*)"', text, re.M)
+    return found.group(1) if found else None
+
+
+def tasks_of(suite):
+    """(name, archetype, complexity, base image) for every task directory of a downloaded Harbor dataset."""
+    out = []
+    for toml in sorted(Path(suite).glob('*/task.toml')):
+        text = toml.read_text()
+        image = re.search(r'base_image_pins\]\s*\n"([^":@]+)', text)
+        out.append({'name': _toml_field(text, 'name') or toml.parent.name, 'archetype': _toml_field(text, 'archetype'),
+                    'complexity': _toml_field(text, 'complexity'), 'image': image.group(1) if image else None})
+    return out
+
+
+def pick(tasks, n, split='search', complexity=None, images=None):
+    """n tasks, round-robin over archetypes (each archetype's tasks in salted-hash order), only from the given split."""
+    pool = [t for t in tasks if split_of(t['name']) == split
+            and (not complexity or t['complexity'] in complexity)
+            and (not images or (t['image'] or '').rsplit('/', 1)[-1] in images)]
+    by_kind = defaultdict(list)
+    for t in sorted(pool, key=lambda t: _rank(t['name'])):
+        by_kind[t['archetype']].append(t)
+    kinds = sorted(by_kind, key=lambda k: _rank(k))
+    chosen = []
+    while len(chosen) < n and any(by_kind.values()):
+        for kind in kinds:
+            if by_kind[kind] and len(chosen) < n:
+                chosen.append(by_kind[kind].pop(0))
+    return chosen
+
+
+def _time(text):
+    return datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp() if text else None
+
+
+def skill_opened(steps):
+    for step in steps:
+        for call in step.get('tool_calls') or []:
+            if 'SKILL.md' in json.dumps(call.get('arguments') or {}):
+                return True
+    return False
+
+
+def row_of(trial_dir, arm, calls=()):
+    trial = Path(trial_dir)
+    result = json.loads((trial / 'result.json').read_text())
+    rewards = ((result.get('verifier_result') or {}).get('rewards')) or {}
+    values = [float(v) for v in rewards.values() if isinstance(v, (int, float))]
+    agent = result.get('agent_result') or {}
+    execution = result.get('agent_execution') or {}
+    start, end = _time(execution.get('started_at')), _time(execution.get('finished_at'))
+    steps = []
+    trajectory = trial / 'agent' / 'trajectory.json'
+    if trajectory.exists():
+        steps = json.loads(trajectory.read_text()).get('steps') or []
+    mine = [c for c in calls if start is not None and end is not None and start <= c.get('ts', 0) <= end + 5]
+    waited = sum(c.get('gpu_wait_s') or 0 for c in mine)
+    exception = result.get('exception_info')
+    return {
+        'arm': arm, 'task': result.get('task_name'), 'trial': result.get('trial_name'),
+        'score': round(statistics.fmean(values), 4) if values else None,
+        'passed': (all(v >= 1.0 for v in values) if values else None),
+        'dims': {k: v for k, v in rewards.items() if isinstance(v, (int, float))},
+        'turns': sum(1 for s in steps if s.get('source') == 'agent'),
+        'tool_calls': sum(len(s.get('tool_calls') or []) for s in steps),
+        'tokens_in': agent.get('n_input_tokens'), 'tokens_out': agent.get('n_output_tokens'),
+        'tokens_cached': agent.get('n_cache_tokens'),
+        'agent_s': round(end - start - waited, 1) if start is not None and end is not None else None,
+        'gpu_wait_s': round(waited, 1), 'model_calls': len(mine), 'skill_opened': skill_opened(steps),
+        'exception': (exception or {}).get('exception_type') if isinstance(exception, dict) else (str(exception) if exception else None),
+        'reward_valid': result.get('reward_valid'),
+    }
+
+
+def rows(job_dir, arm, calls=()):
+    return [row_of(d, arm, calls) for d in sorted(Path(job_dir).iterdir()) if (d / 'result.json').exists()]
+
+
+def _per_task(rows_, arm, metric):
+    """Per task: the list of this arm's values for the metric (None and failed-to-score trials left out)."""
+    out = defaultdict(list)
+    for r in rows_:
+        value = r.get(metric)
+        if r['arm'] == arm and value is not None:
+            out[r['task']].append(float(value))
+    return out
+
+
+def _interval(diffs, draws=4000, seed=0):
+    rng = random.Random(seed)
+    means = sorted(statistics.fmean(rng.choices(diffs, k=len(diffs))) for _ in range(draws))
+    return means[int(0.05 * draws)], means[int(0.95 * draws) - 1], sum(m > 0 for m in means) / draws
+
+
+def paired(rows_, arm, base, metric):
+    a, b = _per_task(rows_, arm, metric), _per_task(rows_, base, metric)
+    common = sorted(set(a) & set(b))
+    if not common:
+        return None
+    diffs = [statistics.fmean(a[t]) - statistics.fmean(b[t]) for t in common]
+    low, high, above = _interval(diffs)
+    flips = {'better': sum(d > 0 for d in diffs), 'worse': sum(d < 0 for d in diffs), 'same': sum(d == 0 for d in diffs)}
+    return {'tasks': len(common), 'arm_mean': round(statistics.fmean(statistics.fmean(a[t]) for t in common), 4),
+            'base_mean': round(statistics.fmean(statistics.fmean(b[t]) for t in common), 4),
+            'diff': round(statistics.fmean(diffs), 4), 'low90': round(low, 4), 'high90': round(high, 4),
+            'p_above_0': round(above, 3), 'tasks_changed': flips}
+
+
+def noise_floor(rows_, base, metric='score'):
+    """The base arm against itself: per task, mean of the first half of its samples minus the second half. Its 90%
+    interval half-width is the change an arm must exceed before a gain counts."""
+    per_task = _per_task(rows_, base, metric)
+    diffs = []
+    for values in per_task.values():
+        if len(values) >= 2:
+            half = len(values) // 2
+            diffs.append(statistics.fmean(values[:half]) - statistics.fmean(values[half:2 * half]))
+    if len(diffs) < 3:
+        return None
+    low, high, _ = _interval(diffs)
+    flip = sum(1 for v in per_task.values() if len(set(v)) > 1) / len(per_task)
+    return {'tasks': len(diffs), 'halfwidth': round((high - low) / 2, 4), 'tasks_that_vary': round(flip, 3)}
+
+
+def compare(rows_, arm, base='none'):
+    out = {'arm': arm, 'base': base, 'metrics': {m: paired(rows_, arm, base, m) for m in METRICS},
+           'noise': noise_floor(rows_, base)}
+    score, noise = out['metrics']['score'], out['noise']
+    opened = [r['skill_opened'] for r in rows_ if r['arm'] == arm]
+    out['skill_opened_share'] = round(sum(opened) / len(opened), 3) if opened else None
+    if not score:
+        out['verdict'] = 'no data'
+    elif noise is None:
+        out['verdict'] = 'no noise floor (base needs >= 2 samples on >= 3 tasks)'
+    elif score['low90'] > 0 and score['diff'] > noise['halfwidth']:
+        out['verdict'] = 'helps'
+    elif score['high90'] < 0:
+        out['verdict'] = 'hurts'
+    else:
+        out['verdict'] = 'no evidence'
+    return out
+
+
+def _read_rows(paths):
+    out = []
+    for path in paths:
+        out += [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('pick')
+    p.add_argument('suite')
+    p.add_argument('--n', type=int, required=True)
+    p.add_argument('--split', choices=('search', 'heldout'), default='search')
+    p.add_argument('--complexity', default='standard', help='comma list; empty for any')
+    p.add_argument('--images', default='python', help='comma list of base images; empty for any')
+    r = sub.add_parser('rows')
+    r.add_argument('job_dir')
+    r.add_argument('--arm', required=True)
+    r.add_argument('--calls')
+    c = sub.add_parser('compare')
+    c.add_argument('rows', nargs='+')
+    c.add_argument('--arm', required=True)
+    c.add_argument('--base', default='none')
+    args = parser.parse_args(argv)
+    if args.command == 'pick':
+        chosen = pick(tasks_of(args.suite), args.n, args.split,
+                      [x for x in args.complexity.split(',') if x] or None, [x for x in args.images.split(',') if x] or None)
+        for t in chosen:
+            print(t['name'])
+    elif args.command == 'rows':
+        calls = _read_rows([args.calls]) if args.calls and Path(args.calls).exists() else []
+        for row in rows(args.job_dir, args.arm, calls):
+            print(json.dumps(row))
+    else:
+        print(json.dumps(compare(_read_rows(args.rows), args.arm, args.base), indent=1))
+
+
+if __name__ == '__main__':
+    main()

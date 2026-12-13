@@ -1,0 +1,108 @@
+"""Skills lab (unit 31): fixed task lists with a held-out split, one row per Harbor trial, and paired verdicts that
+need a gain beyond the base arm's own noise."""
+import json
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops' / 'skilllab'))
+
+import lab  # noqa: E402
+
+
+def suite(root, n=60):
+    kinds = ['repair_debug', 'audit_report', 'plan_decide']
+    for i in range(n):
+        d = Path(root) / f'task_{i}'
+        d.mkdir(parents=True)
+        image = 'python' if i % 4 else 'node'
+        d.joinpath('task.toml').write_text(
+            f'[task]\nname = "s/task_{i}"\n[metadata]\narchetype = "{kinds[i % 3]}"\ncomplexity = "standard"\n'
+            f'[metadata.base_image_pins]\n"{image}:3.12-slim" = "sha256:x"\n')
+    return root
+
+
+class Pick(unittest.TestCase):
+    def test_lists_are_fixed_stratified_and_never_mix_the_splits(self):
+        root = suite(tempfile.mkdtemp())
+        tasks = lab.tasks_of(root)
+        search = lab.pick(tasks, 12, 'search', images=['python'])
+        heldout = lab.pick(tasks, 12, 'heldout', images=['python'])
+        self.assertEqual([t['name'] for t in search], [t['name'] for t in lab.pick(tasks, 12, 'search', images=['python'])])
+        self.assertFalse({t['name'] for t in search} & {t['name'] for t in heldout})
+        self.assertEqual({t['image'] for t in search}, {'python'})
+        counts = {k: sum(t['archetype'] == k for t in search) for k in ('repair_debug', 'audit_report', 'plan_decide')}
+        self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
+
+
+def trial(job, name, rewards, steps, start='2026-12-14T00:00:00Z', end='2026-12-14T00:10:00Z', exception=None):
+    d = Path(job) / name
+    (d / 'agent').mkdir(parents=True)
+    d.joinpath('result.json').write_text(json.dumps({
+        'task_name': f's/{name.split("__")[0]}', 'trial_name': name,
+        'verifier_result': {'rewards': rewards}, 'reward_valid': True, 'exception_info': exception,
+        'agent_result': {'n_input_tokens': 1000, 'n_output_tokens': 100, 'n_cache_tokens': 800},
+        'agent_execution': {'started_at': start, 'finished_at': end}}))
+    d.joinpath('agent', 'trajectory.json').write_text(json.dumps({'steps': steps}))
+
+
+class Rows(unittest.TestCase):
+    def test_a_row_scores_the_reward_dimensions_counts_turns_and_calls_and_drops_gpu_waits(self):
+        job = tempfile.mkdtemp()
+        steps = [{'source': 'user'},
+                 {'source': 'agent', 'tool_calls': [{'arguments': {'path': '/skills/x/SKILL.md'}}, {'arguments': {}}]},
+                 {'source': 'agent', 'tool_calls': []}]
+        trial(job, 'task_1__a', {'a': 1, 'b': 0.5}, steps)
+        t0 = lab._time('2026-12-14T00:00:00Z')
+        calls = [{'ts': t0 + 10, 'gpu_wait_s': 60}, {'ts': t0 + 100, 'gpu_wait_s': 0}, {'ts': t0 + 9999, 'gpu_wait_s': 500}]
+        row = lab.rows(job, 'x', calls)[0]
+        self.assertEqual((row['score'], row['passed'], row['turns'], row['tool_calls']), (0.75, False, 2, 2))
+        self.assertEqual((row['agent_s'], row['model_calls'], row['skill_opened']), (540.0, 2, True))
+
+    def test_a_trial_without_rewards_has_no_score(self):
+        job = tempfile.mkdtemp()
+        trial(job, 'task_2__a', {}, [], exception={'exception_type': 'AgentTimeoutError'})
+        row = lab.rows(job, 'none')[0]
+        self.assertEqual((row['score'], row['passed'], row['exception']), (None, None, 'AgentTimeoutError'))
+
+
+def rows_for(arm, effect, tasks=30, k=4, seed=1, noise=0.1):
+    rng = random.Random(seed)
+    out = []
+    for t in range(tasks):
+        base = rng.random() * 0.6 + 0.2
+        for _ in range(k):
+            out.append({'arm': arm, 'task': f't{t}', 'score': min(1, max(0, base + effect + rng.gauss(0, noise))),
+                        'turns': 20 - effect * 10, 'skill_opened': arm != 'none'})
+    return out
+
+
+class Compare(unittest.TestCase):
+    def test_a_clear_gain_beyond_noise_helps(self):
+        verdict = lab.compare(rows_for('none', 0) + rows_for('s', 0.2), 's')
+        self.assertEqual(verdict['verdict'], 'helps')
+        self.assertGreater(verdict['metrics']['score']['tasks_changed']['better'], 20)
+
+    def test_a_clear_loss_hurts(self):
+        self.assertEqual(lab.compare(rows_for('none', 0) + rows_for('s', -0.2), 's')['verdict'], 'hurts')
+
+    def test_the_same_arm_under_another_name_shows_no_evidence(self):
+        same = [dict(r, arm='s') for r in rows_for('none', 0, seed=7)]
+        self.assertEqual(lab.compare(rows_for('none', 0) + same, 's')['verdict'], 'no evidence')
+
+    def test_a_gain_smaller_than_the_noise_floor_is_no_evidence(self):
+        rows_ = rows_for('none', 0, noise=0.3, k=4, tasks=200) + rows_for('s', 0.02, noise=0.3, k=4, tasks=200)
+        result = lab.compare(rows_, 's')
+        self.assertLess(result['metrics']['score']['diff'], result['noise']['halfwidth'])
+        self.assertEqual(result['verdict'], 'no evidence')
+
+    def test_one_sample_per_task_gives_no_verdict(self):
+        result = lab.compare(rows_for('none', 0, k=1) + rows_for('s', 0.3, k=1), 's')
+        self.assertTrue(result['verdict'].startswith('no noise floor'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -85,12 +85,17 @@ def by_turn(entry):
 
 
 class Gpu:
-    def __init__(self, root, clock=boot_clock, alive=pid_alive, hook=None, starts=proc_start, slice_s=None, boot=None):
+    def __init__(self, root, clock=boot_clock, alive=pid_alive, hook=None, starts=proc_start, slice_s=None, boot=None,
+                 lend_after=None):
         self.boot = boot_id() if boot is None else boot
         self.root = Path(root)
         # equal-class holders take turns: after holding this long, a holder gives way to an equal waiter at its next
         # safe point and goes behind it (unit 28c); 0 = never
         self.slice_s = float(os.environ.get('GPU_LEASE_SLICE', '1200')) if slice_s is None else slice_s
+        # an LLM holder idle this long (waiting on a hosted model, running tests) lends the GPU to the first waiting LLM
+        # job; the lender keeps its place, stays parked while idle and gets the GPU back at the borrower's next safe
+        # point after its own (unit 31); 0 = never lend
+        self.lend_after = float(os.environ.get('GPU_LEASE_LEND_AFTER', '120')) if lend_after is None else lend_after
         self.root.mkdir(parents=True, exist_ok=True)
         self.file = self.root / 'state.json'
         self.clock, self.alive, self.hook, self.starts = clock, alive, hook, starts
@@ -170,6 +175,15 @@ class Gpu:
             state['waiting'].append(entry)
         return entry['id']
 
+    @staticmethod
+    def _first(state):
+        """The waiter whose turn it is: strictest class, then oldest; parked (idle) waiters do not want the GPU now."""
+        return min((w for w in state['waiting'] if not w.get('idle')), key=by_turn, default=None)
+
+    def _lendable(self, holder, mine):
+        return (self.lend_after and holder.get('idle') and not holder['nested'] and holder.get('kind') == 'llm'
+                and mine.get('kind') == 'llm' and self.clock() - holder['idle'] >= self.lend_after)
+
     def try_grant(self, lid):
         """True when lid holds the GPU (or a nested lease) after this call. Raises HookFailed with the grant kept."""
         with self._state() as state:
@@ -182,7 +196,7 @@ class Gpu:
             if self._held(state, mine['parent']):
                 state['holder']['nested'].append(mine)
             elif (state['holder'] and state['holder'].get('idle') and not state['holder']['nested']
-                  and min(state['waiting'], key=by_turn) is mine and self._due(state['holder'], [mine])):
+                  and self._first(state) is mine and self._due(state['holder'], [mine])):
                 # the holder works on the CPU (unit 28f): the GPU goes to this stricter (or slice-due) request now; the
                 # holder keeps its place and its used slice, and waits for the turn at its next safe point
                 holder = state['holder']
@@ -192,12 +206,26 @@ class Gpu:
                     holder['ts'] = self.clock()
                     holder.pop('used', None)
                 holder.pop('idle')
+                holder.pop('loan', None)
                 holder['seen'] = self.clock()
                 state['waiting'].append(holder)
                 state['holder'] = mine
+                mine.pop('lent', None)
                 mine['granted'] = self.clock() - mine.pop('used', 0)
-            elif state['holder'] is None and min(state['waiting'], key=by_turn) is mine:
+            elif state['holder'] and self._first(state) is mine and self._lendable(state['holder'], mine):
+                # a loan (unit 31): the idle holder keeps its place, its used slice and its idle mark (parked), so it
+                # is not granted back until its next safe point clears the mark; then the borrower is due
+                holder = state['holder']
+                holder['used'] = self.clock() - holder.get('granted', self.clock())
+                holder['seen'] = self.clock()
+                holder['lent'] = True
+                state['waiting'].append(holder)
                 state['holder'] = mine
+                mine['loan'] = holder['id']
+                mine['granted'] = self.clock() - mine.pop('used', 0)
+            elif state['holder'] is None and self._first(state) is mine:
+                state['holder'] = mine
+                mine.pop('lent', None)
                 # a holder interrupted by a stricter request keeps the slice it had used (unit 28c review)
                 mine['granted'] = self.clock() - mine.pop('used', 0)
             else:
@@ -222,16 +250,19 @@ class Gpu:
             return True
 
     def idle(self, lid, on=True):
-        """Mark the holder LID as working on the CPU (any stricter waiter may take the GPU) or as using it again."""
+        """Mark LID as working on the CPU or as needing the GPU again. On the holder: a stricter waiter may take the
+        GPU, and after lend_after a waiting LLM job may borrow it. On a waiter (a lender, or a job that gave way):
+        parked, it is not granted until it asks again."""
         with self._state() as state:
             holder = state['holder']
-            if holder and holder['id'] == lid:
-                if on:
-                    holder['idle'] = self.clock()
-                else:
-                    holder.pop('idle', None)
-                return True
-            return False
+            entry = holder if holder and holder['id'] == lid else next((w for w in state['waiting'] if w['id'] == lid), None)
+            if entry is None:
+                return False
+            if on:
+                entry['idle'] = entry.get('idle') or self.clock()  # an idle stretch counts from its start
+            else:
+                entry.pop('idle', None)
+            return True
 
     def known(self, lid):
         with self._state() as state:
@@ -270,8 +301,12 @@ class Gpu:
         return self._due(holder, state['waiting'])
 
     def _due(self, holder, waiting):
-        """A stricter request waits, or an equal one and the holder's time slice is used up."""
+        """A stricter request waits, or the lender of this borrowed GPU wants it back, or an equal one waits and the
+        holder's time slice is used up. Parked (idle) waiters do not count."""
+        waiting = [w for w in waiting if not w.get('idle')]
         if any(RANK[w['cls']] < RANK[holder['cls']] for w in waiting):
+            return True
+        if holder.get('loan') and any(w['id'] == holder['loan'] for w in waiting):
             return True
         used = self.clock() - holder.get('granted', self.clock())
         return bool(self.slice_s) and used >= self.slice_s and any(w['cls'] == holder['cls'] for w in waiting)
@@ -284,7 +319,8 @@ class Gpu:
             holder = state['holder']
             if not holder or holder['id'] != lid or holder['nested'] or not self._due(holder, state['waiting']):
                 return False
-            if any(RANK[w['cls']] < RANK[holder['cls']] for w in state['waiting']):  # strict: keeps its place and slice
+            holder.pop('loan', None)
+            if any(RANK[w['cls']] < RANK[holder['cls']] and not w.get('idle') for w in state['waiting']):  # strict: keeps its place and slice
                 holder['used'] = self.clock() - holder.get('granted', self.clock())
             else:  # a used-up slice: behind the equal waiters, with a fresh slice next time
                 holder['ts'] = self.clock()

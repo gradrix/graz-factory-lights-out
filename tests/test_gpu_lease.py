@@ -501,3 +501,100 @@ class IssueLoopBusy(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Lending(Base):
+    """Unit 31: an LLM holder idle past lend_after (waiting on a hosted model, running tests) lends the GPU to the first
+    waiting LLM job and gets it back at the borrower's next safe point once its own safe point asks for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.gpu.lend_after = 120
+
+    def factory_waiting_on_codex(self, kind='llm'):
+        f = self.ask('change:a', 'factory', kind=kind, pid=301)
+        self.assertTrue(self.gpu.try_grant(f))
+        self.gpu.idle(f)
+        return f
+
+    def test_an_idle_holder_lends_after_the_delay_and_keeps_its_place_while_parked(self):
+        f = self.factory_waiting_on_codex()
+        b = self.ask('skills:trial', pid=302)
+        self.tick(119)
+        self.assertFalse(self.gpu.try_grant(b))
+        self.tick(1)
+        self.assertTrue(self.gpu.try_grant(b))
+        self.assertEqual(self.gpu.status()['holder']['loan'], f)
+        self.assertFalse(self.gpu.try_grant(f))  # its `run` polls: parked, it does not take the GPU back
+        self.assertFalse(self.gpu.should_yield(b))
+
+    def test_the_lenders_safe_point_makes_the_borrower_give_way_and_the_lender_goes_first(self):
+        f = self.factory_waiting_on_codex()
+        b = self.ask('skills:trial', pid=302)
+        self.tick(120)
+        self.gpu.try_grant(b)
+        self.gpu.idle(f, on=False)  # the factory is back: its next model call wants the GPU
+        self.assertTrue(self.gpu.should_yield(b))
+        self.assertTrue(self.gpu.yield_turn(b, waiter_pid=302))
+        self.assertTrue(self.gpu.try_grant(f))
+        holder = self.gpu.status()['holder']
+        self.assertEqual(holder['id'], f)
+        self.assertNotIn('lent', holder)
+
+    def test_an_idle_borrower_hands_back_at_once_when_the_lender_asks(self):
+        f = self.factory_waiting_on_codex()
+        b = self.ask('skills:trial', pid=302)
+        self.tick(120)
+        self.gpu.try_grant(b)
+        self.gpu.idle(b)  # the borrower's agent runs a tool on the CPU
+        self.gpu.idle(f, on=False)
+        self.assertTrue(self.gpu.try_grant(f))
+        self.assertFalse(self.gpu.try_grant(b))  # and the borrower waits at its next safe point
+
+    def test_an_equal_class_lender_also_gets_its_gpu_back(self):
+        a = self.ask('queue:job', pid=311)
+        self.gpu.try_grant(a)
+        self.gpu.idle(a)
+        b = self.ask('skills:trial', pid=312)
+        self.tick(120)
+        self.assertTrue(self.gpu.try_grant(b))
+        self.gpu.idle(a, on=False)
+        self.assertTrue(self.gpu.should_yield(b))
+        self.assertTrue(self.gpu.yield_turn(b, waiter_pid=312))
+        self.assertTrue(self.gpu.try_grant(a))
+
+    def test_no_loan_for_media_holders_nested_leases_or_when_turned_off(self):
+        f = self.factory_waiting_on_codex(kind='media')
+        b = self.ask('skills:trial', pid=302)
+        self.tick(500)
+        self.assertFalse(self.gpu.try_grant(b))
+        self.gpu.release(f)
+        self.gpu.try_grant(b)
+        self.gpu.release(b)
+        g = self.factory_waiting_on_codex()
+        n = self.ask('change:a/step', 'factory', pid=303, parent=g)
+        self.gpu.try_grant(n)
+        c = self.ask('skills:other', pid=304)
+        self.tick(500)
+        self.assertFalse(self.gpu.try_grant(c))
+        self.gpu.release(n)
+        self.gpu.lend_after = 0
+        self.assertFalse(self.gpu.try_grant(c))
+
+    def test_the_lender_ending_leaves_the_borrower_holding_without_a_loan_to_answer(self):
+        f = self.factory_waiting_on_codex()
+        b = self.ask('skills:trial', pid=302)
+        self.tick(120)
+        self.gpu.try_grant(b)
+        self.gpu.release(f)
+        self.assertFalse(self.gpu.should_yield(b))
+
+    def test_a_free_gpu_goes_past_a_parked_lender_to_the_next_job(self):
+        f = self.factory_waiting_on_codex()
+        b = self.ask('skills:trial', pid=302)
+        self.tick(120)
+        self.gpu.try_grant(b)
+        self.gpu.release(b)  # the borrower is done; the factory still waits on Codex
+        c = self.ask('skills:next', pid=305)
+        self.assertFalse(self.gpu.try_grant(f))
+        self.assertTrue(self.gpu.try_grant(c))

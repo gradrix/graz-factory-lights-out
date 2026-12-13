@@ -125,3 +125,23 @@ of the wall clock (WSL2 resyncs its clock after host sleep); a job whose lease w
 class instead of continuing unleased (standard lease practice: a holder that lost its lease stops using the resource);
 the pause log is trimmed. Still open: a single long model call cannot be interrupted, so an image can wait several
 minutes (13:13 on 2026-12-12: 4.5 min). Bounding that needs aborting and redoing the call; measured first.
+
+## Update 2026-12-14: lending an idle GPU; a relay for agents without safe points (unit 31)
+
+Observed 2026-12-13/14: a hybrid factory build (control-plane#1) held its `factory` lease marked idle for more than 20
+minutes while Codex planned or repaired on the cloud; two batch jobs waited behind it with the GPU unused. The idle mark
+(unit 28f) only let a *stricter* class take the GPU. Two changes, decided by the agent under the owner's instruction to
+improve the scheduler where the skills lab needs it (2026-12-13):
+
+- **Lending.** An `llm` holder idle for `GPU_LEASE_LEND_AFTER` seconds (default 120; 0 = never) lends the GPU to the first
+  waiting `llm` job, whatever its class. The lender keeps its place and its used slice and stays parked while idle (a
+  parked waiter is never granted and does not make a holder due). Its next safe point clears the mark; the borrower is
+  then due and gives way at its own next safe point, or at once when it is itself idle. So the lender waits at most one
+  model call of the borrower (plus a model reload if the two use different models). Media leases (they hold VRAM of
+  their own) and holders with nested leases never lend. A job that gave way and then marks itself idle is parked the
+  same way until its next safe point.
+- **Model relay** `ops/gpu/relay.py`: agents gflo cannot change (Pi, other Harbor agents running in task containers)
+  call the router through a relay that runs inside their lease: a safe point before every forwarded call, `step_aside`
+  after it. Harbor jobs through the relay therefore change hands between model calls, not only between tasks. The relay
+  checks its own key (the router key never enters a container) and records each call's tokens, time and GPU wait.
+Tests: `tests/test_gpu_lease.py` (Lending: 7 tests; 5/5 mutations killed), `tests/test_gpu_relay.py`.
