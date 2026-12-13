@@ -321,3 +321,75 @@ class OrchestratorCut(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+FAKE_GATE = r'''import json, os, sys
+a = sys.argv
+out, config = a[a.index('run') + 2], json.load(open(a[a.index('--config') + 1]))
+arm = 'hybrid' if config.get('mode') == 'hybrid' else 'skill' if config.get('review_skill_file') else 'mix'
+open(os.environ['STATE'] + '/gates', 'a').write(arm + ' ' + json.dumps(config, sort_keys=True) + '\n')
+os.makedirs(out + '/features', exist_ok=True)
+open(out + '/features/results.jsonl', 'w').write('')
+if arm == 'hybrid' and os.environ.get('HOSTED_CALLS') == '1':
+    json.dump({'calls': [{'model': config['review_model']}, {'model': config['model']}]}, open(config['budget_file'], 'w'))
+'''
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash needed')
+class ReviewArms(unittest.TestCase):
+    """Job 210 (2026-12-13): the hybrid arm must really call the hosted reviewer, the skill arm must carry the
+    micro-skill, the arms alternate, and a missing login stops it before any GPU time is spent."""
+
+    def run_job(self, login=True, hosted_calls='1'):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            code, queue, bin_dir, state = home / 'code', home / 'queue', home / 'bin', home / 'state'
+            for path in (code / 'ops' / 'benchmark', code / 'ops' / 'models', code / 'ops' / 'skills' / 'micro' / 'qa',
+                         queue, bin_dir, state, home / 'rolebench'):
+                path.mkdir(parents=True)
+            shutil.copy(ROOT / 'ops' / 'benchmark' / 'queue_lib.sh', code / 'ops' / 'benchmark' / 'queue_lib.sh')
+            shutil.copy(ROOT / 'ops' / 'models' / 'registry.json', code / 'ops' / 'models' / 'registry.json')
+            (code / 'ops' / 'skills' / 'micro' / 'qa' / 'trace-inputs.md').write_text('trace')
+            (code / 'ops' / 'benchmark' / 'gate.py').write_text(FAKE_GATE)
+            (code / 'ops' / 'benchmark' / 'gate_repeats.py').write_text(
+                'import os, sys\nopen(os.environ["STATE"] + "/verdicts", "a").write(" ".join(sys.argv[1:]) + "\\n")\n')
+            (home / 'rolebench' / 'base.json').write_text('{"endpoint": "http://x"}')
+            if login:
+                (queue / 'hosted-auth.json').write_text('{"tokens": {}}')
+            (bin_dir / 'docker').write_text(DOCKER_STUB)
+            (bin_dir / 'docker').chmod(0o755)
+            (bin_dir / 'python3').symlink_to(shutil.which('python3') or shutil.which('python'))
+            (home / 'router.log').write_text('')
+            env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:{os.environ["PATH"]}', GFLO_QUEUE=str(queue),
+                       STATE=str(state), GPU_ANSWERS='0', ROUTER_LOG=str(home / 'router.log'), HOSTED_CALLS=hosted_calls)
+            job = home / '210.sh'
+            job.write_text((JOBS / '210-review-arms.sh').read_text().replace('__CODE__', str(code)))
+            done = subprocess.run(['bash', str(job)], env=env, capture_output=True, text=True, timeout=60)
+            gates = [line.split(' ', 1) for line in (state / 'gates').read_text().splitlines()] if (state / 'gates').exists() else []
+            verdicts = (state / 'verdicts').read_text().splitlines() if (state / 'verdicts').exists() else []
+            return done.returncode, done.stdout + done.stderr, [(arm, json.loads(c)) for arm, c in gates], verdicts
+
+    def test_the_arms_alternate_and_each_carries_its_reviewer(self):
+        rc, out, gates, verdicts = self.run_job()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([arm for arm, _ in gates], ['hybrid', 'skill', 'mix'] * 2)
+        hybrid, skill, mix = gates[0][1], gates[1][1], gates[2][1]
+        self.assertEqual({c['model'] for _, c in gates}, {'qwen4-35b'})  # the coder is the same in every arm
+        self.assertEqual(hybrid['review_model'], 'codex:gpt-6.1-sol')
+        self.assertTrue(skill['review_skill_file'].endswith('trace-inputs.md'))
+        self.assertEqual((skill['review_model'], mix['review_model']), ('flash-next-coder', 'flash-next-coder'))
+        self.assertNotIn('review_skill_file', mix)
+        self.assertNotEqual(gates[0][1]['budget_file'], gates[3][1]['budget_file'])  # a budget per run
+        self.assertEqual(len(verdicts), 2)
+        self.assertIn('hybrid-1', verdicts[0]); self.assertIn('mix-1', verdicts[0].split('--new')[0])
+
+    def test_a_hybrid_run_without_a_hosted_call_fails_the_job(self):
+        rc, out, gates, verdicts = self.run_job(hosted_calls='0')
+        self.assertEqual(rc, 1)
+        self.assertIn('made no Codex call', out)
+        self.assertEqual(verdicts, [])
+
+    def test_no_staged_login_stops_before_any_run(self):
+        rc, out, gates, _ = self.run_job(login=False)
+        self.assertEqual((rc, gates), (1, []))
+        self.assertIn('no staged hosted login', out)
