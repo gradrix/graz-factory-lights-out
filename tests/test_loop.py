@@ -1,0 +1,148 @@
+"""The atom loop (ops/factory/loop.py, product decision 009): a fake master plans atoms, a fake change queue builds them
+(an atom named in FAIL runs out of attempts), a fake final check decides. Real git repositories."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops' / 'factory'))
+import loop  # noqa: E402
+
+REGISTRY = {'models': {'local-a': {'reasoning': 'high'}}}
+GIT = ['-c', 'user.name=t', '-c', 'user.email=t@t']
+
+
+def git(repo, *args):
+    return subprocess.run(['git', '-C', str(repo), *GIT, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def atom(name, **changes):
+    value = {'id': name, 'behaviour': f'app.{name}() returns {name!r}.', 'test_path': f'tests/atoms/test_{name}.py',
+             'test_code': f'from app import {name}\n\ndef test_{name}():\n    assert {name}() == {name!r}\n',
+             'files': ['app.py'], 'read': [], 'max_lines': 3}
+    value.update(changes)
+    return value
+
+
+def plan(*names, acceptance=('the app answers',)):
+    return json.dumps({'atoms': [atom(n) for n in names], 'acceptance': list(acceptance), 'not_covered': []})
+
+
+class FakeQueue:
+    """RUN_STEPS: clones the spec's repository into QUEUE/integration and commits one file per atom, stopping at the
+    first atom in FAIL (status exhausted, with a run.log)."""
+
+    def __init__(self, fail=()):
+        self.fail, self.specs = set(fail), []
+
+    def __call__(self, spec, queue_out, coder):
+        spec = json.loads(Path(spec).read_text())
+        self.specs.append(spec)
+        queue_out = Path(queue_out)
+        integration = queue_out / 'integration'
+        subprocess.run(['git', 'clone', '-q', spec['repo'], str(integration)], check=True)
+        done = {}
+        for step in spec['steps']:
+            if step['id'] in self.fail:
+                done[step['id']] = {'status': 'exhausted', 'detail': 'Acceptance failed within the attempt budget'}
+                (queue_out / 'steps' / step['id']).mkdir(parents=True)
+                (queue_out / 'steps' / step['id'] / 'run.log').write_text('NEW FAILURE tests.test_e2e::test_label\n')
+                break
+            (integration / f'{step["id"]}.txt').write_text(step['id'])
+            git(integration, 'add', '-A')
+            git(integration, 'commit', '-qm', step['id'])
+            done[step['id']] = {'status': 'accepted', 'commit': git(integration, 'rev-parse', 'HEAD')}
+        (queue_out / 'queue.json').write_text(json.dumps({'done': done}))
+        return {'committed': sum('commit' in v for v in done.values()), 'steps': len(spec['steps'])}
+
+
+class FakeFinal:
+    def __init__(self, *decisions):
+        self.decisions, self.briefs = list(decisions), []
+
+    def request(self, path, body, timeout=0):
+        brief = json.loads(body['messages'][1]['content'])
+        self.briefs.append(brief)
+        met = self.decisions.pop(0) == 'accept'
+        return {'choices': [{'message': {'content': json.dumps({
+            'decision': 'accept' if met else 'reject', 'summary': 'checked',
+            'criteria': [dict(c, met=met, evidence='app.py') for c in brief['acceptance']]})}}]}
+
+
+class LoopTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.repo = self.root / 'repo'
+        (self.repo / 'tests').mkdir(parents=True)
+        (self.repo / 'app.py').write_text('')
+        git(self.root, 'init', '-q', str(self.repo))
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'base')
+        self.prompts = []
+
+    def run_loop(self, answers, queue, final):
+        answers = list(answers)
+
+        def planner(prompt, workspace, out):
+            self.prompts.append((prompt, Path(workspace)))
+            return answers.pop(0)
+        config = {'model': 'local-a', 'budget_file': str(self.root / 'budget.json')}
+        return loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
+                        run_steps=queue, client_for=lambda role, local: final, plan=planner)
+
+    def test_atoms_accepted_and_checked_deliver_the_integration_clone(self):
+        record = self.run_loop([plan('alpha', 'beta')], FakeQueue(), FakeFinal('accept'))
+        self.assertEqual(record['status'], 'delivered')
+        clone = Path(record['integration'])
+        self.assertEqual(record['verification']['commit'], git(clone, 'rev-parse', 'HEAD'))
+        self.assertEqual(sorted(record['steps']['done']), ['alpha', 'beta'])
+        self.assertIn('Make the app answer.', self.prompts[0][0])
+
+    def test_a_failed_atom_goes_back_to_the_planner_with_its_evidence_and_only_the_rest_is_redone(self):
+        queue = FakeQueue(fail={'beta'})
+        record = self.run_loop([plan('alpha', 'beta', 'gamma'), plan('beta_split', 'gamma_two')], queue, FakeFinal('accept'))
+        self.assertEqual(record['status'], 'delivered')
+        revise, workspace = self.prompts[1]
+        self.assertIn('NEW FAILURE tests.test_e2e::test_label', revise)
+        self.assertIn('Accepted so far: alpha', revise)
+        self.assertIn('"not_reached"', revise)
+        # the second round builds on the first round's accepted work, with the new atoms only
+        self.assertEqual(workspace, self.root / 'out' / 'queue' / 'integration')
+        self.assertEqual(queue.specs[1]['repo'], str(workspace))
+        self.assertEqual([s['id'] for s in queue.specs[1]['steps']], ['beta_split', 'gamma_two'])
+        self.assertEqual(sorted(record['steps']['done']), ['alpha', 'beta', 'beta_split', 'gamma_two'])
+        self.assertTrue((Path(record['integration']) / 'alpha.txt').exists())
+
+    def test_a_revision_may_not_reuse_an_atom_it_replaces(self):
+        record = self.run_loop([plan('alpha', 'beta'), plan('beta'), plan('beta_two')], FakeQueue(fail={'beta'}),
+                               FakeFinal('accept'))
+        self.assertEqual(record['status'], 'delivered')
+        self.assertIn('already used', self.prompts[2][0])
+
+    def test_unmet_criteria_are_revised_and_the_loop_stops_after_its_revisions(self):
+        final = FakeFinal('reject', 'reject', 'reject')
+        record = self.run_loop([plan('alpha'), plan('beta'), plan('gamma')], FakeQueue(), final)
+        self.assertEqual(record['status'], 'rejected')
+        self.assertEqual(len(record['rounds']), loop.MAX_REVISIONS + 1)
+        self.assertIn('"unmet"', self.prompts[1][0])
+        self.assertEqual(record['outcome']['stopped_at'], 'final check')
+        self.assertEqual(len(final.briefs), 3)  # each new head is checked again
+
+    def test_a_plan_without_acceptance_criteria_is_asked_again(self):
+        bare = json.dumps({'atoms': [atom('alpha')]})
+        record = self.run_loop([bare, plan('alpha')], FakeQueue(), FakeFinal('accept'))
+        self.assertEqual(record['status'], 'delivered')
+        self.assertIn('"acceptance" must be a list', self.prompts[1][0])
+
+    def test_a_rerun_continues_from_the_record_without_planning_again(self):
+        self.run_loop([plan('alpha')], FakeQueue(), FakeFinal('accept'))
+        record = self.run_loop([], FakeQueue(), FakeFinal())
+        self.assertEqual(record['status'], 'delivered')
+        self.assertEqual(len(self.prompts), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

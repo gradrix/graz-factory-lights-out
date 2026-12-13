@@ -90,9 +90,13 @@ and the result covers more acceptance criteria than the step-based run. Results 
   delivery units → atoms, independent QA → final check and live exploration; the planner gets a short pinned version,
   not the whole skill.
 
+## Implemented
+
+- The atom loop `ops/factory/loop.py` (2026-12-13): plan → atoms → a failed atom, a refused deploy manifest or unmet
+  criteria back to the planner (at most 2 revisions, replacement atoms only) → final check by the qa slot. Selected by
+  `"loop": "atoms"` in the factory config; the step engine stays until the loop has delivered (then it is retired).
+
 ## Not yet decided
 
-- How the engine plans repairs in atom mode (a failed atom back to the planner with its evidence, to split or to
-  rewrite).
 - Trimming old tool output from the coder's context within an attempt.
 - Test selection for large suites.

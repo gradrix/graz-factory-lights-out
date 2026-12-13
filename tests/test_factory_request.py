@@ -121,6 +121,15 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual(request.runtime_contract('o/r', grants), '')
         self.assertEqual(request.runtime_contract('o/other', grants), '')
 
+    def test_a_config_with_the_atom_loop_builds_through_it(self):
+        cfg = self.root / 'cfg.json'
+        cfg.write_text(json.dumps(dict(json.loads(cfg.read_text()), loop='atoms')))
+        import loop
+        with mock.patch.object(loop, 'run', self.fake_engine()):
+            result = request.run(self.args(), opener=self.pr)
+        self.assertEqual((result['phase'], result['outcome']), ('done', 'delivered'))
+        self.assertEqual(self.seen['runs'], 1)
+
     def test_a_delivered_request_becomes_a_branch_of_main_and_one_pull_request(self):
         result = request.run(self.args(), run_request=self.fake_engine(), opener=self.pr)
         self.assertEqual((result['phase'], result['pr']), ('done', 'https://forge/pr/1'))

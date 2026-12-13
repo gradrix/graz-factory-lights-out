@@ -461,7 +461,7 @@ Wall time includes controller work and waits, except the time the job's GPU leas
 deadline moves on by `gflo/gpu_turn.py paused_between` since the attempt's start; 2026-12-12 builds ran out waiting).
 A repository with a slow suite gets more time: each change-queue step measures the base suite, and the attempt is
 stretched to at least `SUITE_RUNS` (20) such runs, at most `STRETCH_CAP` (4 h) (`gflo/budget.py stretch`, recorded
-under `stretched` in the ledger; 2026-12-13 gflo builds ran out with 2 steps accepted, its suite 5-9 min a run). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration. Since 2026-12-13 (owner: Codex plans and repairs, the local model codes) it is `~/factory/hybrid.json` on the rig (drop-in `hybrid.conf` on acer): `mode: hybrid`, `roles.planner: codex:gpt-6.1-sol`, request budget 4 h and 40 hosted calls; a run keeps the config it started with. One build runs on the rig at a time (`GFLO_MAX_BUILDS`, default 1; owner 2026-12-13: three builds sharing the one GPU each took 10-40 h): a new build waits for a round with none running; resumes of a started build are not held back. Self-improvement filing is off on acer (drop-in `no-self-improvement.conf`, owner 2026-12-13: the factory builds features and apps; factory changes are made directly).
+under `stretched` in the ledger; 2026-12-13 gflo builds ran out with 2 steps accepted, its suite 5-9 min a run). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration. Since 2026-12-13 (owner: Codex plans and repairs, the local model codes) it is `~/factory/hybrid.json` on the rig (drop-in `hybrid.conf` on acer): `mode: hybrid`, `roles.planner` and `roles.qa: codex:gpt-6.1-sol`, `loop: atoms` (the atom loop, below), request budget 4 h and 80 hosted calls; a run keeps the config it started with. One build runs on the rig at a time (`GFLO_MAX_BUILDS`, default 1; owner 2026-12-13: three builds sharing the one GPU each took 10-40 h): a new build waits for a round with none running; resumes of a started build are not held back. Self-improvement filing is off on acer (drop-in `no-self-improvement.conf`, owner 2026-12-13: the factory builds features and apps; factory changes are made directly).
 The legacy last-attempt `master_plan.sh` defaults off (`GFLO_MASTER_ON=0`); use hosted role slots for budgeted work.
 
 Hosted execution uses `ops/factory/hosted_call.sh`: isolated workspace/dependencies, OpenAI-only proxy, bounded
@@ -563,7 +563,7 @@ containers and the benchmark queue. It reads no secrets (no run login, runtime e
 everything it shows. Install or update: `ops/factory/flow_install.sh` (a transient user unit `gflo-flow`, no
 daemon-reload, plus a crontab `@reboot` line); tests `tests/test_flow.py`.
 
-## Atoms: steps for the local coder (product decision 009, on trial since 2026-12-13)
+## Atoms: steps for the local coder (product decision 009, since 2026-12-13)
 
 A change-queue step may carry an `atom` (`gflo/atoms.py`): one behaviour, specified by a new failing pytest file the
 planner wrote, 1-3 files the coder may change and up to 3 to read (inlined in its prompt), and `max_lines`, the
@@ -581,6 +581,16 @@ python3 -m gflo --config CODER.json queue run spec.json --out OUT
 ```
 
 `atoms.growth(repo, base, head)` counts code and test lines added and removed, for the growth budget.
+
+**The atom loop** (`ops/factory/loop.py`, tests `tests/test_loop.py`) is the issue loop's build when the factory config
+says `"loop": "atoms"` (on the rig's `hybrid.json` since 2026-12-13); otherwise the step engine (`engine.py`) runs.
+The planner slot (hosted master) reads the repository read-only in the project's prepared environment and answers the
+atoms plus the request's acceptance criteria; the queue builds the atoms with the coder slot; an atom that fails (its
+log, status and the atoms not reached), a deploy manifest the deploy refuses, or criteria the final check (qa slot)
+finds unmet go back to the planner, which plans replacement atoms on the work accepted so far (new ids and test paths;
+at most 2 revisions, so 3 rounds `queue`, `queue-r2`, `queue-r3`). Record `engine/record.json`: `plan`, `rounds` (each
+with its atoms, `done` and the evidence it answers), `final` (with the commit it checked), `verification`, `outcome`;
+`steps.done` merges every round's results for the issue comments and the flow view.
 
 ## Observe and control a run
 

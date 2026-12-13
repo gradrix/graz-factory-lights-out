@@ -358,6 +358,10 @@ def build(args, *, run_request=None, opener=None):
         else:
             contract = runtime_contract(args.repo, getattr(args, 'runtime_directory', None))
             text = text + ('\n\n' + contract if contract else '')
+        if run_request is None and config.get('loop') == 'atoms':  # product decision 009: the atom loop
+            import functools
+            import loop
+            run_request = functools.partial(loop.run, environment_store=args.environment_store)
         record = (run_request or engine.run_request)(
             text, out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),

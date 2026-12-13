@@ -1,0 +1,211 @@
+"""The atom loop: one request through plan → atoms → revise what failed → final check (product decision 009).
+
+The hosted master (planner role) reads the repository and plans atoms (gflo/atoms.py): one behaviour each, specified by
+a failing test. The local coder builds them in the change queue; each is accepted by its test and the suite, with no
+model review. An atom that fails, or a final check that finds a criterion unmet, goes back to the master with its
+evidence, which plans replacement atoms on the work accepted so far (MAX_REVISIONS rounds: only what failed is redone).
+The final check (qa role) reads the whole change against the request's acceptance criteria.
+
+It replaces the step engine (ops/factory/engine.py: intent, steps, harness, repairs) for configs with "loop": "atoms";
+`run` has run_request's signature and returns a record the issue loop already reads (status, integration, steps,
+verification, outcome). Trial 2026-12-13: 6 of 7 atoms accepted at the first attempt in 17 minutes, where step runs on
+the same goal took 2 hours and stopped.
+"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1]))
+from gflo import atoms  # noqa: E402
+import engine  # noqa: E402
+import modes  # noqa: E402
+
+MAX_REVISIONS = 2
+PLAN_MINUTES = 40
+LOG_TAIL = 4000
+MAX_CRITERIA = 12
+
+GOAL = """
+
+Also answer "acceptance": the request's acceptance criteria as 1-%d short, checkable statements (what the owner will
+check; your atoms together should make them true). When the app has an entry point a user runs, let the last atom's
+test exercise the request through it the way its user would. Use only packages the project already declares, else the
+standard library. Keep deploy.json (when there is one) as the deploy expects it.
+
+The request:
+
+""" % MAX_CRITERIA
+
+REVISE = """
+
+Earlier atoms for this request were built on the repository you see now. Accepted so far: {accepted}. What failed, with
+its evidence (an atom that ran out of attempts, an atom that could not be built, a deploy manifest the deploy refuses,
+or criteria the final check found unmet):
+
+{evidence}
+
+Plan atoms for what is still missing only, on the code as it is now: rewrite a failed atom (its test or its files were
+probably wrong or too big: split it, or put the fix of a test support file into update_tests), never repeat it
+unchanged. Answer the same JSON object, "acceptance" unchanged."""
+
+FINAL = """You check a finished change against the request it was built for. You get the request, its acceptance
+criteria and the full patch (file by file; "omitted_files" names files too large to show). Every atom's test and the
+whole suite passed. Answer with one JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact supplied
+text, "met": true or false, "evidence": file and line in the patch, or why it is missing, at most two sentences}],
+"decision": "accept" when every criterion is met, else "reject", "summary": two sentences for the owner}. One result for
+every supplied id. Criteria that need systems absent here (live data, a deployed address) are judged by the code that
+implements them, naming what to check after merging. A criterion that depends only on omitted files is not met."""
+
+
+def check_plan(answer, repo):
+    problem = atoms.check_atoms(answer, repo)
+    if problem:
+        return problem
+    wanted = answer.get('acceptance')
+    if not isinstance(wanted, list) or not 1 <= len(wanted) <= MAX_CRITERIA or \
+            not all(isinstance(c, str) and c.strip() for c in wanted):
+        return f'"acceptance" must be a list of 1-{MAX_CRITERIA} short statements'
+    return None
+
+
+def hosted_planner(config, registry, environment_store=None):
+    """PLAN(prompt, workspace, out) -> the master's last message, reading WORKSPACE read-only. With ENVIRONMENT_STORE the
+    master runs in the project's prepared environment (the queue's), so it can run the tests its atoms extend; without,
+    or when preparing fails, in plain Python."""
+    from types import SimpleNamespace
+    from gflo.hosted import HostedClient
+    client = HostedClient(modes.role_config(config, registry, 'planner'))
+
+    def plan(prompt, workspace, out):
+        client.sandbox = None
+        if environment_store:
+            from gflo.environment import EnvironmentStore
+            from gflo.prepare import prepare
+            try:
+                client.sandbox = SimpleNamespace(environment=prepare(EnvironmentStore(environment_store), 'python-project',
+                                                                     project=Path(workspace)))
+            except Exception as error:  # noqa: BLE001 - planning still works by reading the code
+                print(f'planner environment not prepared ({error}); planning in plain Python', file=sys.stderr)
+        return client.execute(prompt, workspace, out, timeout=PLAN_MINUTES * 60, readonly=True)['text']
+    return plan
+
+
+def ask_plan(plan, prompt, workspace, out, check):
+    """The master's atoms; a malformed answer is asked again once with the problem."""
+    problem = None
+    for round_ in (1, 2):
+        text = prompt + (f'\n\nYour previous answer was not usable: {problem}. Answer again with the corrected JSON object.'
+                         if problem else '')
+        try:
+            answer = atoms.parse_plan(plan(text, workspace, Path(out) / f'call-{round_}'))
+            problem = check(answer)
+        except ValueError as error:
+            problem = str(error)
+        if not problem:
+            return answer
+    raise engine.EngineError(f'the planner gave no usable atoms: {problem}')
+
+
+def git(repo, *args):
+    return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def failure(round_dir, done, spec_atoms):
+    """The first atom of a round that was not committed, with its evidence; None when all were."""
+    for atom in spec_atoms:
+        result = done.get(atom['id'])
+        if result and (result.get('commit') or result.get('status') == 'already satisfied'):
+            continue
+        log = Path(round_dir) / 'steps' / atom['id'] / 'run.log'
+        return {'atom': atom['id'], 'behaviour': atom['behaviour'], 'test_path': atom['test_path'], 'files': atom['files'],
+                'status': (result or {}).get('status', 'not reached'), 'detail': (result or {}).get('detail', ''),
+                'log_tail': log.read_text(errors='replace')[-LOG_TAIL:] if log.exists() else '',
+                'not_reached': [a['id'] for a in spec_atoms if a['id'] not in done]}
+    return None
+
+
+def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, earlier=(), environment_store=None, **_):
+    """Drive one request through the atom loop; returns the record (OUT/record.json). PLAN: a planner function
+    (hosted_planner) for tests; CLIENT_FOR(role, role_config): the final check's client, as for run_request."""
+    from gflo.budget import Budget
+    config = dict(config)
+    config['budget_file'] = str(Path(config.get('budget_file', Path(out) / 'request-budget.json')).resolve())
+    planner = plan if callable(plan) else hosted_planner(config, registry, environment_store)
+    with Budget.from_config(config).deadline():
+        return _run(text, Path(repo).resolve(), engine.Record(out), config, registry, run_steps, client_for, planner, earlier)
+
+
+def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier):
+    pytest_args, env = config.get('pytest_args', 'tests'), config.get('env', [])
+    if 'base' not in record.data:
+        record.save('base', config.get('change_base') or git(repo, 'rev-parse', 'HEAD'))
+    coder = record.out / 'coder-config.json'
+    coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
+    if 'plan' not in record.data:
+        prompt = atoms.PLAN + GOAL + text + (
+            '\n\nEarlier attempts at this request (do not repeat what failed): ' + json.dumps(list(earlier))[:6000]
+            if earlier else '')
+        record.save('plan', ask_plan(planner, prompt, repo, record.out / 'planner' / 'plan',
+                                     lambda a: check_plan(a, repo)))
+    criteria = [{'id': f'A{i}', 'criterion': c} for i, c in enumerate(record.data['plan']['acceptance'], 1)]
+    rounds = record.data.setdefault('rounds', [])
+    if not rounds:
+        rounds.append({'queue': 'queue', 'base': str(repo), 'atoms': record.data['plan']['atoms']})
+        record.save('rounds', rounds)
+    while True:
+        current = rounds[-1]
+        queue_dir = record.out / current['queue']
+        if 'done' not in current:
+            spec = record.out / f'{current["queue"]}-spec.json'
+            spec.write_text(json.dumps(atoms.queue_spec({'atoms': current['atoms']}, current['base'],
+                                                        pytest_args=pytest_args, env=env), indent=1) + '\n')
+            run_steps(spec, queue_dir, coder)
+            state = queue_dir / 'queue.json'
+            current['done'] = json.loads(state.read_text())['done'] if state.exists() else {}
+            record.save('rounds', rounds, steps={'queue': current['queue'], 'done': {
+                k: v for r in rounds for k, v in r.get('done', {}).items()}})
+        integration = queue_dir / 'integration'
+        work = integration if (integration / '.git').exists() else Path(current['base'])
+        evidence = failure(queue_dir, current['done'], current['atoms'])
+        if evidence is None:
+            problem = engine.deploy_problem(work, config.get('protected_env') or ())
+            if problem:
+                evidence = {'deploy_manifest': problem}
+        head = git(work, 'rev-parse', 'HEAD')
+        if evidence is None:
+            final = record.data.get('final')
+            if not final or final.get('commit') != head:
+                local = modes.role_config(config, registry, 'qa')
+                client = client_for('qa', local)
+                patch, omitted = engine.patch_view(work, record.data['base'], engine.PATCH_LIMIT)
+                answer = engine.ask_json(client, local, FINAL, json.dumps(
+                    {'request': text, 'acceptance': criteria, 'patch': patch, 'omitted_files': omitted}),
+                    lambda a: engine.check_final(a, criteria), 'final acceptance')
+                final = dict(answer, commit=head)
+                record.save('final', final)
+            if final['decision'] == 'accept':
+                record.save('verification', {'version': 2, 'commit': head, 'queue': current['queue'], 'criteria': criteria},
+                            integration=str(work))
+                record.save('outcome', {'summary': final.get('summary', '')}, status='delivered')
+                return record.data
+            evidence = {'final_check': final.get('summary', ''), 'unmet': [c for c in final['criteria'] if not c['met']]}
+        if len(rounds) > MAX_REVISIONS:
+            where = evidence.get('atom') or ('final check' if 'unmet' in evidence else 'deploy manifest')
+            record.save('outcome', {'stopped_at': where, 'evidence': evidence},
+                        status='rejected' if 'unmet' in evidence else 'stopped', integration=str(work))
+            return record.data
+        accepted = [k for r in rounds for k, v in r.get('done', {}).items() if v.get('commit')]
+        name = f'queue-r{len(rounds) + 1}'
+        prompt = (atoms.PLAN + GOAL + text + REVISE.format(accepted=', '.join(accepted) or 'none',
+                                                         evidence=json.dumps(evidence, indent=1)[:12000]))
+        used = {a['id'] for r in rounds for a in r['atoms']} | {a['test_path'] for r in rounds for a in r['atoms']}
+
+        def fresh(answer, work=work):
+            return check_plan(answer, work) or next((f'{a["id"]}: id or test path already used; choose new ones'
+                                                     for a in answer['atoms'] if a['id'] in used or a['test_path'] in used), None)
+        revised = ask_plan(planner, prompt, work, record.out / 'planner' / name, fresh)
+        rounds.append({'queue': name, 'base': str(work), 'atoms': revised['atoms'], 'after': evidence})
+        record.save('rounds', rounds)
