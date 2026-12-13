@@ -1,0 +1,150 @@
+"""Skills-lab experiment planner (unit 31): search, forced retry when a positive skill went unopened, held-out
+confirmation, judge, promotion; one action at a time."""
+import json
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops' / 'skilllab'))
+
+import labplan as plan  # noqa: E402
+
+
+def run_cell(action, effects, opened=None):
+    """Fake a finished cell for a `cell` action: scores per task with the arm's effect."""
+    d = Path(action['out'])
+    d.mkdir(parents=True)
+    d.joinpath('cell.json').write_text('{}')
+    arm = action['arm']
+    rng = random.Random(arm + action['split'])
+    rows = []
+    for t in range(16):
+        for _ in range(3):
+            rows.append({'arm': arm, 'task': f't{t}', 'score': min(1, max(0, 0.3 + t / 40 + effects.get(arm, 0) + rng.gauss(0, 0.04))),
+                         'skill_opened': (opened or {}).get(arm, arm != 'none')})
+    d.joinpath('rows.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    d.joinpath('harbor.log').write_text(f'harbor exit 0\ncell {arm} exit 0, {len(rows)} rows\n')
+
+
+def drive(lab, effects, opened=None, judge=None, steps=40):
+    actions = []
+    for _ in range(steps):
+        x = plan.current(lab)
+        if x is None:
+            break
+        a = plan.next_action(lab, x)
+        plan.save(lab, x)
+        actions.append(a)
+        if a['action'] == 'cell':
+            run_cell(a, effects, opened)
+        elif a['action'] == 'judge':
+            if judge:
+                judge(a)
+            with open(a['rounds'], 'a') as f:
+                f.write('round\n')
+        elif a['action'] == 'promote':
+            x['promotion'] = dict(x.get('promotion', {}), **{a['arm']: 'promoted'})
+            plan.save(lab, x)
+        elif a['action'] == 'done':
+            break
+    return actions
+
+
+def experiment(arms):
+    lab = Path(tempfile.mkdtemp())
+    plan.save(lab, {'name': 'e1', 'arms': arms, 'n': 16, 'k': 3, 'stage': 'search'})
+    return lab
+
+
+class Stages(unittest.TestCase):
+    def test_a_skill_that_helps_goes_through_heldout_judge_and_promotion(self):
+        lab = experiment(['good', 'flat'])
+
+        def judge(a):
+            Path(a['out']).write_text(''.join(json.dumps({'arm': r['arm'], 'task': r['task'], 'judge': 0.5}) + '\n'
+                                              for f in a['rows'] for r in plan.lab._read_rows([f])))
+        actions = drive(lab, {'good': 0.2}, judge=judge)
+        kinds = [(a['action'], a.get('split'), a.get('arm')) for a in actions]
+        self.assertEqual(kinds[:3], [('cell', 'search', 'none'), ('cell', 'search', 'good'), ('cell', 'search', 'flat')])
+        self.assertIn(('cell', 'heldout', 'good'), kinds)
+        self.assertNotIn(('cell', 'heldout', 'flat'), kinds)
+        self.assertIn(('judge', None, None), kinds)
+        self.assertEqual(actions[-1]['action'], 'done')
+        self.assertEqual(actions[-1]['promotion'], {'good': 'promoted'})
+
+    def test_nothing_that_helps_ends_after_search(self):
+        actions = drive(experiment(['flat', 'bad']), {'bad': -0.2})
+        self.assertEqual(actions[-1], {'action': 'done', 'experiment': 'e1', 'winners': [], 'confirmed': [], 'promotion': {}})
+        self.assertFalse(any(a.get('split') == 'heldout' for a in actions))
+
+    def test_a_positive_but_unopened_skill_is_retried_forced(self):
+        actions = drive(experiment(['shy']), {'shy': 0.03, 'shy+forced': 0.2}, opened={'shy': False})
+        arms = [a.get('arm') for a in actions if a['action'] == 'cell']
+        self.assertIn('shy+forced', arms)
+        self.assertEqual(arms.count('shy+forced'), 2)  # search and held-out
+
+    def test_asking_while_the_judge_waits_for_a_login_spends_no_round(self):
+        lab = experiment(['good'])
+        for _ in range(20):
+            x = plan.current(lab)
+            a = plan.next_action(lab, x)
+            plan.save(lab, x)
+            if a['action'] == 'cell':
+                run_cell(a, {'good': 0.2})
+            elif a['action'] == 'judge':
+                break
+        for _ in range(5):  # the runner asks again and again while no login is staged
+            x = plan.current(lab)
+            self.assertEqual(plan.next_action(lab, x)['action'], 'judge')
+            plan.save(lab, x)
+
+    def test_a_running_cell_makes_it_wait(self):
+        lab = experiment(['a'])
+        x = plan.current(lab)
+        first = plan.next_action(lab, x)
+        Path(first['out']).mkdir(parents=True)
+        Path(first['out'], 'cell.json').write_text('{}')
+        self.assertEqual(plan.next_action(lab, x)['action'], 'wait')
+
+    def test_the_judge_is_retried_at_most_three_times_then_promotion_decides(self):
+        lab = experiment(['good'])
+        actions = drive(lab, {'good': 0.2}, judge=lambda a: None)
+        self.assertEqual(sum(a['action'] == 'judge' for a in actions), 3)
+        self.assertEqual(actions[-1]['action'], 'done')
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class Promote(unittest.TestCase):
+    def test_promotion_runs_the_gates_and_records_the_outcome(self):
+        import subprocess
+        lab = experiment(['waydriver-lite'])
+
+        def judge(a):
+            Path(a['out']).write_text(''.join(
+                json.dumps({'arm': r['arm'], 'task': r['task'], 'judge': 0.5 + (0.1 if r['arm'] != 'none' else 0), 'model': 'm'}) + '\n'
+                for f in a['rows'] for r in plan.lab._read_rows([f])))
+        for _ in range(40):
+            x = plan.current(lab)
+            a = plan.next_action(lab, x)
+            plan.save(lab, x)
+            if a['action'] == 'cell':
+                run_cell(a, {'waydriver-lite': 0.2})
+            elif a['action'] == 'judge':
+                judge(a)
+            elif a['action'] == 'promote':
+                break
+        repo = Path(tempfile.mkdtemp())
+        for cmd in (['init', '-q', '-b', 'main'], ['config', 'user.email', 'lab@example.invalid'], ['config', 'user.name', 'lab'],
+                    ['commit', '-q', '--allow-empty', '-m', 'start']):
+            subprocess.run(['git', '-C', str(repo)] + cmd, check=True)
+        x = plan.current(lab)
+        outcome = plan.do_promote(lab, x, 'waydriver-lite', repo)
+        self.assertTrue(outcome['waydriver-lite']['promoted'], outcome)
+        self.assertTrue((repo / 'skills' / 'waydriver-lite' / 'EVIDENCE.md').exists())
+        self.assertEqual(json.loads((lab / 'promotions.jsonl').read_text())['skill'], 'waydriver-lite')

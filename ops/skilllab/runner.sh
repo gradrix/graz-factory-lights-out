@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Skills-lab runner on the rig (unit 31): carries out labplan.py's actions one at a time, forever.
+#   cell     cell.sh (blocks; under a batch GPU lease through the relay)
+#   judge    judge.py grade once a fresh hosted login is staged at LAB/state/hosted-auth.json (the steward on acer
+#            stages it when LAB/state/needs-auth appears); its calls are capped per round
+#   promote  labplan.py promote with the skills clone LAB/skills (deploy key LAB/state/forgejo-skills), pushed to Forgejo,
+#            which mirrors to GitHub
+#   wait / idle / done: sleep
+# Stop: touch LAB/STOP (checked between actions). Log: LAB/runner.log. Started and kept alive by steward.sh.
+set -u
+CODE=$(cd "$(dirname "$0")/../.." && pwd)
+LAB=${SKILLS_LAB:-$HOME/skills-lab}
+PY="python3 $CODE/ops/skilllab"
+log() { echo "$(date '+%F %T') $*" >> "$LAB/runner.log"; }
+echo $$ > "$LAB/runner.pid"
+log "runner start (code $(basename "$(readlink -f "$CODE")"))"
+while [ ! -e "$LAB/STOP" ]; do
+  action=$($PY/labplan.py --lab "$LAB" next 2>>"$LAB/runner.log") || { log "plan failed"; sleep 300; continue; }
+  kind=$(jq -r .action <<<"$action")
+  case $kind in
+    cell)
+      log "cell $(jq -c '{split, arm, out}' <<<"$action")"
+      bash "$CODE/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
+        --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" >> "$LAB/runner.log" 2>&1
+      ;;
+    judge)
+      auth=$LAB/state/hosted-auth.json
+      if [ ! -s "$auth" ] || [ $(( $(date +%s) - $(stat -c %Y "$auth") )) -gt 3000 ]; then
+        touch "$LAB/state/needs-auth"; log "judge waits for a staged login"; sleep 300; continue
+      fi
+      rm -f "$LAB/state/needs-auth"
+      log "judge $(jq -c '{experiment, arms}' <<<"$action")"
+      jobs=(); while read -r j; do for d in "$j"/*/; do [ -d "$d" ] && jobs+=("$d"); done; done < <(jq -r '.jobs[]' <<<"$action")
+      mapfile -t rows < <(jq -r '.rows[]' <<<"$action")
+      ( cd "$CODE" && GFLO_CODEX_AUTH=$auth PATH=$HOME/.local/share/gflo/codex/0.177.3/bin:$PATH \
+          $PY/judge.py grade "${jobs[@]}" --suite "$LAB/suites/skill2env-lite" --rows "${rows[@]}" \
+          --out "$(jq -r .out <<<"$action")" --max 150 ) >> "$LAB/runner.log" 2>&1
+      date -Is >> "$(jq -r .rounds <<<"$action")"  # a round the judge really ran (labplan.py allows three)
+      ;;
+    promote)
+      arm=$(jq -r .arm <<<"$action")
+      log "promote $arm"
+      export GIT_SSH_COMMAND="ssh -i $LAB/state/forgejo-skills -o IdentitiesOnly=yes"
+      [ -d "$LAB/skills/.git" ] || git clone -q ssh://git@git.ts.vpn.lmgx.site:2222/gradrix/skills.git "$LAB/skills" >> "$LAB/runner.log" 2>&1
+      git -C "$LAB/skills" pull -q --rebase origin main >> "$LAB/runner.log" 2>&1 || true
+      git -C "$LAB/skills" config user.name "skills lab"; git -C "$LAB/skills" config user.email "skills-lab@users.noreply.github.com"
+      $PY/labplan.py --lab "$LAB" promote "$arm" --repo "$LAB/skills" --private-terms "$LAB/state/private-terms.txt" \
+        --push --code "$(basename "$(readlink -f "$CODE")")" >> "$LAB/runner.log" 2>&1 || log "promote $arm failed"
+      ;;
+    *) sleep 600 ;;
+  esac
+done
+log "runner stop (STOP file)"

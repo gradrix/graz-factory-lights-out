@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Skills-lab steward on acer (unit 31), run by the user timer gflo-skills (every 15 min):
+#   1. keeps ops/skilllab/runner.sh alive on the rig (unless ~/skills-lab/STOP exists there);
+#   2. stages a fresh hosted login for the judge when the runner asks (LAB/state/needs-auth), with
+#      ops/controller/hosted_auth.sh (access token only, never the refresh capability);
+#   3. pings the phone once per new published skill (promotions.jsonl), the factory's "done" rule.
+# Environment: GFLO_RIG (default monster-gaming-pc.lan), GFLO_NTFY_URLS, GFLO_NTFY_TOPIC, GFLO_NTFY_TOKEN_FILE.
+set -uo pipefail
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+RIG=${GFLO_RIG:-monster-gaming-pc.lan}
+STATE=${GFLO_SKILLS_STATE:-$HOME/.local/state/gflo-skills}
+NTFY_URLS=${GFLO_NTFY_URLS:-https://ntfy.lmgx.site}
+NTFY_TOPIC=${GFLO_NTFY_TOPIC:-homelab-alerts}
+NTFY_TOKEN_FILE=${GFLO_NTFY_TOKEN_FILE:-$HOME/.config/gflo/ntfy-token}
+mkdir -p "$STATE"
+log() { echo "$(date -Is) $*" >> "$STATE/steward.log"; }
+rig() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$RIG" "$@"; }
+
+rig true 2>/dev/null || { log "rig unreachable"; exit 0; }
+rig 'L=~/skills-lab; [ -e $L/STOP ] && exit 0; [ -s $L/runner.pid ] && kill -0 $(cat $L/runner.pid) 2>/dev/null && exit 0
+     setsid nohup bash $L/code/ops/skilllab/runner.sh >/dev/null 2>&1 < /dev/null & echo started' | grep -q started && log "runner started"
+
+if rig 'test -e ~/skills-lab/state/needs-auth'; then
+  if MIN_TTL=3600 "$REPO/ops/controller/hosted_auth.sh" "$RIG" "/home/gradrix/skills-lab/state/hosted-auth.json" >> "$STATE/steward.log" 2>&1; then
+    log "judge login staged"
+  else
+    log "judge login could not be staged (owner login expired?)"
+  fi
+fi
+
+seen=$(cat "$STATE/promotions-seen" 2>/dev/null || echo 0)
+now=$(rig 'wc -l < ~/skills-lab/promotions.jsonl 2>/dev/null || echo 0')
+if [ "${now:-0}" -gt "$seen" ]; then
+  new=$(rig "tail -n +$((seen + 1)) ~/skills-lab/promotions.jsonl" | jq -r '.skill' | paste -sd, -)
+  token=$(cat "$NTFY_TOKEN_FILE" 2>/dev/null) && for url in $NTFY_URLS; do
+    curl -fsS -m 20 -H "Authorization: Bearer $token" -H "Title: Skill published: $new" -H "Tags: factory" \
+      -H "Click: https://github.com/gradrix/skills" --data-binary "Measured better than no skill on held-out tasks; see EVIDENCE.md." \
+      "$url/$NTFY_TOPIC" >/dev/null && break
+  done
+  echo "$now" > "$STATE/promotions-seen"; log "published: $new"
+fi
