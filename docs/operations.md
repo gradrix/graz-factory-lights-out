@@ -552,8 +552,9 @@ Keep `.gflo/runs` together: SQLite, acceptance snapshots, private Git snapshots 
 `https://factory.ts.vpn.lmgx.site` (mesh only; `ops/factory/flow.py` on the rig, bound to its mesh address, port
 18210; `/api.json` is the same data). Per request, active ones first: each build run as a timeline of the engine's
 stages (an event marks a stage as it finished, so a stage runs from the previous event to its own; a running build
-ends in a "working" span), the steps of every queue round with status, attempts, worker time and time waiting for the
-GPU, repairs with their diagnoses, the final check (unmet points), deploy, self-heal, live test, and the loop's own log
+ends in a "working" span), the steps of every queue round with status, attempts and where their time went (model, from the model server's own
+timings, with its generation speed in tokens per second; tools: worker time beyond the model; checks and review; setup
+between steps; waiting for the GPU), a per-run total of the same, repairs with their diagnoses, the final check (unmet points), deploy, self-heal, live test, and the loop's own log
 for the issue; issues handled without a build (questions) appear by their log. Above them: GPU, router on GPU or CPU,
 the GPU lease holder and who waits, disk, the issue loop's last round and hand actions; below: services, gflo
 containers and the benchmark queue. It reads no secrets (no run login, runtime env values or configs) and escapes

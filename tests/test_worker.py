@@ -84,6 +84,20 @@ class WorkerTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_an_attempt_cut_off_by_its_turn_limit_still_reports_its_time(self):
+        # 2026-12-13: a limited attempt's GPU waits showed as tool time on the factory view (it carried no timing)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            workspace.mkdir()
+            worker = ModelWorker({'endpoint': 'http://127.0.0.1:18000', 'model': 'test'}, FakeSandbox())
+            call = {'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': 'c', 'type': 'function', 'function': {'name': 'run', 'arguments': '{"command": "true"}'}}]}
+            worker.request = lambda *a, **kw: {'choices': [{'message': call, 'finish_reason': 'tool_calls'}]}
+            result = worker(workspace, {'objective': 'Fix', 'max_turns': 1, 'checks': []}, None, 1)
+            self.assertTrue(result.get('limited'))
+            self.assertGreaterEqual(result['elapsed_s'], 0)
+            self.assertEqual(result['paused_s'], 0)
+
     def test_redacted_trajectory_remains_json_without_mutating_model_content(self):
         import json
         with tempfile.TemporaryDirectory() as directory:

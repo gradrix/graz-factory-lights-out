@@ -141,7 +141,12 @@ class ModelWorker:
                 os.fsync(stream.fileno())
 
         record({'event': 'start', 'config': self.config, 'attempt': attempt})
+        started, paused_at = time.monotonic(), gpu_turn.paused()
         result = self._attempt(workspace, task, messages, record, attempt)
+        # every ending carries its time, also one cut off by a limit: without it, its GPU waits read as tool time on
+        # the factory view (2026-12-13: 23 minutes of a limited attempt had no timing)
+        result.setdefault('paused_s', gpu_turn.paused() - paused_at)
+        result.setdefault('elapsed_s', time.monotonic() - started - result['paused_s'])
         if aids['handoff'] and not result.get('question'):
             note = self._handoff(messages, record)
             if note:

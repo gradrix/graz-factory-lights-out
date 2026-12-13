@@ -52,8 +52,18 @@ class Flow(unittest.TestCase):
         write(run / 'engine' / 'queue' / 'queue.json', {'done': {'export': {'status': 'accepted', 'attempts': 2, 'run': 'r1'}}})
         write(run / 'engine' / 'queue' / 'steps' / 'export' / 'task.json', '{}')
         write(run / 'engine' / 'queue' / 'steps' / 'export' / 'run.log', 'ok')
-        write(run / 'state' / 'r1' / 'attempts' / '1' / 'worker.json', {'elapsed_s': 100, 'paused_s': 50})
-        write(run / 'state' / 'r1' / 'attempts' / '2' / 'worker.json', {'elapsed_s': 20})
+        attempts = run / 'state' / 'r1' / 'attempts'
+        timing = {'timings': {'prompt_n': 3000, 'prompt_ms': 1000, 'predicted_n': 450, 'predicted_ms': 2000}}
+        for n, worker in (('1', {'elapsed_s': 100, 'paused_s': 50}), ('2', {'elapsed_s': 20})):
+            write(attempts / n / 'input.json', '{}')
+            write(attempts / n / 'trajectory.jsonl', json.dumps({'event': 'request', 'body': {}}) + '\n'
+                  + json.dumps({'event': 'response', 'body': timing}) + '\n')
+            write(attempts / n / 'worker.json', worker)
+            write(attempts / n / 'verification.json', '{}')
+        base = start + 200
+        for n, (began, worked, checked) in (('1', (0, 160, 190)), ('2', (200, 230, 260))):  # seconds after base
+            for name, at in (('input.json', began), ('worker.json', worked), ('verification.json', checked)):
+                os.utime(attempts / n / name, (base + at, base + at))
         write(run / 'deploy' / 'status.json', {'phase': 'failed', 'error': 'deploy.json cannot override an owner-supplied runtime setting'})
         loop = self.home / 'factory' / 'loop'
         now = time.strftime('%Y-%m-%dT%H:%M:%S+00:00')
@@ -75,7 +85,12 @@ class Flow(unittest.TestCase):
         self.assertEqual(spans['steps'], 3479)
         self.assertNotIn('working', spans)  # the run ended
         export, docs = run['rounds'][0]['steps']
-        self.assertEqual((export['status'], export['attempts'], export['work_s'], export['gpu_wait_s']), ('accepted', 2, 120, 50))
+        self.assertEqual((export['status'], export['attempts'], export['gpu_wait_s']), ('accepted', 2, 50))
+        # where the time went: the model (server timings: 3 s a turn), tools (worker time beyond it), checks
+        self.assertEqual((export['model_s'], export['tool_s'], export['check_s']), (6, 160 - 50 - 3 + 30 - 3, 60))
+        self.assertEqual((export['generated'], export['generate_tps']), (900, 225))
+        self.assertEqual(run['totals']['generate_tps'], 225)
+        self.assertEqual(run['totals']['accepted'], 1)
         self.assertEqual(docs['status'], 'waiting')
         self.assertEqual((run['outcome'], run['code'], run['final']['decision']), ('delivered', 'abc1234', 'accept'))
         self.assertIn('date column', run['repairs'][0]['diagnosis'])
@@ -97,7 +112,8 @@ class Flow(unittest.TestCase):
         page = self.flow.render(self.flow.collect(self.now))
         self.assertIn('router on CPU', page)
         self.assertIn('queue:210', page)
-        self.assertIn('setup + waiting for the GPU', page)  # the time before the engine's first stage, named for what it is
+        self.assertIn('setup + waiting for the GPU', page)
+        self.assertIn('225 tok/s', page)  # the model's speed, per step and per run  # the time before the engine's first stage, named for what it is
 
     def test_the_page_escapes_what_it_shows_and_never_reads_secrets(self):
         data = self.flow.collect(self.now)

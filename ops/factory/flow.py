@@ -61,33 +61,103 @@ def mtime(path):
         return None
 
 
+_MODEL = {}
+
+
+def model_use(trajectory):
+    """Model time and tokens of one attempt, from the server's own timings in its trajectory (cached by mtime)."""
+    key = (str(trajectory), mtime(trajectory))
+    if key not in _MODEL:
+        use = {'turns': 0, 'model_s': 0.0, 'generated': 0, 'generate_s': 0.0, 'prompt': 0, 'prompt_s': 0.0}
+        try:
+            with open(trajectory) as lines:
+                for line in lines:
+                    if '"timings"' not in line:
+                        continue
+                    timings = ((json.loads(line).get('body') or {}).get('timings')) or {}
+                    use['turns'] += 1
+                    use['generated'] += timings.get('predicted_n', 0)
+                    use['generate_s'] += timings.get('predicted_ms', 0) / 1000
+                    use['prompt'] += timings.get('prompt_n', 0)
+                    use['prompt_s'] += timings.get('prompt_ms', 0) / 1000
+        except (OSError, ValueError):
+            pass
+        use['model_s'] = use['generate_s'] + use['prompt_s']
+        _MODEL[key] = use
+    return _MODEL[key]
+
+
+def step_metrics(state):
+    """Where a step's time went, attempt by attempt: model, tools (worker time beyond the model), GPU waits, checks
+    and review (worker end to verification), and the tokens the model read and wrote."""
+    total = {'attempts': 0, 'model_s': 0.0, 'tool_s': 0.0, 'gpu_wait_s': 0.0, 'check_s': 0.0, 'turns': 0,
+             'generated': 0, 'generate_s': 0.0, 'prompt': 0, 'prompt_s': 0.0, 'first': None, 'last': None}
+    for attempt in sorted(Path(state).glob('attempts/*'), key=lambda p: int(p.name) if p.name.isdigit() else 0):
+        began, worked, checked = mtime(attempt / 'input.json'), mtime(attempt / 'worker.json'), mtime(attempt / 'verification.json')
+        if not began:
+            continue
+        worker = read_json(attempt / 'worker.json', {}) or {}
+        use = model_use(attempt / 'trajectory.jsonl')
+        paused = float(worker.get('paused_s') or 0)
+        total['attempts'] += 1
+        total['first'] = total['first'] or began
+        total['last'] = checked or worked or total['last']
+        for key in ('turns', 'generated', 'generate_s', 'prompt', 'prompt_s', 'model_s'):
+            total[key] += use[key]
+        total['gpu_wait_s'] += paused
+        if worked:
+            total['tool_s'] += max(0.0, worked - began - paused - use['model_s'])
+        if worked and checked:
+            total['check_s'] += max(0.0, checked - worked)
+    return total
+
+
 def queue_rounds(engine):
-    """Every change-queue round of a run, in order: its steps with status, attempts and times."""
+    """Every change-queue round of a run, in order: its steps with status, attempts, times and where the time went."""
     rounds = []
     for spec_path in sorted(engine.glob('queue*-spec.json'), key=lambda p: mtime(p) or 0):
         name = spec_path.name.removesuffix('-spec.json')
         spec = read_json(spec_path, {}) or {}
         done = (read_json(engine / name / 'queue.json', {}) or {}).get('done') or {}
-        steps = []
+        steps, previous = [], mtime(spec_path)
         for step in spec.get('steps') or []:
             sid = step.get('id', '?')
             folder = engine / name / 'steps' / sid
             result = done.get(sid) or {}
             run = result.get('run')
-            work = wait = 0.0
-            if run:
-                for worker in sorted((engine.parent / 'state' / run / 'attempts').glob('*/worker.json')):
-                    data = read_json(worker, {}) or {}
-                    work += float(data.get('elapsed_s') or 0)  # already without the pauses (gflo/worker.py)
-                    wait += float(data.get('paused_s') or 0)
-            start, end = mtime(folder / 'task.json'), mtime(folder / 'run.log') if result else None
+            if not run and (folder / 'run.log').exists():  # running: the queue records its run when it ends
+                run = next((p.parent.parent.name for p in sorted((engine.parent / 'state').glob('*/attempts/1/input.json'),
+                                                                     key=mtime) if (mtime(p) or 0) >= (mtime(folder / 'task.json') or 0)), None)
+            metrics = step_metrics(engine.parent / 'state' / run) if run else step_metrics(Path('/nonexistent'))
+            start = metrics['first'] or mtime(folder / 'task.json')
+            end = mtime(folder / 'run.log') if result else None
+            setup = max(0.0, (metrics['first'] or 0) - (previous or 0)) if metrics['first'] and previous else 0.0
+            if end:
+                previous = end
             steps.append({'id': sid, 'objective': (step.get('objective') or '')[:600],
                           'status': result.get('status') or ('running' if start else 'waiting'),
-                          'attempts': result.get('attempts'), 'detail': (result.get('detail') or '')[:400],
+                          'attempts': result.get('attempts') or metrics['attempts'] or None,
+                          'detail': (result.get('detail') or '')[:400],
                           'acceptance': (result.get('acceptance') or '')[:200], 'start': start, 'end': end,
-                          'work_s': round(work), 'gpu_wait_s': round(wait)})
+                          'work_s': round(metrics['model_s'] + metrics['tool_s']), 'gpu_wait_s': round(metrics['gpu_wait_s']),
+                          'model_s': round(metrics['model_s']), 'tool_s': round(metrics['tool_s']),
+                          'check_s': round(metrics['check_s']), 'setup_s': round(setup), 'turns': metrics['turns'],
+                          'generated': metrics['generated'], 'prompt': metrics['prompt'],
+                          'generate_tps': round(metrics['generated'] / metrics['generate_s']) if metrics['generate_s'] else None})
         rounds.append({'name': name, 'steps': steps})
     return rounds
+
+
+def run_totals(rounds):
+    """A run's time by kind and the model's speed, summed over its steps."""
+    steps = [s for r in rounds for s in r['steps']]
+    total = {k: sum(s.get(k) or 0 for s in steps) for k in ('model_s', 'tool_s', 'gpu_wait_s', 'check_s', 'setup_s',
+                                                             'turns', 'generated', 'prompt')}
+    total['attempts'] = sum(s.get('attempts') or 0 for s in steps)
+    total['accepted'] = sum(s['status'] == 'accepted' for s in steps)
+    generate = sum((s['generated'] / s['generate_tps']) for s in steps if s.get('generate_tps'))
+    total['generate_tps'] = round(total['generated'] / generate) if generate else None
+    return total
 
 
 def stages(events, start, end, finished):
@@ -107,6 +177,7 @@ def stages(events, start, end, finished):
 def run_view(folder, now):
     status = read_json(folder / 'status.json', {}) or {}
     record = read_json(folder / 'engine' / 'record.json', {}) or {}
+    rounds = queue_rounds(folder / 'engine')
     finished = status.get('phase') in ('done', 'failed')
     start = int(folder.name)
     end = (mtime(folder / 'status.json') or now) if finished else now
@@ -122,7 +193,8 @@ def run_view(folder, now):
         'objective': ((record.get('intent') or {}).get('objective') or '')[:800],
         'acceptance': [str(a)[:300] for a in (record.get('intent') or {}).get('acceptance') or []],
         'stages': stages(jsonl(folder / 'engine' / 'events.jsonl'), start, end, finished),
-        'rounds': queue_rounds(folder / 'engine'),
+        'rounds': rounds,
+        'totals': run_totals(rounds),
         'repairs': [{'kind': r.get('kind'), 'queue': r.get('queue'), 'diagnosis': (r.get('diagnosis') or '')[:700]}
                     for r in record.get('repairs') or []],
         'final': {'decision': final.get('decision'), 'summary': (final.get('summary') or '')[:700],
@@ -266,6 +338,13 @@ def render_run(run, now):
             + (f' · code <code>{e(run["code"])}</code>' if run['code'] else '')
             + (f' · resumed {e(run["resumes"])}×' if run['resumes'] else '')
             + (f' · <a href="{e(run["pr"])}">pull request</a>' if run['pr'] else '') + '</div>')
+    t = run.get('totals') or {}
+    if t.get('attempts'):
+        head += (f'<div class="totals">{t["accepted"]} steps accepted in {t["attempts"]} attempts · model {dur(t["model_s"])}'
+                 f' ({t["turns"]} turns, {t["prompt"] // 1000}k read, {t["generated"] // 1000}k written'
+                 + (f', {t["generate_tps"]} tok/s' if t.get('generate_tps') else '') + ')'
+                 f' · tools {dur(t["tool_s"])} · checks and review {dur(t["check_s"])} · setup {dur(t["setup_s"])}'
+                 f' · GPU wait {dur(t["gpu_wait_s"])} · whole run {dur(run["end"] - run["start"])}</div>')
     parts = [head, bar(run['stages'], run['start'], run['end'])]
     for rnd in run['rounds']:
         rows = []
@@ -274,7 +353,9 @@ def render_run(run, now):
                       'color': {'ok': '#10b981', 'bad': '#ef4444', 'warn': '#f59e0b', 'run': '#0ea5e9'}.get(STATUS.get(step['status']), '#cbd5e1')}] \
                 if step['start'] else []
             rows.append(f'<div class="steprow"><div class="stepname" title="{e(step["objective"])}">{e(step["id"])} {pill(step["status"])}'
-                        + (f' <small>{e(str(step["attempts"]))} att · work {dur(step["work_s"])} · gpu wait {dur(step["gpu_wait_s"])}</small>'
+                        + (f' <small>{e(str(step["attempts"]))} att · model {dur(step["model_s"])} · tools {dur(step["tool_s"])}'
+                           f' · checks {dur(step["check_s"])} · gpu wait {dur(step["gpu_wait_s"])}'
+                           + (f' · {step["generate_tps"]} tok/s' if step.get('generate_tps') else '') + '</small>'
                            if step['attempts'] else '')
                         + (f'<div class="detail">{e(step["detail"] or step["acceptance"])}</div>' if step['detail'] or step['acceptance'] else '')
                         + f'</div>{bar(spans, run["start"], run["end"], label=False)}</div>')
@@ -366,7 +447,7 @@ td{border-bottom:1px solid var(--line);padding:5px 8px;font-size:13px}.mono{font
 .seg{position:absolute;top:0;bottom:0;color:#fff;font-size:11px;line-height:20px;padding-left:4px;overflow:hidden;white-space:nowrap;border-right:1px solid rgba(0,0,0,.25)}
 .round{margin:6px 0 2px}.roundname{font-size:12px;color:var(--muted);margin-top:6px}
 .steprow{display:grid;grid-template-columns:minmax(260px,38%) 1fr;gap:10px;align-items:start}.stepname{font-size:13px}
-.detail{color:var(--muted);font-size:12px}.note{margin:6px 0;padding:6px 10px;border-left:3px solid #64748b;background:rgba(148,163,184,.08);font-size:13px}
+.detail{color:var(--muted);font-size:12px}.totals{font-size:12px;color:var(--muted);margin-top:2px}.note{margin:6px 0;padding:6px 10px;border-left:3px solid #64748b;background:rgba(148,163,184,.08);font-size:13px}
 .note.repair{border-color:#ef4444}.note.final{border-color:#f59e0b}.note.bad{border-color:#dc2626}.unmet{color:#f87171}
 .wait{font-size:12px;color:var(--muted)}.legend .key{display:inline-block;color:#fff;font-size:11px;padding:0 6px;border-radius:4px;margin-left:4px}
 .log{margin-top:6px}.log>summary{cursor:pointer;color:var(--muted)}
