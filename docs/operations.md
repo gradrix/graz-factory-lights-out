@@ -270,8 +270,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   Claude or Codex for the owner, or a hand action recorded with `issues.sh --intervention REPO N TEXT`; counts persist in
   `~/.local/state/gflo-issues/interventions.json`. A delivery of an issue with any intervention counts as rescued.
 - Self-healing (unit 30 slice C, decision 008): when a build fails because of the factory itself (`ops/factory/heal.py
-  classify` on the rig: an exception in the controller or engine, a budget, a queue that never started, a crashed
-  exploration; a failing step, a rejected final check or an owner question are the request's), the loop sends main to
+  classify` on the rig: an exception in the controller or engine, a budget spent while nothing moved, a queue that never started, a crashed
+  exploration; a deadline that found the worker still writing turns (one within 10 minutes of the end) was slowness and
+  goes to the normal retry, a failing step, a rejected final check or an owner question are the request's), the loop sends main to
   the rig as a git bundle (the rig has no Forgejo access), stages a run-only Codex login and starts `heal.py run`: Codex
   (`ops/factory/codex_box.sh`, egress only to OpenAI) writes a failing test, then the fix, with synthetic data (the repo
   is public). The patch is offered only when its tests fail on main and pass with it, the whole suite passes, and a fresh

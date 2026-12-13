@@ -92,6 +92,19 @@ def read(path, default=None):
         return default
 
 
+WORKING_S = 600  # a model turn this close to the end: the run was working when its time ran out
+
+
+def still_working(run):
+    """Whether a worker wrote a turn (state/*/attempts/*/trajectory.jsonl) within WORKING_S of the run's end."""
+    try:
+        end = (run / 'status.json').stat().st_mtime
+    except OSError:
+        return False
+    turns = [p.stat().st_mtime for p in run.glob('state/*/attempts/*/trajectory.jsonl')]
+    return bool(turns) and end - max(turns) <= WORKING_S
+
+
 def classify(run):
     run = Path(run)
     status = read(run / 'status.json', {}) or {}
@@ -111,6 +124,10 @@ def classify(run):
         log += '\n\nRequest budget ledger (' + ledger.name + '):\n' + ledger.read_text()[-2000:]
     error = status.get('error') or ''
     outcome = status.get('outcome')
+    if status.get('phase') == 'failed' and 'BudgetExceeded' in error and still_working(run):
+        # the deadline found the worker mid-step, writing turns: the build was slow, not broken (gflo#1, 2026-12-13: a
+        # self-heal on such a run wrote a speculative timeout change). The loop tries again; nothing to fix here.
+        return {'cause': 'request', 'signature': 'out of time while working', 'evidence': ''}
     if status.get('phase') == 'failed' and FACTORY_ERRORS.search(error):
         return {'cause': 'factory', 'signature': signature_of(error), 'evidence': scrub(error + '\n\n' + log)}
     stopped_at = (record.get('outcome') or {}).get('stopped_at')

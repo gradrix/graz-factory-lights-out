@@ -1,6 +1,7 @@
 """Self-healing gates (ops/factory/heal.py, unit 30 slice C, product decision 008)."""
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -195,6 +196,19 @@ class Classify(unittest.TestCase):
         for kwargs, cause in cases:
             with self.subTest(kwargs=kwargs):
                 self.assertEqual(heal.classify(self.run_dir(**kwargs))['cause'], cause)
+
+    def test_a_deadline_that_finds_the_worker_mid_step_is_slowness_not_a_factory_fault(self):
+        run = self.run_dir(status={'phase': 'failed', 'error': 'BudgetExceeded: request wall deadline exhausted'})
+        turns = run / 'state' / 'ab12' / 'attempts' / '1' / 'trajectory.jsonl'
+        turns.parent.mkdir(parents=True)
+        turns.write_text('{}\n')
+        end = (run / 'status.json').stat().st_mtime
+        os.utime(turns, (end - 42, end - 42))  # a turn 42 s before the end (gflo#1, 2026-12-13)
+        self.assertEqual(heal.classify(run)['cause'], 'request')
+        os.utime(turns, (end - 3 * 3600, end - 3 * 3600))  # nothing for three hours: hung, the factory's
+        self.assertEqual(heal.classify(run)['cause'], 'factory')
+        turns.unlink()
+        self.assertEqual(heal.classify(run)['cause'], 'factory')
 
     def test_a_step_interrupted_by_a_controller_exception_is_the_factorys(self):
         run = self.run_dir(status={'phase': 'done', 'outcome': 'stopped'}, record={'outcome': {'stopped_at': 'mesh-gate', 'repairs': 2}})
