@@ -67,6 +67,7 @@ class AtomTests(unittest.TestCase):
                                ({'max_lines': '5'}, 'max_lines')):
             with self.subTest(change):
                 self.assertIn(reason, atoms.check_atom(atom(**change), self.repo))
+        self.assertIsNone(atoms.check_atom(atom(id='snake_case_id'), self.repo))
         self.assertIn('unique', atoms.check_atoms({'atoms': [atom(), atom()]}))
         self.assertIn('1-8', atoms.check_atoms({'atoms': []}))
 
@@ -111,6 +112,24 @@ class AtomTests(unittest.TestCase):
         self.assertEqual(run().returncode, 0, run().stderr)
         (self.repo / 'tests' / 'atoms' / 'test_double.py').write_text('def test_double():\n    pass\n')
         self.assertIn('must stay as given', run().stderr)
+
+    def test_a_behaviour_change_brings_the_planner_s_update_of_the_tests_it_supersedes(self):
+        # control-plane plan 2026-12-13: existing tests encoded behaviour the goal replaced, and the coder may not edit tests
+        (self.repo / 'tests' / 'test_calc.py').write_text('from calc import half\n\ndef test_half():\n    assert half(5) == 2.5\n')
+        self.git('-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qam', 'old behaviour pinned')
+        change = atom(id='integer_half', behaviour='calc.half(n) divides with floor division.', test_path='tests/atoms/test_floor.py',
+                      test_code='from calc import half\n\ndef test_floor():\n    assert half(5) == 2\n',
+                      update_tests={'tests/test_calc.py': 'from calc import half\n\ndef test_half():\n    assert half(4) == 2\n'})
+        self.assertIsNone(atoms.check_atom(change, self.repo))
+        self.assertIn('does not exist', atoms.check_atom(dict(change, update_tests={'tests/test_none.py': 'x'}), self.repo))
+        self.assertIn('update_tests', atoms.check_atom(dict(change, update_tests={'calc.py': 'x'}), self.repo))
+        atoms.build(self.repo, change, self.root / 'task', RunSandbox())
+        self.assertEqual(self.git('show', '--stat', '--format=%s', 'HEAD').split('\n')[0], 'atom test: integer_half')
+        self.assertIn('assert half(4) == 2', (self.repo / 'tests' / 'test_calc.py').read_text())  # committed with the test
+        task = json.loads((self.root / 'task' / 'task.json').read_text())
+        self.assertEqual(task['test_command'][-2:], ['tests/atoms/test_floor.py', 'tests/test_calc.py'])
+        guarded = json.loads((self.root / 'task' / 'acceptance' / 'atom.json').read_text())['files']
+        self.assertEqual(sorted(guarded), ['tests/atoms/test_floor.py', 'tests/test_calc.py'])
 
     def test_growth_counts_code_and_tests_apart(self):
         base = self.git('rev-parse', 'HEAD')

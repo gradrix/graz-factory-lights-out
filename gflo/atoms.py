@@ -34,7 +34,9 @@ MAX_TEST_CHARS = 8000
 INLINE_CHARS = 48000  # file text inlined into the prompt (about 12k tokens): the coder starts with what it needs
 MAX_ATTEMPTS = 2
 MAX_TURNS = 20
-ID = re.compile(r'[a-z0-9][a-z0-9-]{0,40}')
+ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,40}')
+MAX_UPDATES = 2
+MAX_UPDATE_CHARS = 40000
 
 PROMPT = """{behaviour}
 
@@ -52,7 +54,7 @@ def check_atom(atom, repo=None):
     if not isinstance(atom, dict):
         return 'an atom is a JSON object'
     if not isinstance(atom.get('id'), str) or not ID.fullmatch(atom['id']):
-        return 'id: lowercase letters, digits and "-", at most 41 characters'
+        return 'id: lowercase letters, digits, "_" and "-", at most 41 characters'
     behaviour = atom.get('behaviour')
     if not isinstance(behaviour, str) or not 10 <= len(behaviour.strip()) <= 800:
         return f'{atom["id"]}: behaviour must be 10-800 characters'
@@ -71,6 +73,14 @@ def check_atom(atom, repo=None):
         return f'{atom["id"]}: the coder may not change test files; the atom\'s test is fixed'
     if type(atom.get('max_lines')) is not int or not 1 <= atom['max_lines'] <= 400:
         return f'{atom["id"]}: max_lines must be an integer 1-400'
+    updates = atom.get('update_tests', {})
+    if not isinstance(updates, dict) or len(updates) > MAX_UPDATES or not all(
+            isinstance(p, str) and relative(p) and p.startswith('tests/') and p.endswith('.py') and p != test_path
+            and isinstance(c, str) and len(c) <= MAX_UPDATE_CHARS for p, c in updates.items()):
+        return (f'{atom["id"]}: update_tests maps at most {MAX_UPDATES} existing tests/ files to their full new content '
+                f'(at most {MAX_UPDATE_CHARS} characters each)')
+    if repo is not None and any(not (Path(repo) / p).is_file() for p in updates):
+        return f'{atom["id"]}: update_tests names a file that does not exist'
     if repo is not None and (Path(repo) / test_path).exists():
         return f'{atom["id"]}: {test_path} exists already; an atom adds a new test file'
     return None
@@ -142,6 +152,9 @@ def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
     test = repo / atom['test_path']
     test.parent.mkdir(parents=True, exist_ok=True)
     test.write_text(atom['test_code'] if atom['test_code'].endswith('\n') else atom['test_code'] + '\n')
+    for path, content in atom.get('update_tests', {}).items():  # the planner's update of tests the behaviour supersedes
+        (repo / path).write_text(content if content.endswith('\n') else content + '\n')
+    specification = [atom['test_path'], *atom.get('update_tests', {})]
     try:
         gpu_turn.step_aside()  # the tests run on the CPU
         red = red_run(repo, sandbox, [*prefix, *PYTEST, atom['test_path']])
@@ -149,33 +162,34 @@ def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
             raise ValueError(f'{atom["id"]}: its test passes before any change, so it specifies nothing new')
         if red['exit_code'] == 5:
             raise ValueError(f'{atom["id"]}: its test collects no tests')
-        subprocess.run(['git', '-C', str(repo), 'add', atom['test_path']], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(repo), 'add', *specification], check=True, capture_output=True)
         subprocess.run(['git', '-C', str(repo), '-c', 'user.name=gflo', '-c', 'user.email=gflo@local', 'commit', '-q', '-m',
                         f'atom test: {atom["id"]}'], check=True, capture_output=True)
     except BaseException:
         test.unlink(missing_ok=True)
+        subprocess.run(['git', '-C', str(repo), 'checkout', '-q', '--', *atom.get('update_tests', {})], capture_output=True)
         raise
     # a red test that fails at import (the function it tests does not exist yet) would stop the whole session at
     # collection, and the base would measure nothing else
     outcomes, seconds = base_outcomes(sandbox, repo, [*prefix, *PYTEST, '--continue-on-collection-errors', *shlex.split(pytest_args)])
     if seconds > 0.8 * CHECK_SECONDS:
         raise ValueError(f'The suite took {seconds:.0f} s; acceptance allows {CHECK_SECONDS} s per run')
-    mine = sorted(key for key in outcomes if own(key, atom['test_path']))
+    mine = sorted(key for key in outcomes if any(own(key, path) for path in specification))
     tolerated = sorted(key for key, outcome in outcomes.items() if outcome != 'passed' and key not in mine)
     acceptance = out / 'acceptance'
     acceptance.mkdir(parents=True)
     shutil.copy2(RECIPE, acceptance / 'check.py')
     shutil.copy2(GUARD, acceptance / 'guard.py')
     (acceptance / 'baseline_failures.json').write_text(json.dumps(tolerated, indent=1) + '\n')
-    (acceptance / 'atom.json').write_text(json.dumps({'path': atom['test_path'],
-                                                     'sha256': hashlib.sha256(test.read_bytes()).hexdigest()}) + '\n')
-    targeted = shlex.join([*prefix, *PYTEST, atom['test_path']])
+    (acceptance / 'atom.json').write_text(json.dumps({'files': {path: hashlib.sha256((repo / path).read_bytes()).hexdigest()
+                                                                for path in specification}}) + '\n')
+    targeted = shlex.join([*prefix, *PYTEST, *specification])
     objective = PROMPT.format(behaviour=atom['behaviour'].strip(), test_path=atom['test_path'], files=', '.join(atom['files']),
                               max_lines=atom['max_lines'], targeted=targeted, test_code=test.read_text(), inlined=inline(repo, atom))
     task = {'repo': str(repo), 'acceptance': 'acceptance', 'profile': 'python-project', 'objective': objective,
             'checks': [['python', '/acceptance/guard.py'],
                        [*prefix, 'python', '/acceptance/check.py', *PYTEST[3:], *shlex.split(pytest_args)]],
-            'test_command': [*prefix, *PYTEST, atom['test_path']], 'max_attempts': MAX_ATTEMPTS, 'max_turns': MAX_TURNS,
+            'test_command': [*prefix, *PYTEST, *specification], 'max_attempts': MAX_ATTEMPTS, 'max_turns': MAX_TURNS,
             'review_required': False,
             'atom': {key: atom[key] for key in ('id', 'test_path', 'files', 'max_lines')}}
     (out / 'task.json').write_text(json.dumps(task, indent=1) + '\n')
@@ -221,12 +235,14 @@ An atom is one behaviour the coder can finish in a few edits:
 - "files": the 1-3 files the coder may change (existing or new; never test files), "read": up to 3 more it should read.
 - "behaviour": 1-3 sentences: what to make true, naming the functions and where they live.
 - "max_lines": your honest estimate of the lines the change needs.
+- "update_tests" (optional): when the behaviour supersedes what existing tests assert, {path: full new content} for at
+  most 2 existing test files; the coder cannot change tests, so the specification's update is yours.
 
 Keep the code base small: reuse what exists, prefer the simplest design that passes, and when the goal allows, let an
 atom delete or replace code rather than add beside it. Do not plan atoms for work the code already does (its test would
 pass now). Order atoms so each builds on the ones before; 1-%d atoms; leave out what cannot be specified by a test (say
 so in "not_covered"). Answer with one JSON object only:
-{"atoms": [{"id", "behaviour", "test_path": "tests/atoms/test_<id>.py", "test_code", "files", "read", "max_lines"}],
+{"atoms": [{"id", "behaviour", "test_path": "tests/atoms/test_<id>.py", "test_code", "files", "read", "max_lines", "update_tests"}],
  "not_covered": [short strings]}""" % MAX_ATOMS
 
 
