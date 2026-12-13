@@ -456,7 +456,7 @@ Wall time includes controller work and waits, except the time the job's GPU leas
 deadline moves on by `gflo/gpu_turn.py paused_between` since the attempt's start; 2026-12-12 builds ran out waiting).
 A repository with a slow suite gets more time: each change-queue step measures the base suite, and the attempt is
 stretched to at least `SUITE_RUNS` (20) such runs, at most `STRETCH_CAP` (4 h) (`gflo/budget.py stretch`, recorded
-under `stretched` in the ledger; 2026-12-13 gflo builds ran out with 2 steps accepted, its suite 5-9 min a run). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration.
+under `stretched` in the ledger; 2026-12-13 gflo builds ran out with 2 steps accepted, its suite 5-9 min a run). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration. One build runs on the rig at a time (`GFLO_MAX_BUILDS`, default 1; owner 2026-12-13: three builds sharing the one GPU each took 10-40 h): a new build waits for a round with none running; resumes of a started build are not held back. Self-improvement filing is off on acer (drop-in `no-self-improvement.conf`, owner 2026-12-13: the factory builds features and apps; factory changes are made directly).
 The legacy last-attempt `master_plan.sh` defaults off (`GFLO_MASTER_ON=0`); use hosted role slots for budgeted work.
 
 Hosted execution uses `ops/factory/hosted_call.sh`: isolated workspace/dependencies, OpenAI-only proxy, bounded

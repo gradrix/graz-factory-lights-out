@@ -83,6 +83,7 @@ case "$last" in
   *"/heal/given-up") echo given-up >> "$FAKE/heal_given_up" ;;
   *"/code.sha 2>"*) cat "$FAKE/code.sha" 2>/dev/null ;;
   *"pgrep -f"*) [ -f "$FAKE/improving" ] && echo busy ;;
+  *"/pid; do kill -0"*) cat "$FAKE/builds" 2>/dev/null || echo 0 ;;
   *".proposals // []"*) cat "$FAKE/proposals" 2>/dev/null ;;
   *explore/explore.json*) cat "$FAKE/explore_state" 2>/dev/null || echo ok ;;
   *"explore.py run"*) echo "$last" >> "$FAKE/explore_started" ;;
@@ -286,6 +287,18 @@ class IssueLoop(unittest.TestCase):
         self.change({'phase': 'engine'}, alive='alive')  # still running: nothing said, nothing started
         self.assertEqual(self.kinds(self.run_loop(), 7), [])
         self.assertEqual(sum('request.py run' in line for line in self.rig_log().splitlines()), 1)
+
+    def test_a_new_build_waits_while_another_runs_on_the_rig(self):
+        # one build at a time on the one GPU (owner, 2026-12-13: three at once each took 10-40 h)
+        (self.fake / 'leased').touch()
+        (self.fake / 'builds').write_text('1\n')
+        self.issue(7, 'Add a dashboard', '### What do you need?\n\nSomething changed or built\n\n### Your request\n\nA page.', ['factory'])
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 7), [])
+        self.assertNotIn('request.py run', self.rig_log())
+        self.assertIn('o/lab#7 waiting: 1 build(s) running', self.out)
+        (self.fake / 'builds').write_text('0\n')
+        self.assertEqual(self.kinds(self.run_loop(), 7), ['building'])
 
     def test_a_new_project_gets_its_own_protected_repository_and_is_built_there(self):
         self.routes['api/v1/user'] = {'login': 'o'}
