@@ -145,3 +145,10 @@ improve the scheduler where the skills lab needs it (2026-12-13):
   after it. Harbor jobs through the relay therefore change hands between model calls, not only between tasks. The relay
   checks its own key (the router key never enters a container) and records each call's tokens, time and GPU wait.
 Tests: `tests/test_gpu_lease.py` (Lending: 7 tests; 5/5 mutations killed), `tests/test_gpu_relay.py`.
+
+Same day, first live loan check: the GPU sat idle 23 of 46 sampled minutes while others waited and no loan was
+made. The first waiter by turn was a queue job started the day before on the old lease code, which never asks
+for a loan, and lending went only to the first waiter. A loan now goes to the first waiter by turn among those
+that asked within the last 30 s (`ASKED_WITHIN_S`; waiters poll every 2 s). A waiter that never records asking
+(older code) or has gone silent can no longer hold the idle GPU back from the next one. The order of normal
+grants is unchanged.

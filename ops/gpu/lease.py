@@ -34,6 +34,7 @@ from pathlib import Path
 
 CLASSES = ('interactive', 'factory', 'batch')
 RANK = {name: i for i, name in enumerate(CLASSES)}
+ASKED_WITHIN_S = 30  # waiters poll every 2 s; one silent this long (or of an older version) is not asking for a loan
 LOST = 75  # exit code when a lease or request vanished (reaped, or its parent ended)
 
 
@@ -159,7 +160,7 @@ class Gpu:
     def _entry(self, cls, name, kind, pid, ttl, parent):
         return dict(id=uuid.uuid4().hex[:12], name=name, cls=cls, kind=kind, pid=pid, ttl=ttl, parent=parent,
                     pstart=self.starts(pid) if pid is not None else None, ts=self.clock(), seen=self.clock(),
-                    nested=[])
+                    asked=self.clock(), nested=[])
 
     def request(self, name, cls='batch', kind='llm', pid=None, ttl=None, parent=None):
         if cls not in RANK:
@@ -180,6 +181,13 @@ class Gpu:
         """The waiter whose turn it is: strictest class, then oldest; parked (idle) waiters do not want the GPU now."""
         return min((w for w in state['waiting'] if not w.get('idle')), key=by_turn, default=None)
 
+    def _borrower(self, state):
+        """The waiter a loan goes to: by turn among unparked waiters that asked within ASKED_WITHIN_S. A waiter of a
+        lease version before 2026-12-14 never records asking, so it can neither borrow nor hold up the next one."""
+        recent = self.clock() - ASKED_WITHIN_S
+        return min((w for w in state['waiting'] if not w.get('idle') and w.get('asked', recent - 1) >= recent),
+                   key=by_turn, default=None)
+
     def _lendable(self, holder, mine):
         return (self.lend_after and holder.get('idle') and not holder['nested'] and holder.get('kind') == 'llm'
                 and mine.get('kind') == 'llm' and self.clock() - holder['idle'] >= self.lend_after)
@@ -190,7 +198,7 @@ class Gpu:
             mine = next((w for w in state['waiting'] if w['id'] == lid), None)
             if mine is None:
                 return self._held(state, lid) is not None
-            mine['seen'] = self.clock()
+            mine['seen'] = mine['asked'] = self.clock()
             if mine['ttl']:
                 mine['expires'] = self.clock() + mine['ttl']
             if self._held(state, mine['parent']):
@@ -212,7 +220,7 @@ class Gpu:
                 state['holder'] = mine
                 mine.pop('lent', None)
                 mine['granted'] = self.clock() - mine.pop('used', 0)
-            elif state['holder'] and self._first(state) is mine and self._lendable(state['holder'], mine):
+            elif state['holder'] and self._borrower(state) is mine and self._lendable(state['holder'], mine):
                 # a loan (unit 31): the idle holder keeps its place, its used slice and its idle mark (parked), so it
                 # is not granted back until its next safe point clears the mark; then the borrower is due
                 holder = state['holder']

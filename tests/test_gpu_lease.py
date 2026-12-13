@@ -517,6 +517,42 @@ class Lending(Base):
         self.gpu.idle(f)
         return f
 
+    def test_a_waiter_on_an_older_lease_version_does_not_block_a_loan(self):
+        f = self.factory_waiting_on_codex()
+        old = self.ask('queue:old-version', pid=306)
+        with self.gpu._state() as state:  # written by a lease version before 2026-12-14: it never records asking
+            next(w for w in state['waiting'] if w['id'] == old).pop('asked', None)
+        b = self.ask('skills:trial', pid=302)
+        self.tick(120)
+        self.assertTrue(self.gpu.try_grant(b))
+        self.assertEqual(self.gpu.status()['holder']['loan'], f)
+
+    def test_of_two_polling_waiters_the_one_whose_turn_it_is_borrows(self):
+        f = self.factory_waiting_on_codex()
+        a = self.ask('queue:first', pid=307)
+        b = self.ask('skills:second', pid=302)
+        self.tick(120)
+        self.assertTrue(self.gpu.try_grant(a))  # a polls and borrows: it is first
+        self.assertFalse(self.gpu.try_grant(b))
+
+    def test_a_first_waiter_that_polls_keeps_its_turn_for_the_loan(self):
+        self.factory_waiting_on_codex()
+        a = self.ask('queue:first', pid=307)
+        b = self.ask('skills:second', pid=302)
+        for _ in range(59):  # both poll every 2 s; b polls last, just after the delay
+            self.tick(2)
+            self.assertFalse(self.gpu.try_grant(a))
+        self.tick(2)
+        self.assertFalse(self.gpu.try_grant(b))  # a asked 2 s ago: the loan is a's
+        self.assertTrue(self.gpu.try_grant(a))
+
+    def test_a_waiter_silent_longer_than_the_ask_window_does_not_block_a_loan(self):
+        self.factory_waiting_on_codex()
+        self.ask('queue:stuck', pid=307)
+        b = self.ask('skills:second', pid=302)
+        self.tick(120)
+        self.assertTrue(self.gpu.try_grant(b))
+
     def test_an_idle_holder_lends_after_the_delay_and_keeps_its_place_while_parked(self):
         f = self.factory_waiting_on_codex()
         b = self.ask('skills:trial', pid=302)
