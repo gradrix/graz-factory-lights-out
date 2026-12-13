@@ -52,11 +52,12 @@ answers() {  # URL: readiness requires HTTP 200 (the first request waits for DNS
 }
 core_ok() { local url; for url in $CORE; do answers "$url" || return 1; done; }
 operation_ok() {
-  local path expected contains response code body
+  local path expected contains page code
   path=$(jq -r .path <<<"$smoke"); expected=$(jq -r .status <<<"$smoke"); contains=$(jq -r .contains <<<"$smoke")
-  response=$(curl -s -m 15 --max-filesize 65536 -w $'\n%{http_code}' "https://$name.$DOMAIN$path") || return 1
-  code=${response##*$'\n'}; body=${response%$'\n'*}
-  [ "$code" = "$expected" ] && jq -eRs --arg text "$contains" 'contains($text)' <<<"$body" >/dev/null
+  # the page is read whole up to 8 MiB (2026-12-13: a 64 KiB cap refused control-plane's 123 KB /services, a healthy release)
+  page=$(mktemp); code=$(curl -s -m 15 --max-filesize 8388608 -o "$page" -w '%{http_code}' "https://$name.$DOMAIN$path") || { rm -f "$page"; return 1; }
+  [ "$code" = "$expected" ] && jq -eRs --arg text "$contains" 'contains($text)' < "$page" >/dev/null; local ok=$?
+  rm -f "$page"; return $ok
 }
 apply() { (cd "$CLONE/ansible" && timeout 1800 $ANSIBLE site.yml --tags headscale --limit node-1 --vault-password-file "$VAULT") >&2; }
 

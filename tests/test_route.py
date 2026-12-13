@@ -17,7 +17,14 @@ for a; do case "$a" in http*) url=$a ;; esac; done
 echo "$url" >> "$FAKE/curl.log"
 code=200
 while read -r k c; do case "$url" in *"$k"*) code=$c; break ;; esac; done < "$FAKE/codes" 2>/dev/null
-case " $* " in *"--max-filesize"*) printf 'demo\\n%s' "$code" ;; *) printf %s "$code" ;; esac
+# the page body ($FAKE/body, else "demo") goes to -o FILE; like curl, a body over --max-filesize fails (exit 63)
+out= max=
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; --max-filesize) max=$2; shift ;; esac; shift; done
+if [ -n "$out" ]; then
+  if [ -f "$FAKE/body" ]; then cp "$FAKE/body" "$out"; else printf demo > "$out"; fi
+  [ -z "$max" ] || [ "$(wc -c < "$out")" -le "$max" ] || exit 63
+fi
+printf %s "$code"
 '''
 ANSIBLE = '''#!/bin/sh
 echo "$* | $(grep -c 'name:' group_vars/all/factory_services.yml)" >> "$FAKE/ansible.log"
@@ -98,6 +105,16 @@ class Route(unittest.TestCase):
         self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 0)
         (self.fake / 'codes').write_text('/operation 500\n')
         self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 1)  # existing-route fast path
+
+    def test_a_large_page_is_read_whole_for_the_user_operation(self):
+        # 2026-12-13: control-plane's /services (123 KB) failed a 64 KiB read cap: a healthy release counted as failed
+        (self.fake / 'body').write_text('x' * 120_000 + ' demo ' + 'y' * 3_000)
+        done = self.route('control-plane', '18101', '/health')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (self.fake / 'body').write_text('x' * 123_000)  # the expected text missing: still refused
+        done = subprocess.run(['bash', str(ROUTE), 'add', 'other', '18102', '/health', SMOKE], env=self.env,
+                              capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(done.returncode, 0)
 
     def test_nothing_changes_when_the_lab_is_already_down_or_the_input_is_bad(self):
         (self.fake / 'codes').write_text('grafana 503\n')
