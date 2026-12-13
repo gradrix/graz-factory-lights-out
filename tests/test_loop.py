@@ -137,6 +137,24 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(record['outcome']['stopped_at'], 'final check')
         self.assertEqual(len(final.briefs), 3)  # each new head is checked again
 
+    def test_a_reading_final_check_sees_the_whole_repository_and_decides(self):
+        seen = []
+
+        def inspect(prompt, workspace, out):
+            seen.append((prompt, Path(workspace)))
+            brief = json.loads(prompt[prompt.rindex('\n\n{') + 2:])
+            return json.dumps({'decision': 'accept', 'summary': 'ok', 'criteria': [
+                dict(c, met=True, evidence='app.py:1') for c in brief['acceptance']]})
+        config = {'model': 'local-a', 'budget_file': str(self.root / 'budget.json')}
+        record = loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
+                          run_steps=FakeQueue(), client_for=lambda role, local: FakeFinal(), inspect=inspect,
+                          plan=lambda prompt, workspace, out: plan('alpha'))
+        self.assertEqual(record['status'], 'delivered')
+        prompt, workspace = seen[0]
+        self.assertEqual(workspace, Path(record['integration']))  # it reads the result, not a patch
+        self.assertIn('alpha.txt', prompt)  # the changed files are named
+        self.assertIn('files the change did not touch', prompt)
+
     def test_a_plan_without_acceptance_criteria_is_asked_again(self):
         bare = json.dumps({'atoms': [atom('alpha')]})
         record = self.run_loop([bare, plan('alpha')], FakeQueue(), FakeFinal('accept'))

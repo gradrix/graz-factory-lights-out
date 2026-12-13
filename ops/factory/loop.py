@@ -60,6 +60,17 @@ every supplied id. Criteria that need systems absent here (live data, a deployed
 implements them, naming what to check after merging. A criterion that depends only on omitted files is not met."""
 
 
+FINAL_READ = """You check a finished change against the request it was built for. The repository in your workspace is
+the result (read-only; git history shows the change since "base"; you may run its tests). Every atom's test and the
+whole suite passed. Read the code that meets each criterion, including files the change did not touch. Answer with one
+JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact supplied text, "met": true or false,
+"evidence": file and line, or why it is missing, at most two sentences}], "decision": "accept" when every criterion is
+met, else "reject", "summary": two sentences for the owner}. One result for every supplied id. Criteria that need
+systems absent here (live data, a deployed address, a CI run) are met when the code that implements them is there:
+name what to check after merging in the evidence. A criterion no code could meet without information only the owner
+has (say so in the evidence) is not met."""
+
+
 def check_plan(answer, repo):
     problem = atoms.check_atoms(answer, repo)
     if problem:
@@ -71,13 +82,13 @@ def check_plan(answer, repo):
     return None
 
 
-def hosted_planner(config, registry, environment_store=None):
+def hosted_planner(config, registry, environment_store=None, role='planner'):
     """PLAN(prompt, workspace, out) -> the master's last message, reading WORKSPACE read-only. With ENVIRONMENT_STORE the
     master runs in the project's prepared environment (the queue's), so it can run the tests its atoms extend; without,
     or when preparing fails, in plain Python."""
     from types import SimpleNamespace
     from gflo.hosted import HostedClient
-    client = HostedClient(modes.role_config(config, registry, 'planner'))
+    client = HostedClient(modes.role_config(config, registry, role))
 
     def plan(prompt, workspace, out):
         client.sandbox = None
@@ -142,18 +153,42 @@ def failure(round_dir, done, spec_atoms, state=None):
     return None
 
 
-def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, earlier=(), environment_store=None, **_):
+def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, earlier=(), environment_store=None,
+        inspect=None, **_):
     """Drive one request through the atom loop; returns the record (OUT/record.json). PLAN: a planner function
     (hosted_planner) for tests; CLIENT_FOR(role, role_config): the final check's client, as for run_request."""
     from gflo.budget import Budget
     config = dict(config)
     config['budget_file'] = str(Path(config.get('budget_file', Path(out) / 'request-budget.json')).resolve())
     planner = plan if callable(plan) else hosted_planner(config, registry, environment_store)
+    if inspect is None and modes.role_config(config, registry, 'qa')['model'].startswith('codex:'):
+        # a hosted final check reads the whole repository: the patch alone hid every file the change did not touch,
+        # and the check rejected criteria those files meet (control-plane#1 2026-12-13)
+        inspect = hosted_planner(config, registry, environment_store, role='qa')
     with Budget.from_config(config).deadline():
-        return _run(text, Path(repo).resolve(), engine.Record(out), config, registry, run_steps, client_for, planner, earlier)
+        return _run(text, Path(repo).resolve(), engine.Record(out), config, registry, run_steps, client_for, planner, earlier,
+                    inspect)
 
 
-def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier):
+def final_by_reading(inspect, text, criteria, work, base, out):
+    """The final check by a model that reads WORK (the integration clone) itself; one corrective retry."""
+    changed = git(work, 'diff', '--stat', base, 'HEAD')[-6000:]
+    prompt = (FINAL_READ + '\n\n' + json.dumps({'request': text, 'acceptance': criteria, 'base': base,
+                                                 'changed_files': changed}, indent=1))
+    problem = None
+    for round_ in (1, 2):
+        try:
+            answer = atoms.parse_plan(inspect(prompt + (f'\n\nYour previous answer was not usable: {problem}.'
+                                                        if problem else ''), work, Path(out) / f'call-{round_}'))
+            problem = engine.check_final(answer, criteria)
+        except ValueError as error:
+            problem = str(error)
+        if not problem:
+            return answer
+    raise engine.EngineError(f'final acceptance: no usable answer ({problem})')
+
+
+def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier, inspect=None):
     pytest_args, env = config.get('pytest_args', 'tests'), config.get('env', [])
     if 'request' not in record.data:
         record.save('request', text, loop='atoms')
@@ -201,7 +236,11 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         head = git(work, 'rev-parse', 'HEAD')
         if evidence is None:
             final = record.data.get('final')
-            if not final or final.get('commit') != head:
+            if (not final or final.get('commit') != head) and inspect:
+                final = dict(final_by_reading(inspect, text, criteria, work, record.data['base'],
+                                              record.out / 'final' / head[:12]), commit=head)
+                record.save('final', final)
+            elif not final or final.get('commit') != head:
                 local = modes.role_config(config, registry, 'qa')
                 client = client_for('qa', local)
                 patch, omitted = engine.patch_view(work, record.data['base'], engine.PATCH_LIMIT)
