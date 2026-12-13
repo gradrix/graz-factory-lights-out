@@ -101,7 +101,11 @@ def carry(out, repo):
             head = (run / 'model_head').read_text().strip()
         except (OSError, ValueError):
             continue
-        clone = Path(record.get('integration') or run / 'engine' / 'queue' / 'integration')
+        # the latest round's clone holds every accepted step (a run that stopped in a repair round never recorded its
+        # integration clone; carrying the first round's lost 5 of 8 accepted steps, control-plane#1, 2026-12-13)
+        rounds = sorted((q.parent for q in (run / 'engine').glob('queue*/queue.json') if (q.parent / 'integration' / '.git').exists()),
+                        key=lambda q: (q / 'queue.json').stat().st_mtime)
+        clone = Path(record.get('integration') or (rounds[-1] / 'integration' if rounds else run / 'engine' / 'queue' / 'integration'))
         if not (clone / '.git').exists():
             continue
         try:

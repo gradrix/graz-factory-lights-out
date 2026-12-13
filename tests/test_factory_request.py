@@ -5,6 +5,7 @@ import argparse
 import io
 import json
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -171,6 +172,36 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual(result['outcome'], 'delivered')
         log = git(self.remote, 'log', '--format=%s', 'gflo/issue-7-200').split('\n')
         self.assertEqual(log, ['step four', 'step three', 'step two', request.START_MESSAGE, 'base'])  # one start commit
+
+    def test_a_run_stopped_in_a_repair_round_carries_that_round_s_work(self):
+        # control-plane#1 2026-12-13: the first round's clone was carried (3 steps), the repair round's (8) was not
+        def two_rounds(text, repo, out, **kwargs):
+            for name, lines in (('queue', ('two',)), ('queue-r1', ('two', 'three'))):
+                clone = Path(out) / name / 'integration'
+                subprocess.run(['git', 'clone', '-q', str(repo), str(clone)], check=True)
+                git(clone, 'checkout', '-qb', 'gflo/queue')
+                for line in lines:
+                    with (clone / 'app.txt').open('a') as f:
+                        f.write(line + '\n')
+                    git(clone, 'commit', '-qam', f'step {line}')
+                (Path(out) / name / 'queue.json').write_text('{}')
+                time.sleep(0.02)  # the repair round's queue is the newer one
+            record = {'status': 'stopped'}
+            (Path(out) / 'record.json').write_text(json.dumps(record))
+            return record
+        first = self.args()
+        first.out = str(self.root / 'out' / '100')
+        request.run(first, run_request=two_rounds, opener=self.pr)
+        seen = {}
+
+        def engine(text, repo, out, **kwargs):
+            seen['app'], seen['config'] = (Path(repo) / 'app.txt').read_text(), kwargs['config']
+            return {'status': 'rejected'}
+        second = self.args()
+        second.out = str(self.root / 'out' / '200')
+        request.run(second, run_request=engine, opener=self.pr)
+        self.assertEqual(seen['app'], 'one\ntwo\nthree\n')
+        self.assertEqual(seen['config']['carried'], [{'run': '100', 'steps': ['step two', 'step three']}])
 
     def test_carried_work_that_no_longer_applies_is_left_behind(self):
         first = self.args()
