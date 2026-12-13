@@ -1,0 +1,138 @@
+"""The factory flow view (ops/factory/flow.py): what each request went through, read from the rig's files."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(home):
+    for key, sub in (('FACTORY', 'factory'), ('APPS', 'apps'), ('QUEUE', 'queue'), ('LEASE', 'lease'), ('PROM', 'gflo.prom')):
+        os.environ['GFLO_FLOW_' + key] = str(home / sub)
+    spec = importlib.util.spec_from_file_location('flow', ROOT / 'ops' / 'factory' / 'flow.py')
+    flow = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(flow)
+    return flow
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+    return path
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.now = time.time()
+        start = int(self.now) - 4000
+        self.start = start
+        run = self.home / 'factory' / 'changes' / 'o-my-app-3' / str(start)
+        write(run / 'title.txt', 'Add <script>alert(1)</script> export')
+        write(run / 'status.json', {'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/my-app/pulls/4'})
+        write(run / 'code.sha', 'abc1234\n')
+        write(run / 'hosted-auth.json', {'tokens': {'access_token': 'SECRET-LOGIN'}})
+        write(run / 'config.json', {'api_key_file': '/k', 'note': 'SECRET-CONFIG'})
+        events = [('request', 0), ('earlier', 0), ('intent', 60), ('plan', 120), ('dependencies', 120), ('base', 121),
+                  ('steps', 3600), ('integration', 3600), ('final', 3700), ('outcome', 3700)]
+        write(run / 'engine' / 'events.jsonl', ''.join(json.dumps({'at': start + t, 'stage': s}) + '\n' for s, t in events))
+        write(run / 'engine' / 'record.json', {
+            'intent': {'objective': 'Export notes as CSV.', 'acceptance': ['a CSV download']},
+            'repairs': [{'kind': 'replan', 'queue': 'queue-r1', 'diagnosis': 'the export ignored the date column'}],
+            'final': {'decision': 'accept', 'summary': 'All met.', 'criteria': [{'criterion': 'a CSV download', 'met': True}]}})
+        write(run / 'engine' / 'queue-spec.json', {'steps': [{'id': 'export', 'objective': 'add export'}, {'id': 'docs', 'objective': 'docs'}]})
+        write(run / 'engine' / 'queue' / 'queue.json', {'done': {'export': {'status': 'accepted', 'attempts': 2, 'run': 'r1'}}})
+        write(run / 'engine' / 'queue' / 'steps' / 'export' / 'task.json', '{}')
+        write(run / 'engine' / 'queue' / 'steps' / 'export' / 'run.log', 'ok')
+        write(run / 'state' / 'r1' / 'attempts' / '1' / 'worker.json', {'elapsed_s': 100, 'paused_s': 50})
+        write(run / 'state' / 'r1' / 'attempts' / '2' / 'worker.json', {'elapsed_s': 20})
+        write(run / 'deploy' / 'status.json', {'phase': 'failed', 'error': 'deploy.json cannot override an owner-supplied runtime setting'})
+        loop = self.home / 'factory' / 'loop'
+        now = time.strftime('%Y-%m-%dT%H:%M:%S+00:00')
+        write(loop / 'events.jsonl', json.dumps({'at': now, 'issue': 'o/my-app#3', 'text': 'building o-my-app-3/1'}) + '\n'
+              + json.dumps({'at': now, 'issue': 'o/other#9', 'text': 'answered'}) + '\n')
+        write(loop / 'round.json', {'at': now, 'rc': 0, 'interventions': {'o/my-app#3': 2}})
+        write(self.home / 'lease' / 'state.json', {'holder': {'name': 'change:o-my-app-3', 'cls': 'factory', 'idle': 5.0},
+                                                    'waiting': [{'name': 'queue:210', 'cls': 'batch'}]})
+        write(self.home / 'apps' / 'services.jsonl', json.dumps({'service': 'notes', 'status': 'live', 'url': 'http://x'}) + '\n')
+        write(self.home / 'gflo.prom', 'gflo_router_cpu_fallback 1\n')
+        self.flow = load(self.home)
+
+    def test_a_request_shows_its_stages_steps_attempts_and_outcome(self):
+        data = self.flow.collect(self.now)
+        req = next(r for r in data['requests'] if r['issue'] == 'o/my-app#3')  # OWNER-REPO-N, the repository has a dash
+        run = req['runs'][0]
+        spans = {s['stage']: round(s['end'] - s['start']) for s in run['stages']}
+        self.assertEqual(spans['intent'], 60)  # an event marks a stage as it finished: from the previous one to it
+        self.assertEqual(spans['steps'], 3479)
+        self.assertNotIn('working', spans)  # the run ended
+        export, docs = run['rounds'][0]['steps']
+        self.assertEqual((export['status'], export['attempts'], export['work_s'], export['gpu_wait_s']), ('accepted', 2, 120, 50))
+        self.assertEqual(docs['status'], 'waiting')
+        self.assertEqual((run['outcome'], run['code'], run['final']['decision']), ('delivered', 'abc1234', 'accept'))
+        self.assertIn('date column', run['repairs'][0]['diagnosis'])
+        self.assertIn('owner-supplied', run['deploy']['error'])
+        self.assertTrue(any(r['issue'] == 'o/other#9' for r in data['requests']))  # a question without a build is listed
+
+    def test_a_running_build_ends_in_a_working_span(self):
+        run = self.home / 'factory' / 'changes' / 'o-my-app-3' / str(self.start)
+        write(run / 'status.json', {'phase': 'engine'})
+        spans = self.flow.collect(self.now)['requests'][0]['runs'][0]['stages']
+        self.assertEqual(spans[-1]['stage'], 'working')
+        self.assertAlmostEqual(spans[-1]['end'], self.now, delta=2)
+
+    def test_the_rig_shows_the_lease_the_router_and_services(self):
+        infra = self.flow.collect(self.now)['infra']
+        self.assertEqual(infra['lease']['holder'], {'name': 'change:o-my-app-3', 'cls': 'factory', 'idle': True})
+        self.assertEqual(infra['cpu_fallback'], '1')
+        self.assertEqual(infra['services'][0]['name'], 'notes')
+        page = self.flow.render(self.flow.collect(self.now))
+        self.assertIn('router on CPU', page)
+        self.assertIn('queue:210', page)
+
+    def test_the_page_escapes_what_it_shows_and_never_reads_secrets(self):
+        data = self.flow.collect(self.now)
+        page = self.flow.render(data)
+        self.assertNotIn('<script>alert(1)</script>', page)
+        self.assertIn('&lt;script&gt;', page)
+        for secret in ('SECRET-LOGIN', 'SECRET-CONFIG'):
+            self.assertNotIn(secret, page)
+            self.assertNotIn(secret, json.dumps(data))
+
+    def test_the_server_answers_health_page_and_data_and_nothing_else(self):
+        from http.server import ThreadingHTTPServer
+        server = []
+        original = ThreadingHTTPServer.serve_forever
+
+        def capture(self, *args, **kwargs):
+            server.append(self)
+            return original(self, *args, **kwargs)
+        ThreadingHTTPServer.serve_forever = capture
+        self.addCleanup(setattr, ThreadingHTTPServer, 'serve_forever', original)
+        threading.Thread(target=self.flow.serve, args=('127.0.0.1', 0), daemon=True).start()
+        for _ in range(100):
+            if server:
+                break
+            time.sleep(0.05)
+        self.addCleanup(server[0].server_close)
+        self.addCleanup(server[0].shutdown)
+        base = f'http://127.0.0.1:{server[0].server_address[1]}'
+        self.assertEqual(urllib.request.urlopen(base + '/health').read(), b'ok\n')
+        page = urllib.request.urlopen(base + '/')
+        self.assertIn("default-src 'none'", page.headers['Content-Security-Policy'])
+        self.assertIn('o/my-app#3', page.read().decode())
+        self.assertIn('requests', json.loads(urllib.request.urlopen(base + '/api.json').read()))
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(base + '/../etc/passwd')
+
+
+if __name__ == '__main__':
+    unittest.main()

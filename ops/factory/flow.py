@@ -1,0 +1,429 @@
+"""Factory flow view (unit 30 slice A, owner 2026-12-13: "see how each feature/fix/question goes, the flow, duration
+and where it goes; also infra and services"). Read-only: it reads the rig's factory state and renders one page.
+
+    flow.py serve [--bind 100.64.0.5] [--port 18210]    the page at /, the data at /api.json, /health
+    flow.py json                                         the data once, to stdout
+
+Per request (an issue), newest first: each build run as a timeline of the engine's stages (intent, plan, steps, final
+check, repairs) with the steps of every queue round, their attempts and the time their worker spent working and waiting
+for the GPU; the outcome, the final check's verdict and unmet points, the repairs' diagnoses, deploy, self-heal and the
+loop's own log for the issue. Beside it the rig: GPU, model router, disk, who holds the GPU lease and who waits, the
+services and the benchmark queue. It never reads secrets: no run login, no runtime env values, no request budgets'
+contents beyond call counts. Bound to the mesh address only: issue titles of private repositories are shown.
+"""
+import argparse
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = Path.home()
+FACTORY = Path(os.environ.get('GFLO_FLOW_FACTORY', HOME / 'factory'))
+APPS = Path(os.environ.get('GFLO_FLOW_APPS', HOME / 'gflo-apps'))
+QUEUE = Path(os.environ.get('GFLO_FLOW_QUEUE', HOME / 'rolebench' / 'queue'))
+LEASE = Path(os.environ.get('GFLO_FLOW_LEASE', HOME / '.local' / 'state' / 'gpu-lease'))
+PROM = Path(os.environ.get('GFLO_FLOW_PROM', '/var/lib/prometheus/node-exporter/gflo.prom'))
+FORGE = 'https://git.ts.vpn.lmgx.site'
+DAYS = 3
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def jsonl(path, tail=None):
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines[-tail:] if tail else lines:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def mtime(path):
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def queue_rounds(engine):
+    """Every change-queue round of a run, in order: its steps with status, attempts and times."""
+    rounds = []
+    for spec_path in sorted(engine.glob('queue*-spec.json'), key=lambda p: mtime(p) or 0):
+        name = spec_path.name.removesuffix('-spec.json')
+        spec = read_json(spec_path, {}) or {}
+        done = (read_json(engine / name / 'queue.json', {}) or {}).get('done') or {}
+        steps = []
+        for step in spec.get('steps') or []:
+            sid = step.get('id', '?')
+            folder = engine / name / 'steps' / sid
+            result = done.get(sid) or {}
+            run = result.get('run')
+            work = wait = 0.0
+            if run:
+                for worker in sorted((engine.parent / 'state' / run / 'attempts').glob('*/worker.json')):
+                    data = read_json(worker, {}) or {}
+                    work += float(data.get('elapsed_s') or 0)  # already without the pauses (gflo/worker.py)
+                    wait += float(data.get('paused_s') or 0)
+            start, end = mtime(folder / 'task.json'), mtime(folder / 'run.log') if result else None
+            steps.append({'id': sid, 'objective': (step.get('objective') or '')[:600],
+                          'status': result.get('status') or ('running' if start else 'waiting'),
+                          'attempts': result.get('attempts'), 'detail': (result.get('detail') or '')[:400],
+                          'acceptance': (result.get('acceptance') or '')[:200], 'start': start, 'end': end,
+                          'work_s': round(work), 'gpu_wait_s': round(wait)})
+        rounds.append({'name': name, 'steps': steps})
+    return rounds
+
+
+def stages(events, start, end, finished):
+    """The engine's stages as spans: each event marks a stage as it finished (ops/factory/engine.py Record), so a stage
+    runs from the previous event to its own; after the last one the run is still working (unless it ended)."""
+    marks = [(e['at'], e.get('stage', '?')) for e in events if isinstance(e.get('at'), (int, float))]
+    spans, previous = [], start
+    for at, stage in marks:
+        if at - previous >= 1 or stage in COLORS:
+            spans.append({'stage': stage, 'start': previous, 'end': at})
+        previous = at
+    if not finished and end - previous >= 1:
+        spans.append({'stage': 'working', 'start': previous, 'end': end, 'color': '#0284c7'})
+    return [s for s in spans if s['end'] - s['start'] >= 1]
+
+
+def run_view(folder, now):
+    status = read_json(folder / 'status.json', {}) or {}
+    record = read_json(folder / 'engine' / 'record.json', {}) or {}
+    finished = status.get('phase') in ('done', 'failed')
+    start = int(folder.name)
+    end = (mtime(folder / 'status.json') or now) if finished else now
+    final = record.get('final') or {}
+    heal = read_json(folder / 'heal' / 'heal.json')
+    deploy = read_json(folder / 'deploy' / 'status.json')
+    explore = read_json(folder / 'explore' / 'explore.json')
+    return {
+        'id': folder.name, 'start': start, 'end': end, 'finished': finished,
+        'phase': status.get('phase'), 'outcome': status.get('outcome'), 'error': (status.get('error') or '')[:500],
+        'pr': status.get('pr'), 'code': (folder / 'code.sha').read_text().strip() if (folder / 'code.sha').exists() else None,
+        'resumes': (folder / 'resumes').read_text().strip() if (folder / 'resumes').exists() else None,
+        'objective': ((record.get('intent') or {}).get('objective') or '')[:800],
+        'acceptance': [str(a)[:300] for a in (record.get('intent') or {}).get('acceptance') or []],
+        'stages': stages(jsonl(folder / 'engine' / 'events.jsonl'), start, end, finished),
+        'rounds': queue_rounds(folder / 'engine'),
+        'repairs': [{'kind': r.get('kind'), 'queue': r.get('queue'), 'diagnosis': (r.get('diagnosis') or '')[:700]}
+                    for r in record.get('repairs') or []],
+        'final': {'decision': final.get('decision'), 'summary': (final.get('summary') or '')[:700],
+                  'unmet': [str(c.get('criterion', ''))[:300] for c in final.get('criteria') or [] if not c.get('met')]}
+        if final else None,
+        'heal': {'outcome': heal.get('outcome'), 'reason': (heal.get('reason') or '')[:400], 'title': heal.get('title')}
+        if isinstance(heal, dict) else None,
+        'deploy': {'phase': deploy.get('phase'), 'error': (deploy.get('error') or '')[:300]} if isinstance(deploy, dict) else None,
+        'explore': {'verdict': explore.get('verdict'), 'summary': (explore.get('summary') or '')[:500],
+                    'proposals': len(explore.get('proposals') or [])} if isinstance(explore, dict) else None,
+    }
+
+
+def requests(now, days=DAYS):
+    events = jsonl(FACTORY / 'loop' / 'events.jsonl', tail=4000)
+    by_issue = {}
+    for event in events:
+        by_issue.setdefault(event.get('issue'), []).append(event)
+    out = []
+    for folder in sorted((FACTORY / 'changes').glob('*/')):
+        runs = [r for r in folder.iterdir() if r.is_dir() and r.name.isdigit()]
+        recent = [r for r in runs if (mtime(r / 'status.json') or mtime(r) or 0) > now - days * 86400]
+        if not recent:
+            continue
+        m = re.fullmatch(r'([^-]+)-(.+)-(\d+)', folder.name)  # OWNER-REPO-N: owners have no dash, repositories may
+        issue = f'{m.group(1)}/{m.group(2)}#{m.group(3)}' if m else folder.name
+        latest = max(runs, key=lambda r: int(r.name))
+        title = (latest / 'title.txt').read_text().strip() if (latest / 'title.txt').exists() else issue
+        views = [run_view(r, now) for r in sorted(recent, key=lambda r: int(r.name), reverse=True)]
+        out.append({'issue': issue, 'title': title[:200], 'runs': views, 'link': f'{FORGE}/{issue.replace("#", "/issues/")}',
+                    'log': [{'at': e.get('at'), 'text': str(e.get('text', ''))[:300]} for e in by_issue.get(issue, [])[-40:]],
+                    'active': not views[0]['finished'], 'updated': max(v['end'] for v in views)})
+    known = {r['issue'] for r in out}
+    for issue, rows in by_issue.items():  # questions and anything else the loop handled without a build
+        if issue and issue not in known and rows and rows[-1].get('at', '') >= time.strftime('%Y-%m-%d', time.localtime(now - days * 86400)):
+            out.append({'issue': issue, 'title': issue, 'runs': [], 'link': f'{FORGE}/{issue.replace("#", "/issues/")}',
+                        'log': [{'at': e.get('at'), 'text': str(e.get('text', ''))[:300]} for e in rows[-20:]],
+                        'active': False, 'updated': 0})
+    return sorted(out, key=lambda r: (not r['active'], -r['updated']))
+
+
+def command(args, timeout=8):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def infra(now):
+    gpu = None
+    smi = shutil.which('nvidia-smi') or '/usr/lib/wsl/lib/nvidia-smi'
+    line = command([smi, '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
+                    '--format=csv,noheader,nounits']).strip().splitlines()
+    if line:
+        parts = [p.strip() for p in line[0].split(',')]
+        if len(parts) == 5:
+            gpu = {'name': parts[0], 'util': parts[1], 'mem_used': parts[2], 'mem_total': parts[3], 'temp': parts[4]}
+    prom = {}
+    try:
+        for row in PROM.read_text().splitlines():
+            if row and not row.startswith('#') and ' ' in row and '{' not in row:
+                key, value = row.rsplit(' ', 1)
+                prom[key] = value
+    except OSError:
+        pass
+    disk = shutil.disk_usage('/')
+    lease = read_json(LEASE / 'state.json', {}) or {}
+    holder = lease.get('holder') or None
+    containers = [dict(zip(('name', 'status', 'image'), row.split('\t')))
+                  for row in command(['docker', 'ps', '--format', '{{.Names}}\t{{.Status}}\t{{.Image}}']).splitlines()
+                  if row.startswith('gflo-')]
+    services = {}
+    for row in jsonl(APPS / 'services.jsonl'):
+        services.setdefault(row.get('service'), {}).update(
+            {k: row.get(k) for k in ('at', 'status', 'image', 'url', 'output') if row.get(k) is not None} | {'last': row.get('status')})
+    bench = [line for line in (QUEUE / 'queue.log').read_text().splitlines()[-6:]] if (QUEUE / 'queue.log').exists() else []
+    loop = read_json(FACTORY / 'loop' / 'round.json', {}) or {}
+    return {
+        'gpu': gpu, 'cpu_fallback': prom.get('gflo_router_cpu_fallback'),
+        'disk': {'used_pct': round(100 * disk.used / disk.total), 'free_gb': round(disk.free / 1e9)},
+        'lease': {'holder': holder and {'name': holder.get('name'), 'cls': holder.get('cls'), 'idle': holder.get('idle') is not None},
+                  'waiting': [{'name': w.get('name'), 'cls': w.get('cls')} for w in lease.get('waiting') or []]},
+        'containers': containers, 'services': [dict(v, name=k) for k, v in sorted(services.items()) if k],
+        'bench': bench, 'loop': {'at': loop.get('at'), 'rc': loop.get('rc'), 'failed_at': loop.get('failed_at'),
+                                 'interventions': loop.get('interventions') or {}},
+    }
+
+
+def collect(now=None):
+    now = now or time.time()
+    return {'at': now, 'requests': requests(now), 'infra': infra(now)}
+
+
+# ---------------------------------------------------------------- page
+
+COLORS = {'request': '#64748b', 'intent': '#8b5cf6', 'plan': '#6366f1', 'steps': '#0ea5e9', 'integration': '#14b8a6',
+          'final': '#f59e0b', 'repairs': '#ef4444', 'verification': '#10b981', 'outcome': '#10b981'}
+STATUS = {'accepted': 'ok', 'delivered': 'ok', 'live': 'ok', 'verified': 'ok', 'running': 'run', 'waiting': 'wait',
+          'exhausted': 'bad', 'rejected': 'bad', 'failed': 'bad', 'stopped': 'bad', 'refused': 'bad', 'interrupted': 'bad',
+          'needs_input': 'warn', 'not built': 'bad', 'gaps': 'warn', 'ok': 'ok'}
+
+e = html.escape
+
+
+def dur(seconds):
+    seconds = int(seconds or 0)
+    if seconds < 60:
+        return f'{seconds}s'
+    if seconds < 3600:
+        return f'{seconds // 60}m'
+    return f'{seconds // 3600}h{seconds % 3600 // 60:02d}m'
+
+
+def clock(at):
+    return time.strftime('%H:%M', time.localtime(at)) if at else ''
+
+
+def pill(text):
+    return f'<span class="pill {STATUS.get(str(text), "")}">{e(str(text))}</span>' if text else ''
+
+
+def bar(spans, start, end, label=True):
+    total = max(end - start, 1)
+    out = []
+    for span in spans:
+        left = max(0.0, (span['start'] - start) / total * 100)
+        width = max(0.4, min(100 - left, (span['end'] - span['start']) / total * 100))
+        color = span.get('color') or COLORS.get(span.get('stage'), '#94a3b8')
+        text = span.get('label', span.get('stage', ''))
+        out.append(f'<div class="seg" style="left:{left:.2f}%;width:{width:.2f}%;background:{color}" '
+                   f'title="{e(text)} {clock(span["start"])}–{clock(span["end"])} ({dur(span["end"] - span["start"])})">'
+                   f'{e(text) if label and width > 6 else ""}</div>')
+    return '<div class="track">' + ''.join(out) + '</div>'
+
+
+def render_run(run, now):
+    head = (f'<div class="runhead"><b>run {e(run["id"])}</b> {clock(run["start"])}–{clock(run["end"]) if run["finished"] else "now"} '
+            f'· {dur(run["end"] - run["start"])} {pill(run["outcome"] or run["phase"])}'
+            + (f' · code <code>{e(run["code"])}</code>' if run['code'] else '')
+            + (f' · resumed {e(run["resumes"])}×' if run['resumes'] else '')
+            + (f' · <a href="{e(run["pr"])}">pull request</a>' if run['pr'] else '') + '</div>')
+    parts = [head, bar(run['stages'], run['start'], run['end'])]
+    for rnd in run['rounds']:
+        rows = []
+        for step in rnd['steps']:
+            spans = [{'start': step['start'], 'end': step['end'] or now, 'label': step['id'],
+                      'color': {'ok': '#10b981', 'bad': '#ef4444', 'warn': '#f59e0b', 'run': '#0ea5e9'}.get(STATUS.get(step['status']), '#cbd5e1')}] \
+                if step['start'] else []
+            rows.append(f'<div class="steprow"><div class="stepname" title="{e(step["objective"])}">{e(step["id"])} {pill(step["status"])}'
+                        + (f' <small>{e(str(step["attempts"]))} att · work {dur(step["work_s"])} · gpu wait {dur(step["gpu_wait_s"])}</small>'
+                           if step['attempts'] else '')
+                        + (f'<div class="detail">{e(step["detail"] or step["acceptance"])}</div>' if step['detail'] or step['acceptance'] else '')
+                        + f'</div>{bar(spans, run["start"], run["end"], label=False)}</div>')
+        parts.append(f'<div class="round"><div class="roundname">{e(rnd["name"])}</div>{"".join(rows)}</div>')
+    for repair in run['repairs']:
+        parts.append(f'<div class="note repair"><b>repair → {e(repair["queue"] or "")}</b> {e(repair["diagnosis"])}</div>')
+    if run['final']:
+        f = run['final']
+        parts.append(f'<div class="note final"><b>final check</b> {pill(f["decision"])} {e(f["summary"])}'
+                     + ''.join(f'<div class="unmet">✗ {e(u)}</div>' for u in f['unmet']) + '</div>')
+    if run['error']:
+        parts.append(f'<div class="note bad"><b>error</b> {e(run["error"])}</div>')
+    for key, label in (('heal', 'self-heal'), ('deploy', 'deploy'), ('explore', 'live test')):
+        item = run[key]
+        if item:
+            word = item.get('outcome') or item.get('phase') or item.get('verdict')
+            text = item.get('reason') or item.get('error') or item.get('summary') or ''
+            extra = f' · {item["proposals"]} proposals' if item.get('proposals') else ''
+            parts.append(f'<div class="note"><b>{label}</b> {pill(word)} {e(text)}{extra}</div>')
+    return '<div class="run">' + ''.join(parts) + '</div>'
+
+
+def render(data):
+    now = data['at']
+    inf = data['infra']
+    gpu = inf['gpu'] or {}
+    lease = inf['lease']
+    holder = lease['holder']
+    router = '<span class="pill bad">router on CPU</span>' if inf['cpu_fallback'] == '1' else '<span class="pill ok">router on GPU</span>'
+    cards = [
+        f'<div class="card"><h3>GPU</h3><div class="big">{e(gpu.get("util", "?"))}%</div>'
+        f'<div>{e(gpu.get("mem_used", "?"))} / {e(gpu.get("mem_total", "?"))} MiB · {e(gpu.get("temp", "?"))}°C</div>'
+        f'<div>{router}</div></div>',
+        f'<div class="card"><h3>GPU lease</h3><div><b>{e(holder["name"]) if holder else "free"}</b>'
+        f'{" <small>(idle: CPU work)</small>" if holder and holder["idle"] else ""}</div>'
+        + ''.join(f'<div class="wait">waiting: {e(w["name"] or "?")} <small>{e(w["cls"] or "")}</small></div>' for w in lease['waiting'])
+        + '</div>',
+        f'<div class="card"><h3>Disk</h3><div class="big">{inf["disk"]["used_pct"]}%</div><div>{inf["disk"]["free_gb"]} GB free</div></div>',
+        f'<div class="card"><h3>Issue loop</h3><div>last round {e(str(inf["loop"]["at"] or "?"))[11:16]} '
+        f'{pill("ok" if inf["loop"]["rc"] == 0 else "failed")}</div>'
+        + ''.join(f'<div class="wait">{e(k)}: {v} hand actions</div>' for k, v in inf['loop']['interventions'].items() if v)
+        + '</div>',
+    ]
+    services = ''.join(f'<tr><td>{e(s["name"])}</td><td>{pill(s.get("last"))}</td><td>{e(str(s.get("image") or ""))}</td>'
+                       f'<td>{e(str(s.get("output") or s.get("url") or ""))[:120]}</td></tr>' for s in inf['services'])
+    containers = ''.join(f'<tr><td>{e(c.get("name", ""))}</td><td>{e(c.get("status", ""))}</td><td>{e(c.get("image", ""))[:60]}</td></tr>'
+                         for c in inf['containers'])
+    bench = ''.join(f'<div class="mono">{e(line)}</div>' for line in inf['bench'])
+    reqs = []
+    for req in data['requests']:
+        latest = req['runs'][0] if req['runs'] else None
+        state = 'building' if req['active'] else (latest['outcome'] or latest['phase']) if latest else 'handled'
+        log = ''.join(f'<div class="mono">{e(str(item["at"] or "")[5:16])} {e(item["text"])}</div>' for item in reversed(req['log']))
+        runs = ''.join(render_run(run, now) for run in req['runs'][:4])
+        older = f'<div class="muted">{len(req["runs"]) - 4} older runs not shown</div>' if len(req['runs']) > 4 else ''
+        reqs.append(f'<details class="req" {"open" if req["active"] else ""}><summary><span class="issue">{e(req["issue"])}</span> '
+                    f'{e(req["title"])} {pill(state)} <small>{len(req["runs"])} runs</small></summary>'
+                    f'<div class="reqbody"><a href="{e(req["link"])}">issue thread</a>'
+                    + (f'<div class="objective">{e(latest["objective"])}</div>' if latest and latest['objective'] else '')
+                    + runs + older + f'<details class="log"><summary>loop log</summary>{log}</details></div></details>')
+    legend = ''.join(f'<span class="key" style="background:{c}">{e(k)}</span>' for k, c in COLORS.items())
+    return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style></head><body>
+<header><h1>Factory</h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/api.json">data</a></span></header>
+<section class="cards">{"".join(cards)}</section>
+<h2>Requests <small class="legend">{legend}</small></h2>{"".join(reqs) or "<div class=muted>nothing in the last days</div>"}
+<section class="cols"><div><h2>Services</h2><table>{services or "<tr><td>none</td></tr>"}</table>
+<h2>Containers</h2><table>{containers or "<tr><td>none</td></tr>"}</table></div>
+<div><h2>Benchmark queue</h2>{bench or "<div class=muted>idle</div>"}</div></section>
+</body></html>'''
+
+
+CSS = '''
+:root{color-scheme:light dark;--bg:#0b1020;--fg:#e2e8f0;--muted:#94a3b8;--card:#141b2e;--line:#243049}
+@media (prefers-color-scheme:light){:root{--bg:#f8fafc;--fg:#0f172a;--muted:#64748b;--card:#fff;--line:#e2e8f0}}
+body{margin:0;padding:16px 24px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+a{color:#38bdf8}h1{margin:0;font-size:22px}h2{font-size:16px;margin:22px 0 8px}h3{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:600}
+header{display:flex;gap:16px;align-items:baseline}.muted,small{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}.big{font-size:26px;font-weight:700}
+.cols{display:grid;grid-template-columns:2fr 1fr;gap:16px}table{border-collapse:collapse;width:100%;background:var(--card)}
+td{border-bottom:1px solid var(--line);padding:5px 8px;font-size:13px}.mono{font:12px ui-monospace,monospace;white-space:pre-wrap}
+.pill{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;background:#475569;color:#fff}
+.pill.ok{background:#059669}.pill.bad{background:#dc2626}.pill.warn{background:#d97706}.pill.run{background:#0284c7}.pill.wait{background:#64748b}
+.req{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:8px 12px}
+.req>summary{cursor:pointer;font-size:15px}.issue{font-weight:700;margin-right:6px}.reqbody{margin-top:8px}
+.objective{color:var(--muted);margin:6px 0 10px}.run{border-top:1px dashed var(--line);padding:10px 0}
+.track{position:relative;height:20px;background:rgba(148,163,184,.12);border-radius:4px;margin:4px 0;overflow:hidden}
+.seg{position:absolute;top:0;bottom:0;color:#fff;font-size:11px;line-height:20px;padding-left:4px;overflow:hidden;white-space:nowrap;border-right:1px solid rgba(0,0,0,.25)}
+.round{margin:6px 0 2px}.roundname{font-size:12px;color:var(--muted);margin-top:6px}
+.steprow{display:grid;grid-template-columns:minmax(260px,38%) 1fr;gap:10px;align-items:start}.stepname{font-size:13px}
+.detail{color:var(--muted);font-size:12px}.note{margin:6px 0;padding:6px 10px;border-left:3px solid #64748b;background:rgba(148,163,184,.08);font-size:13px}
+.note.repair{border-color:#ef4444}.note.final{border-color:#f59e0b}.note.bad{border-color:#dc2626}.unmet{color:#f87171}
+.wait{font-size:12px;color:var(--muted)}.legend .key{display:inline-block;color:#fff;font-size:11px;padding:0 6px;border-radius:4px;margin-left:4px}
+.log{margin-top:6px}.log>summary{cursor:pointer;color:var(--muted)}
+@media (max-width:800px){.cols,.steprow{grid-template-columns:1fr}}
+'''
+
+
+class Cache:
+    def __init__(self, ttl=20):
+        self.ttl, self.at, self.data, self.lock = ttl, 0, None, threading.Lock()
+
+    def get(self):
+        with self.lock:
+            if self.data is None or time.time() - self.at > self.ttl:
+                self.data, self.at = collect(), time.time()
+            return self.data
+
+
+def serve(bind, port):
+    cache = Cache()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split('?')[0]
+            if path == '/health':
+                body, kind = b'ok\n', 'text/plain'
+            elif path == '/api.json':
+                body, kind = json.dumps(cache.get()).encode(), 'application/json'
+            elif path == '/':
+                body, kind = render(cache.get()).encode(), 'text/html; charset=utf-8'
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    ThreadingHTTPServer((bind, port), Handler).serve_forever()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    run = sub.add_parser('serve')
+    run.add_argument('--bind', default='100.64.0.5')
+    run.add_argument('--port', type=int, default=18210)
+    sub.add_parser('json')
+    args = parser.parse_args(argv)
+    if args.command == 'json':
+        print(json.dumps(collect(), indent=1))
+    else:
+        serve(args.bind, args.port)
+
+
+if __name__ == '__main__':
+    main()

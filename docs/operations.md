@@ -537,6 +537,19 @@ Run `status` first, then `resume RUN_ID`. Pending model requests are not replaye
 
 Keep `.gflo/runs` together: SQLite, acceptance snapshots, private Git snapshots and artifacts form one recoverable set. Do not edit an active run. To change the requirement or exhausted budget, create a new task/run. No automatic cleanup removes old evidence; archive old run directories and their database together when desired.
 
+## Factory flow view (unit 30, since 2026-12-13)
+
+`https://factory.ts.vpn.lmgx.site` (mesh only; `ops/factory/flow.py` on the rig, bound to its mesh address, port
+18210; `/api.json` is the same data). Per request, active ones first: each build run as a timeline of the engine's
+stages (an event marks a stage as it finished, so a stage runs from the previous event to its own; a running build
+ends in a "working" span), the steps of every queue round with status, attempts, worker time and time waiting for the
+GPU, repairs with their diagnoses, the final check (unmet points), deploy, self-heal, live test, and the loop's own log
+for the issue; issues handled without a build (questions) appear by their log. Above them: GPU, router on GPU or CPU,
+the GPU lease holder and who waits, disk, the issue loop's last round and hand actions; below: services, gflo
+containers and the benchmark queue. It reads no secrets (no run login, runtime env values or configs) and escapes
+everything it shows. Install or update: `ops/factory/flow_install.sh` (a transient user unit `gflo-flow`, no
+daemon-reload, plus a crontab `@reboot` line); tests `tests/test_flow.py`.
+
 ## Observe and control a run
 
 ```sh
