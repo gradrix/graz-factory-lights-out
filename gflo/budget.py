@@ -10,6 +10,9 @@ from pathlib import Path
 import time
 
 
+SUITE_RUNS, STRETCH_CAP = 20, 4 * 3600  # an attempt's time: at least 20 base-suite runs, at most 4 h
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -46,6 +49,22 @@ class Budget:
             return base
         from gflo import gpu_turn
         return base + gpu_turn.paused_between(start, time.time())
+
+    def stretch(self, seconds):
+        """Raise this attempt's time to at least SECONDS from its start, never lower it. A repository whose suite takes
+        minutes per run cannot finish a several-step request in the default 90 minutes (2026-12-13: gflo#1 and gflo#2
+        ran out with 2 steps accepted, gflo's suite 5-9 min a run); the queue stretches to SUITE_RUNS base-suite runs."""
+        key = self.attempt if self.attempt is not None else ''
+        with self.locked() as data:
+            start = (data.get('starts') or {}).get(key)
+            if start is None or seconds <= 0:
+                return
+            floor = start + seconds
+            if self.attempt is not None:
+                data['attempts'][self.attempt] = max(data['attempts'][self.attempt], floor)
+            else:
+                data['deadline'] = max(data['deadline'], floor)
+            data.setdefault('stretched', {})[key] = max(seconds, (data.get('stretched') or {}).get(key, 0))
 
     @classmethod
     def from_config(cls, config):

@@ -446,7 +446,10 @@ made every retry after one long attempt die at once). Reservations are made befo
 model execution, so interrupted calls consume an invocation; unreported usage remains unknown. One hosted CLI
 execution can make several provider requests: the invocation limit is not a hard provider token or monetary cap.
 Wall time includes controller work and waits, except the time the job's GPU lease spent paused for another job (the
-deadline moves on by `gflo/gpu_turn.py paused_between` since the attempt's start; 2026-12-12 builds ran out waiting). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration.
+deadline moves on by `gflo/gpu_turn.py paused_between` since the attempt's start; 2026-12-12 builds ran out waiting).
+A repository with a slow suite gets more time: each change-queue step measures the base suite, and the attempt is
+stretched to at least `SUITE_RUNS` (20) such runs, at most `STRETCH_CAP` (4 h) (`gflo/budget.py stretch`, recorded
+under `stretched` in the ledger; 2026-12-13 gflo builds ran out with 2 steps accepted, its suite 5-9 min a run). `GFLO_FACTORY_CONFIG` selects the trusted issue-loop configuration.
 The legacy last-attempt `master_plan.sh` defaults off (`GFLO_MASTER_ON=0`); use hosted role slots for budgeted work.
 
 Hosted execution uses `ops/factory/hosted_call.sh`: isolated workspace/dependencies, OpenAI-only proxy, bounded

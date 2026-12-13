@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,27 @@ class QueueTests(unittest.TestCase):
         return run_queue(self.spec, self.root / 'out', state=self.root / 'state', config=self.root / 'config.json',
                          environment_store=self.root / 'envs', build_task=self.build,
                          command=command or [sys.executable, '-c', FAKE_RUN], status=status)
+
+    def test_a_slow_suite_stretches_the_requests_time_to_its_runs_and_a_fast_one_leaves_it(self):
+        from gflo.budget import Budget, STRETCH_CAP
+        ledger = self.root / 'budget.json'
+        (self.root / 'config.json').write_text(json.dumps({'budget_file': str(ledger), 'budget_attempt': 'a1', 'request_budget': {'seconds': 5400}}))
+        Budget(ledger, seconds=5400, attempt='a1')
+        start = json.loads(ledger.read_text())['starts']['a1']
+        for seconds, expected in ((30, 5400), (540, 20 * 540), (3600, STRETCH_CAP)):  # fast app, gflo, a giant
+            with self.subTest(suite=seconds):
+                shutil.rmtree(self.root / 'out', ignore_errors=True)
+                build = self.build
+                def timed(repo, objective, out):
+                    build(repo, objective, out)
+                    return {'base_seconds': seconds}
+                self.spec.write_text(json.dumps({'repo': 'repo', 'steps': [{'id': 'one', 'objective': 'step one'}]}))
+                run_queue(self.spec, self.root / 'out', state=self.root / 'state', config=self.root / 'config.json',
+                          environment_store=self.root / 'envs', build_task=timed,
+                          command=[sys.executable, '-c', FAKE_RUN], status=lambda run: {'status': 'accepted'})
+                deadline = json.loads(ledger.read_text())['attempts']['a1']
+                self.assertAlmostEqual(deadline - start, expected, delta=2)
+        self.assertEqual(json.loads(ledger.read_text())['stretched']['a1'], STRETCH_CAP)  # never lowered, recorded
 
     def test_steps_build_on_each_other_on_a_branch_of_a_controller_owned_clone(self):
         result = self.queue()

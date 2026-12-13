@@ -76,6 +76,18 @@ def merge(clone, step, result):
     return git(clone, 'rev-parse', 'HEAD')
 
 
+def stretch_budget(config, built):
+    """The request's time follows the repository's suite: SUITE_RUNS runs of the base suite this step just measured,
+    up to STRETCH_CAP (gflo/budget.py). Without a budget or a measurement nothing changes."""
+    seconds = (built or {}).get('base_seconds') if isinstance(built, dict) else None
+    if not seconds or not Path(config).is_file():
+        return
+    from .budget import SUITE_RUNS, STRETCH_CAP, Budget
+    budget = Budget.from_config(json.loads(Path(config).read_text()))
+    if budget:
+        budget.stretch(min(SUITE_RUNS * seconds, STRETCH_CAP))
+
+
 def run_queue(spec_path, out, *, state, config, environment_store, environment=None, build_task=None, command=None,
               status=None):
     """Run the queue in SPEC_PATH; returns {"report": OUT/report.md, "committed": steps on the branch, "steps": total}."""
@@ -115,7 +127,7 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
                 shutil.rmtree(directory, ignore_errors=True)
                 directory.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    build_task(clone, step['objective'], directory)
+                    stretch_budget(config, build_task(clone, step['objective'], directory))
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
                     queue['done'][step['id']] = {'status': 'not built', 'detail': str(error)[:300]}
                     break
