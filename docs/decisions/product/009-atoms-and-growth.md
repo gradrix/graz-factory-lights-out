@@ -1,6 +1,6 @@
 # 009: Atoms for the local coder, and a budget on code growth
 
-- Status: accepted, 2026-12-13; atom mode on trial (first measurement on control-plane#1's open gaps)
+- Status: accepted, 2026-12-13; trialled the same day (results below): atoms become the factory's loop
 - Decision maker: owner. Asked whether the local coder fails because the factory hands it too much to chew on, whether
   "a more atom-based architecture" should be sought, and "go ahead, rewrite this … also think about code and
   complexity growing: how to fight with it or to live with it?"
@@ -51,6 +51,44 @@ The first trial plans control-plane#1's open gaps (the goal of hybrid run 179717
 with 8 steps accepted) as atoms from the same commit e0e0edd, with the same planner (Codex `gpt-6.1-sol`) and the
 same coder (`qwen4-35b`). Atom mode becomes the engine's default only if it accepts most atoms at the first attempt
 and the result covers more acceptance criteria than the step-based run. Results go to the unit 30 notes.
+
+## Trial results (2026-12-13, rig `~/atoms-trial`)
+
+- **Codex plans, qwen4-35b codes atoms:** 8 atoms planned in 8 minutes (after a first plan showed that atoms need
+  the planner's update of tests the behaviour supersedes, `update_tests`). 6 of 7 attempted atoms accepted at the
+  first attempt (the first in 4 turns, 37 s of coder time), 17 minutes in all. The 7th failed on a single end-to-end
+  test whose fake server the plan had not updated: a specification gap. Growth: code +409 −138, tests +323. The
+  step-based hybrid runs on the same goal from the same commit took about 2 h and 1.5 h and both stopped.
+- **qwen4-35b plans atoms:** same prompt and goal, as an agent that may explore the repository and must write a valid
+  plan file: 2 attempts × 40 turns, no plan written; it began writing tests itself, broke test collection, and its
+  context grew to 92k tokens. Planning is open-ended work, the shape this model fails at.
+
+## Research (2026-12-13)
+
+- Splitting reasoning from editing helps: a strong architect with an editor model scored above either alone (Aider,
+  architect/editor mode).
+- Granularity has a middle optimum: too few subtasks leave the plan underspecified, too many add coordination and
+  failure points (arXiv 2511.01149, 2608.23395). Retrying only the failed subtask cuts retry cost; static
+  decomposition with re-execution can raise it (arXiv 2605.15425).
+- Passing tests do not establish the requirement: a small model passed a test while changing a rate's meaning
+  (Superlinked); configurations reached full build success with task completion under 35% (OpenHarmony Bench).
+  Grounding tests in the specification's content matters more than the split itself (arXiv 2607.06636).
+- A frontier lead delegating easy subtasks to a local model cut frontier cost by about two thirds without loss
+  (Delegent, arXiv 2611.33098); evidence on small models as planners is thin and mixed.
+
+## Consequences
+
+- Atoms stay at their trial size (one behaviour, 1-3 files, tens of lines); no finer split up front. An atom that
+  fails goes back to the planner with its evidence, once, to rewrite or split it (retry only what failed).
+- The planner and the final verdict stay with the hosted master; the local model codes atoms. Mechanical checks
+  (red test, guard, suite, growth) validate each atom; the final check against the request and the live exploration
+  remain, because passing tests are not the requirement.
+- Local-only planning stays open as a research track: a staged planner (behaviours from the acceptance criteria →
+  files located by tools → one red test per behaviour, checked mechanically) measured on the role benchmark before
+  the factory relies on it.
+- Process skills such as SFLO Waydriver map onto the loop as destination → intent, decisions → the planner's design,
+  delivery units → atoms, independent QA → final check and live exploration; the planner gets a short pinned version,
+  not the whole skill.
 
 ## Not yet decided
 
