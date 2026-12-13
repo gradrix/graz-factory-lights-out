@@ -413,6 +413,15 @@ class Engine(unittest.TestCase):
         problem = engine.deploy_problem(self.repo, ['CATALOG_PATH', 'FORGEJO_READ_TOKEN'])
         self.assertIn('owner-supplied runtime setting: CATALOG_PATH', problem)
         self.assertNotIn('FORGEJO_READ_TOKEN', problem)
+        # a CI workflow that pins the service to loopback for its steps (control-plane PR 12, 2026-12-13)
+        (self.repo / 'deploy.json').write_text(json.dumps({'command': ['app'], 'port': 8000, 'health': '/h', 'env': {'BIND': '0.0.0.0'},
+                                                        'smoke': {'path': '/', 'status': 200, 'contains': 'demo'}}))
+        workflows = self.repo / '.forgejo' / 'workflows'
+        workflows.mkdir(parents=True)
+        (workflows / 'ci.yml').write_text('jobs:\n  test:\n    env:\n      BASE_URL: http://localhost:8000\n      PORT: "8000"\n')
+        self.assertIsNone(engine.deploy_problem(self.repo))  # a client URL and a port are fine
+        (workflows / 'ci.yml').write_text('jobs:\n  test:\n    env:\n      CONTROL_PLANE_HOST: "127.0.0.1"  # bind\n')
+        self.assertIn('.forgejo/workflows/ci.yml sets CONTROL_PLANE_HOST=127.0.0.1', engine.deploy_problem(self.repo))
 
     def test_earlier_attempts_reach_the_planner_which_must_differ_and_never_repeat_one(self):
         earlier = [{'run': '1', 'outcome': 'rejected', 'plan': ['add parse', 'add store', 'add show'],

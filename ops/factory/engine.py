@@ -61,6 +61,18 @@ def deploy_problem(root, protected=()):
         return ('deploy.json cannot override an owner-supplied runtime setting: ' + ', '.join(clash) +
                 ' (the owner\'s runtime grant sets them in production; remove them from deploy.json "env" and read them '
                 'from the environment)')
+    # the repository's CI runs the same tests with its workflow's env: a workflow that pins a setting to loopback starts
+    # the app where its end-to-end test cannot reach it (control-plane PR 12, 2026-12-13: CONTROL_PLANE_HOST=127.0.0.1 for
+    # every step; every end-to-end test failed in CI with "server never became healthy" after passing in the factory)
+    setting = re.compile(r'^\s+([A-Z][A-Z0-9_]*)\s*:\s*["\']?([^"\'\s#]+)["\']?\s*(#.*)?$')
+    for folder in ('.forgejo/workflows', '.github/workflows'):
+        for workflow in sorted((Path(root) / folder).glob('*.y*ml')):
+            for line in workflow.read_text(errors='replace').splitlines():
+                found = setting.match(line)
+                if found and serve.LOOPBACK.fullmatch(found.group(2)):
+                    return (f'{folder}/{workflow.name} sets {found.group(1)}={found.group(2)} for its steps: the service must '
+                            'listen on 0.0.0.0 (deploy.json), and the end-to-end test, started with the inherited environment, '
+                            'cannot reach it in CI; remove that setting or set it to 0.0.0.0')
     return None
 
 REGISTRY = HERE.parents[1] / 'ops' / 'models' / 'registry.json'

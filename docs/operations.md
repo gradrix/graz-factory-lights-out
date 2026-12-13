@@ -163,7 +163,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   running program can show; failures are fixed in the code (control-plane#1: the final check read the code and
   accepted, and `/api/services` returned 500 when the app was started). In the first round an `end-to-end-harness` step comes
   before it: the fixture that starts and stops the program, a health test and deploy.json, so the end-to-end step only adds
-  the criteria (one step doing all of it ran out of turns, control-plane#1, 2026-12-13). Packages the factory declares must exist on
+  the criteria (one step doing all of it ran out of turns, control-plane#1, 2026-12-13). The same pre-delivery check refuses a CI
+  workflow that sets an env value to a loopback address for its steps (the service must listen on 0.0.0.0; control-plane PR 12
+  passed in the factory and failed every end-to-end test in CI, 2026-12-13). Packages the factory declares must exist on
   PyPI with a first release at least 90 days old (`package_problems`); otherwise the planner chooses again.
 - Merging on its own (product decision 007): in a repository with the topic `gflo-automerge`, a delivered build's
   pull request is merged by the issue loop (owner's token on acer, `force_merge`) once it was opened by the factory and
