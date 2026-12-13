@@ -134,8 +134,9 @@ def queue_rounds(engine):
             setup = max(0.0, (metrics['first'] or 0) - (previous or 0)) if metrics['first'] and previous else 0.0
             if end:
                 previous = end
+            ended = (engine / name / 'queue.json').exists()  # a finished round's unbuilt steps were not reached
             steps.append({'id': sid, 'objective': (step.get('objective') or '')[:600],
-                          'status': result.get('status') or ('running' if start else 'waiting'),
+                          'status': result.get('status') or ('running' if start else 'not reached' if ended else 'waiting'),
                           'attempts': result.get('attempts') or metrics['attempts'] or None,
                           'detail': (result.get('detail') or '')[:400],
                           'acceptance': (result.get('acceptance') or '')[:200], 'start': start, 'end': end,
@@ -174,6 +175,19 @@ def stages(events, start, end, finished):
     return [s for s in spans if s['end'] - s['start'] >= 1]
 
 
+LOOP_LABELS = {'intent': ('master plans', '#8b5cf6'), 'revision': ('master revises', '#ef4444'),
+               'rounds': ('atoms (local coder)', '#0ea5e9')}
+
+
+def loop_labels(spans, record):
+    """An atom-loop run's spans named for what ran in them (ops/factory/loop.py): its plan is saved with the intent, so
+    the span before it is the master planning, not "understand"; a revision event ends the master's replanning."""
+    if record.get('loop') != 'atoms':
+        return spans
+    return [dict(s, label=LOOP_LABELS[s['stage']][0], color=LOOP_LABELS[s['stage']][1]) if s['stage'] in LOOP_LABELS else s
+            for s in spans]
+
+
 def run_view(folder, now):
     status = read_json(folder / 'status.json', {}) or {}
     record = read_json(folder / 'engine' / 'record.json', {}) or {}
@@ -192,7 +206,7 @@ def run_view(folder, now):
         'resumes': (folder / 'resumes').read_text().strip() if (folder / 'resumes').exists() else None,
         'objective': ((record.get('intent') or {}).get('objective') or '')[:800],
         'acceptance': [str(a)[:300] for a in (record.get('intent') or {}).get('acceptance') or []],
-        'stages': stages(jsonl(folder / 'engine' / 'events.jsonl'), start, end, finished),
+        'stages': loop_labels(stages(jsonl(folder / 'engine' / 'events.jsonl'), start, end, finished), record),
         'rounds': rounds,
         'totals': run_totals(rounds),
         'repairs': [{'kind': r.get('kind'), 'queue': r.get('queue'), 'diagnosis': (r.get('diagnosis') or '')[:700]}
@@ -296,7 +310,7 @@ LABELS = {'request': 'setup + waiting for the GPU', 'intent': 'understand', 'fin
           'integration': 'integrate', 'outcome': 'outcome'}
 STATUS = {'accepted': 'ok', 'delivered': 'ok', 'live': 'ok', 'verified': 'ok', 'running': 'run', 'waiting': 'wait',
           'exhausted': 'bad', 'rejected': 'bad', 'failed': 'bad', 'stopped': 'bad', 'refused': 'bad', 'interrupted': 'bad',
-          'needs_input': 'warn', 'not built': 'bad', 'gaps': 'warn', 'ok': 'ok'}
+          'needs_input': 'warn', 'not built': 'bad', 'gaps': 'warn', 'ok': 'ok', 'not reached': 'wait'}
 
 e = html.escape
 

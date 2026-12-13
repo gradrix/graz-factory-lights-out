@@ -91,11 +91,25 @@ class Flow(unittest.TestCase):
         self.assertEqual((export['generated'], export['generate_tps']), (900, 225))
         self.assertEqual(run['totals']['generate_tps'], 225)
         self.assertEqual(run['totals']['accepted'], 1)
-        self.assertEqual(docs['status'], 'waiting')
+        self.assertEqual(docs['status'], 'not reached')  # its round ended without it
         self.assertEqual((run['outcome'], run['code'], run['final']['decision']), ('delivered', 'abc1234', 'accept'))
         self.assertIn('date column', run['repairs'][0]['diagnosis'])
         self.assertIn('owner-supplied', run['deploy']['error'])
         self.assertTrue(any(r['issue'] == 'o/other#9' for r in data['requests']))  # a question without a build is listed
+
+    def test_an_atom_loop_run_names_the_master_s_planning_and_the_atoms_not_reached(self):
+        run = self.home / 'factory' / 'changes' / 'o-my-app-3' / str(self.start)
+        events = [('request', 0), ('base', 1), ('intent', 500), ('plan', 500), ('rounds', 900), ('revision', 1500), ('outcome', 1600)]
+        write(run / 'engine' / 'events.jsonl', ''.join(json.dumps({'at': self.start + t, 'stage': s}) + '\n' for s, t in events))
+        record = json.loads((run / 'engine' / 'record.json').read_text())
+        write(run / 'engine' / 'record.json', dict(record, loop='atoms'))
+        write(run / 'engine' / 'queue' / 'queue.json', {'done': {}})  # the round ended before its second step
+        run_view = self.flow.collect(self.now)['requests'][0]['runs'][0]
+        labels = {s['stage']: s.get('label') for s in run_view['stages']}
+        self.assertEqual((labels['intent'], labels['revision'], labels['rounds']),
+                         ('master plans', 'master revises', 'atoms (local coder)'))
+        self.assertEqual(run_view['rounds'][0]['steps'][1]['status'], 'not reached')
+        self.assertIn('master plans', self.flow.render(self.flow.collect(self.now)))
 
     def test_a_running_build_ends_in_a_working_span(self):
         run = self.home / 'factory' / 'changes' / 'o-my-app-3' / str(self.start)

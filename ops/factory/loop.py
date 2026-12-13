@@ -234,3 +234,4 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         rounds.append({'queue': name, 'base': str(work), 'atoms': revised['atoms'], 'after': evidence})
         record.data['plan']['steps'] += [{'id': a['id'], 'objective': a['behaviour']} for a in revised['atoms']]
         record.save('rounds', rounds)
+        record.save('revision', name)  # its own event: the flow view shows the planner's time apart from the coder's
