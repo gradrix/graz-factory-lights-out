@@ -82,6 +82,7 @@ case "$last" in
   *"/heal/fix.patch") cat "$FAKE/fix.patch" 2>/dev/null ;;
   *"/heal/given-up") echo given-up >> "$FAKE/heal_given_up" ;;
   *"/code.sha 2>"*) cat "$FAKE/code.sha" 2>/dev/null ;;
+  *"pgrep -f 'factory/change[s]/"*) echo "$last" >> "$FAKE/stops"; echo "101 102" ;;
   *"pgrep -f"*) [ -f "$FAKE/improving" ] && echo busy ;;
   *"/pid; do kill -0"*) cat "$FAKE/builds" 2>/dev/null || echo 0 ;;
   *".proposals // []"*) cat "$FAKE/proposals" 2>/dev/null ;;
@@ -1063,6 +1064,15 @@ class IssueLoop(unittest.TestCase):
         rounds, events = self.shipped()
         self.assertEqual(rounds[-1]['interventions'], {'o/lab#7': 3})  # a hand release is a rescue too
         self.assertTrue(events[-1]['text'].endswith('(released by hand with --finish)'), events)
+        # stopping a build stops every process of the issue's runs (2026-12-13: an orphaned change queue held the GPU)
+        done = subprocess.run(['bash', str(LOOP), '--stop', 'o/my-lab', '7', 'parked'], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("pgrep -f 'factory/change[s]/o-my-lab-7/'", (self.fake / 'stops').read_text())
+        rounds, events = self.shipped()
+        self.assertEqual(rounds[-1]['interventions'].get('o/my-lab#7'), 1)
+        self.assertEqual(events[-1]['text'], 'stopped by hand (processes: 101 102): parked')
+        done = subprocess.run(['bash', str(LOOP), '--stop', 'o/lab', '7; rm -rf ~', 'x'], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 2)
         # a round holds the lock: the hand action waits for it rather than being dropped
         holder = subprocess.Popen(['flock', str(self.fake / 'gflo-issues.lock'), 'sleep', '2'])
         try:
@@ -1073,7 +1083,7 @@ class IssueLoop(unittest.TestCase):
         finally:
             holder.wait()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.shipped()[0][-1]['interventions'], {'o/lab#7': 4})
+        self.assertEqual(self.shipped()[0][-1]['interventions'], {'o/lab#7': 4, 'o/my-lab#7': 1})
         busy = subprocess.Popen(['flock', str(self.fake / 'gflo-issues.lock'), 'sleep', '3'])
         try:
             time.sleep(.3)

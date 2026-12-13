@@ -270,7 +270,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
 - Observability (unit 30): every round sends the rig `~/factory/loop/round.json` (time, exit code, failing line,
   interventions per issue) and appends its issue events to `~/factory/loop/events.jsonl` (the logged lines without
   "running"; kept on acer while the rig is unreachable). An intervention is an owner comment labelled as posted by
-  Claude or Codex for the owner, or a hand action recorded with `issues.sh --intervention REPO N TEXT`; counts persist in
+  Claude or Codex for the owner, or a hand action recorded with `issues.sh --intervention REPO N TEXT`; `issues.sh --stop REPO N TEXT` stops every
+  process of the issue's builds on the rig and records it (killing only `request.py` left its change queue holding the
+  GPU, 2026-12-13; the loop resumes a stopped build, close the issue to park it); counts persist in
   `~/.local/state/gflo-issues/interventions.json`. A delivery of an issue with any intervention counts as rescued.
 - Self-healing (unit 30 slice C, decision 008): when a build fails because of the factory itself (`ops/factory/heal.py
   classify` on the rig: an exception in the controller or engine, a budget spent while nothing moved, a queue that never started, a crashed

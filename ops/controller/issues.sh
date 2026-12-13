@@ -57,7 +57,7 @@ ERR=$STATE/gflo-issues.err
 # a round already running: this one is skipped; a hand action (--intervention, --finish) waits for it instead (2026-12-12:
 # two --intervention calls during a round exited silently and were never counted)
 exec 9>"$STATE/gflo-issues.lock"
-case ${1:-} in --intervention|--finish) flock -w "${GFLO_HAND_WAIT_S:-900}" 9 || { echo "the issue loop is busy; try again" >&2; exit 1; } ;; *) flock -n 9 || exit 0 ;; esac
+case ${1:-} in --intervention|--finish|--stop) flock -w "${GFLO_HAND_WAIT_S:-900}" 9 || { echo "the issue loop is busy; try again" >&2; exit 1; } ;; *) flock -n 9 || exit 0 ;; esac
 
 api() { curl -sf -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
 as_bot() { api -H "Sudo: $BOT" "$@"; }
@@ -819,6 +819,16 @@ if [ "${1:-}" = --intervention ]; then  # REPO N TEXT: a hand action on an issue
   shift
   [[ $# = 3 && $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $2 =~ ^[0-9]+$ && -n $3 ]] || { echo "usage: issues.sh --intervention OWNER/REPO N TEXT" >&2; exit 2; }
   hand_action "$1" "$2"; ROUND=1; log "$1#$2 intervention: $3"; exit 0
+fi
+if [ "${1:-}" = --stop ]; then  # REPO N TEXT: by hand, stop every process of the issue's builds on the rig (an intervention)
+  # 2026-12-13: killing a build's request.py left its change queue running, holding the GPU for 45 minutes while the
+  # next build waited; every process whose command line names the issue's run folders goes. The loop resumes a stopped
+  # build on its next round (up to GFLO_RESUMES); close the issue to park it.
+  shift
+  [[ $# = 3 && $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $2 =~ ^[0-9]+$ && -n $3 ]] || { echo "usage: issues.sh --stop OWNER/REPO N TEXT" >&2; exit 2; }
+  folder="factory/change[s]/${1//\//-}-$2/"  # the bracket keeps the pattern from matching the shell that runs it
+  stopped=$(rig "pids=\$(pgrep -f '$folder' | tr '\n' ' '); [ -z \"\$pids\" ] || kill -TERM \$pids; sleep 3; left=\$(pgrep -f '$folder' | tr '\n' ' '); [ -z \"\$left\" ] || kill -KILL \$left; echo \$pids" 2>/dev/null) || stopped=
+  hand_action "$1" "$2"; ROUND=1; log "$1#$2 stopped by hand (processes: ${stopped:-none}): $3"; exit 0
 fi
 if [ "${1:-}" = --finish ]; then  # by hand: a release the loop did not finish; its outcome is an event and an intervention
   shift
