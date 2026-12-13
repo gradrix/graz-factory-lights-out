@@ -82,6 +82,7 @@ case "$last" in
   *"/heal/fix.patch") cat "$FAKE/fix.patch" 2>/dev/null ;;
   *"/heal/given-up") echo given-up >> "$FAKE/heal_given_up" ;;
   *"/code.sha 2>"*) cat "$FAKE/code.sha" 2>/dev/null ;;
+  *"pgrep -f"*) [ -f "$FAKE/improving" ] && echo busy ;;
   *".proposals // []"*) cat "$FAKE/proposals" 2>/dev/null ;;
   *explore/explore.json*) cat "$FAKE/explore_state" 2>/dev/null || echo ok ;;
   *"explore.py run"*) echo "$last" >> "$FAKE/explore_started" ;;
@@ -1184,6 +1185,10 @@ class IssueLoop(unittest.TestCase):
         self.assertNotIn('improve.py', self.rig_log())  # no finished builds yet: nothing to learn from
         (self.fake / 'ledger').touch()
         (self.fake / 'leased').touch()
+        (self.fake / 'improving').touch()  # the last run still waits for the GPU: no second one behind it
+        self.run_loop()
+        self.assertNotIn('improve.py run', self.rig_log())
+        (self.fake / 'improving').unlink()
         self.run_loop()
         starts = [l for l in self.rig_log().splitlines() if 'improve.py' in l]
         self.assertEqual(len(starts), 1)

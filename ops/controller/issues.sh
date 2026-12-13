@@ -835,6 +835,9 @@ improve() {
   local sha dir hold=""
   if [ -f "$IMPROVE_STAMP" ] && [ $(( $(date +%s) - $(stat -c %Y "$IMPROVE_STAMP") )) -lt "$IMPROVE_EVERY_S" ]; then return 0; fi
   [ "$(rig 'test -s ~/factory/ledger.jsonl && echo ledger' 2>/dev/null || true)" = ledger ] || return 0
+  # one at a time: a batch-class run can wait hours behind factory builds, and every 6 h another was queued behind it
+  # (2026-12-13: two waiting at once); the next one starts once the last has finished
+  [ "$(rig "pgrep -f 'factory/improve[.]py run' >/dev/null && echo busy" 2>/dev/null || true)" = busy ] && return 0
   mkdir -p "$(dirname "$IMPROVE_STAMP")" && touch "$IMPROVE_STAMP"
   sha=$(code_on_rig) || { log "self-improvement: code not on the rig"; return 0; }
   dir="~/factory/improve/$(date +%s)"
