@@ -347,6 +347,16 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual((attempts[1]['deploy'], attempts[1]['pull_request']), ('health must be a path', 'https://git/x/pulls/8'))
         self.assertIn('assert 403 == 200', attempts[1]['checks'])
 
+    def test_an_atom_loop_stop_tells_the_next_attempt_its_failing_tests(self):
+        run = self.root / 'runs' / '7' / 'engine'
+        run.mkdir(parents=True)
+        run.joinpath('record.json').write_text(json.dumps({'status': 'stopped', 'outcome': {
+            'stopped_at': 'refresh', 'evidence': {'atom': 'refresh', 'log_tail': 'model turn 20/20',
+                                                  'checks': 'E   Exception: Connection closed while reading from the driver'}}}))
+        attempt, = request.earlier_attempts(self.root / 'runs' / '8')
+        self.assertIn('Connection closed', attempt['evidence']['checks'])
+        self.assertNotIn('log_tail', attempt['evidence'])
+
     def test_the_engine_is_handed_the_earlier_runs_of_the_request(self):
         earlier = self.root / 'out' / '5' / 'engine'
         earlier.mkdir(parents=True)

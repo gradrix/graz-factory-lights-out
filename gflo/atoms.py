@@ -231,7 +231,9 @@ causes yourself, and hand the coder only atoms.
 An atom is one behaviour the coder can finish in a few edits:
 - "test_code": a NEW pytest file that FAILS on the code as it is now and PASSES once the behaviour exists. Test through
   public functions or the app the way the existing tests do (reuse their fixtures and fakes); offline, deterministic,
-  each test well under 30 seconds. The test is the whole specification: precise asserts, no prose requirements left out.
+  each test well under 30 seconds. The coder's sandbox has no network and cannot start a browser: never test through
+  Playwright or a real browser (a browser test can never pass there); test pages through the app's test client. The
+  test is the whole specification: precise asserts, no prose requirements left out.
 - "files": the 1-3 files the coder may change (existing or new; never test files), "read": up to 3 more it should read.
 - "behaviour": 1-3 sentences: what to make true, naming the functions and where they live.
 - "max_lines": your honest estimate of the lines the change needs.
