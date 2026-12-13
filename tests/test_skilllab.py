@@ -34,6 +34,7 @@ class Pick(unittest.TestCase):
         self.assertEqual([t['name'] for t in search], [t['name'] for t in lab.pick(tasks, 12, 'search', images=['python'])])
         self.assertFalse({t['name'] for t in search} & {t['name'] for t in heldout})
         self.assertEqual({t['image'] for t in search}, {'python'})
+        self.assertTrue(all(t['dir'] == t['name'].split('/')[1] for t in search))
         counts = {k: sum(t['archetype'] == k for t in search) for k in ('repair_debug', 'audit_report', 'plan_decide')}
         self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
 

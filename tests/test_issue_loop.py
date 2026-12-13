@@ -1246,6 +1246,17 @@ class IssueLoop(unittest.TestCase):
         self.issue(9, 'Done?', 'Done.', ['factory', 'question'], thread=thread)  # the reply is the 60th comment
         self.assertEqual(self.kinds(self.run_loop(), 9), [])
 
+    def test_a_thread_larger_than_one_argument_is_still_read(self):
+        # 2026-12-14: control-plane#1's comments passed 128 KiB, the most one argument may hold, and the loop logged
+        # "could not read its thread" every round
+        long = 'x' * 4000
+        thread = []
+        for i in range(30):
+            thread += [{'user': {'login': 'owner'}, 'body': f'q{i} {long}'},
+                       {'user': {'login': 'factory'}, 'body': f'<!-- gflo:reply -->\na {long}'}]
+        self.issue(5, 'RAM?', 'How much?', ['factory', 'question'], thread=thread + [{'user': {'login': 'owner'}, 'body': 'last'}])
+        self.assertEqual(self.kinds(self.run_loop(), 5), ['ack', 'reply'])
+
     def test_only_the_dropdown_answer_decides_the_kind(self):
         body = ('### What do you need?\n\nAn answer to a question\n\n### Your request\n\n'
                 'Would "Something changed or built" be the right choice for a new page?')

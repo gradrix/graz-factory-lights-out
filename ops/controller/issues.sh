@@ -114,13 +114,15 @@ repos() { api "$API/repos/search?q=$TOPIC&topic=true&limit=50" | jq -r '.data[].
 thread() {  # REPO N → every comment of the issue as one JSON array. Forgejo serves at most 50, oldest first, and
   # ignores `page` (2026-12-12: paging by page read control-plane#1's first 50 forever and hung the loop), so the next
   # batch starts at the last one's time (`since` is inclusive: known ids are dropped); at most 40 batches
+  # the comments read so far go through stdin, never --argjson: one argument may hold at most 128 KiB, and
+  # control-plane#1's thread passed that (2026-12-14: "could not read its thread" every round)
   local all='[]' page new since="" n=0
   while [ "$n" -lt 40 ]; do
     n=$((n + 1))
     page=$(api "$API/repos/$1/issues/$2/comments${since:+?since=$since}") || return 1
-    new=$(jq -c --argjson a "$all" '($a | map(.id)) as $known | [.[] | select(.id as $i | $known | index($i) | not)]' <<<"$page") || return 1
+    new=$(printf '%s\n%s\n' "$all" "$page" | jq -cs '(.[0] | map(.id)) as $known | [.[1][] | select(.id as $i | $known | index($i) | not)]') || return 1
     [ "$(jq length <<<"$new")" -gt 0 ] || break
-    all=$(jq -c --argjson a "$all" '$a + .' <<<"$new") || return 1
+    all=$(printf '%s\n%s\n' "$all" "$new" | jq -cs '.[0] + .[1]') || return 1
     [ "$(jq length <<<"$page")" -ge 50 ] || break
     since=$(jq -r '.[-1].created_at // empty | @uri' <<<"$page"); [ -n "$since" ] || break
   done
@@ -785,9 +787,10 @@ handle() {  # REPO ISSUE_JSON
     comment "$repo" "$n" ack "Got it, looking into it now. The answer will appear here, usually within a few minutes." || true
   fi
   add_label "$repo" "$n" working; log "$repo#$n answering"
-  issue=$(jq -n --arg repo "$repo" --argjson it "$it" --argjson c "$comments" \
+  issue=$(jq --arg repo "$repo" --argjson it "$it" \
     '{repo: $repo, number: $it.number, title: $it.title, body: $it.body,
-      comments: [$c[] | select(.kind == "owner" or .kind == "reply") | {user, body: (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))}]}')
+      comments: [.[] | select(.kind == "owner" or .kind == "reply") | {user, body: (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))}]}' \
+    <<<"$comments")  # stdin: a long thread passes the 128 KiB limit of one argument
   out=$(answer "$repo" "$n" "$issue" "$web" 2>"$ERR") || true
   rc=$(head -1 <<<"$out"); result=$(tail -n +2 <<<"$out")
   text=$(jq -r '.answer // empty' <<<"$result" 2>/dev/null || true)

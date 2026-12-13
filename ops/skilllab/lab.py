@@ -53,7 +53,7 @@ def tasks_of(suite):
     for toml in sorted(Path(suite).glob('*/task.toml')):
         text = toml.read_text()
         image = re.search(r'base_image_pins\]\s*\n"([^":@]+)', text)
-        out.append({'name': _toml_field(text, 'name') or toml.parent.name, 'archetype': _toml_field(text, 'archetype'),
+        out.append({'name': _toml_field(text, 'name') or toml.parent.name, 'dir': toml.parent.name, 'archetype': _toml_field(text, 'archetype'),
                     'complexity': _toml_field(text, 'complexity'), 'image': image.group(1) if image else None})
     return out
 
@@ -216,7 +216,7 @@ def main(argv=None):
         chosen = pick(tasks_of(args.suite), args.n, args.split,
                       [x for x in args.complexity.split(',') if x] or None, [x for x in args.images.split(',') if x] or None)
         for t in chosen:
-            print(t['name'])
+            print(t['dir'])  # Harbor matches a local suite's tasks by directory name
     elif args.command == 'rows':
         calls = _read_rows([args.calls]) if args.calls and Path(args.calls).exists() else []
         for row in rows(args.job_dir, args.arm, calls):
