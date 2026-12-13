@@ -276,7 +276,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   the rig as a git bundle (the rig has no Forgejo access), stages a run-only Codex login and starts `heal.py run`: Codex
   (`ops/factory/codex_box.sh`, egress only to OpenAI) writes a failing test, then the fix, with synthetic data (the repo
   is public). The patch is offered only when its tests fail on main and pass with it, the whole suite passes, and a fresh
-  read-only review approves, weakens no safeguard and copies nothing from the evidence. On acer the loop checks the paths
+  read-only review approves, weakens no safeguard, copies nothing from the evidence and finds the mechanism it fixes shown
+  in the evidence (not only plausible: 2026-12-13 a verified fix for a "trickling response" the run never showed was
+  blocked by hand). On acer the loop checks the paths
   again (a test module, code outside tests, nothing under ops/lab, .githooks, docs/decisions, pathguard, hosted_auth or
   the healer itself), commits "Self-heal: KIND in FILE" to Forgejo main and GitHub, notes `healed` on the issue (one
   default ping) and builds it again; `~/gflo-live` picks the fix up next round. The same failure after a fix reverts it;

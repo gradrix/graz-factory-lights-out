@@ -37,7 +37,7 @@ class Heal(unittest.TestCase):
         git('commit', '-qm', 'base', cwd=self.ws)
         self.base = git('rev-parse', 'HEAD', cwd=self.ws)
         self.prompts = []
-        self.review = {'approve': True, 'weakens_safeguard': False, 'copies_evidence': False, 'reason': 'Fixes the cause.'}
+        self.review = {'approve': True, 'weakens_safeguard': False, 'copies_evidence': False, 'evidenced': True, 'reason': 'Fixes the cause.'}
 
     def codex(self, edit):
         def run(mode, workspace, prompt):
@@ -124,7 +124,10 @@ class Heal(unittest.TestCase):
                                ({'approve': True, 'weakens_safeguard': True, 'copies_evidence': False, 'reason': 'raised the cap'}, 'weakened safeguard'),
                                ({'approve': True, 'weakens_safeguard': False, 'copies_evidence': True, 'reason': 'log line in a test'}, 'evidence copied'),
                                ({'approve': True, 'weakens_safeguard': False}, 'evidence copied'),
-                               ({'approve': True}, 'weakened safeguard')):
+                               ({'approve': True}, 'weakened safeguard'),
+                               ({'approve': True, 'weakens_safeguard': False, 'copies_evidence': False, 'evidenced': False,
+                                 'reason': 'a trickling response the log never shows'}, 'no sign in the evidence'),
+                               ({'approve': True, 'weakens_safeguard': False, 'copies_evidence': False}, 'no sign in the evidence')):
             with self.subTest(review=review):
                 self.review = review
                 result = self.run_heal(self.good_fix)
