@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Derive the skills lab's run suite from skill2env-lite (unit 31): the same tasks with every phase on the public network.
+#   ops/skilllab/suite_net.sh [SRC] [DEST]     default ~/skills-lab/suites/skill2env-lite -> skill2env-lite-net
+# Why: the rig's WSL kernel has no CONFIG_NFT_FIB_INET, so Harbor's egress sidecar (no-network / allowlist with the
+# model relay allowed) cannot run there; the owner's direction is plain trials "with tools and the internet" anyway, and
+# every arm gets the same network, so paired comparisons stay fair. Files are hard links; only task.toml is rewritten
+# (a new file, never through a link), so the source suite is never changed.
+set -euo pipefail
+src=${1:-$HOME/skills-lab/suites/skill2env-lite}
+dest=${2:-$HOME/skills-lab/suites/skill2env-lite-net}
+[ -d "$src" ] || { echo "no suite at $src" >&2; exit 1; }
+rm -rf "$dest.tmp"
+cp -al "$src" "$dest.tmp"
+find "$dest.tmp" -name task.toml | while read -r toml; do
+  sed -E 's/^network_mode = "(no-network|allowlist)"$/network_mode = "public"/' "$toml" > "$toml.new"
+  mv -f "$toml.new" "$toml"
+done
+rm -rf "$dest" && mv "$dest.tmp" "$dest"
+echo "$(find "$dest" -name task.toml | wc -l) tasks in $dest; network: $(grep -rh '^network_mode' "$dest" --include=task.toml | sort | uniq -c | tr '\n' ' ')"

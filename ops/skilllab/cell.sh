@@ -11,7 +11,7 @@
 set -u
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
 LAB=${SKILLS_LAB:-$HOME/skills-lab}
-arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite model=qwen4-35b effort=high tmul=1.0
+arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite-net model=qwen4-35b effort=high tmul=1.0
 while [ $# -gt 0 ]; do
   case $1 in
     --arm) arm=$2 ;; --tasks) tasks=$2 ;; --out) out=$2 ;; --k) k=$2 ;; --suite) suite=$2 ;;
@@ -46,7 +46,7 @@ inner() {
   for _ in 1 2 3 4 5; do curl -s -o /dev/null "http://172.17.0.1:$port/" && break; sleep 1; done
   PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" "${filters[@]}" -n 1 -k "$k" -a pi -m "openai/$model" \
     --base-url "http://172.17.0.1:$port/v1" --api-key-name SKILLS_KEY --ak model_api=openai-completions \
-    --ak context_window=131072 --effort "$effort" --allow-agent-host 172.17.0.1 --timeout-multiplier "$tmul" \
+    --ak context_window=131072 --effort "$effort" --timeout-multiplier "$tmul" \
     "${skills[@]}" "${extra[@]}" -o "$out/jobs" >> "$out/harbor.log" 2>&1
   echo "harbor exit $?" >> "$out/harbor.log"
 }
