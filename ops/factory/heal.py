@@ -204,11 +204,13 @@ def suite_gate(workspace, run_tests=unittest_in_docker):
 
 
 def review_gate(workspace, signature, evidence, codex):
-    _, diff = sh(['git', 'diff', '--no-color', 'HEAD'], cwd=workspace)
+    # the whole diff: sh() keeps only an output's last 4000 characters, so an 8 KB fix reached the review without its
+    # change to the code, only its tests (2026-12-13, gflo#2)
+    diff = subprocess.run(['git', 'diff', '--no-color', 'HEAD'], cwd=workspace, capture_output=True, text=True, timeout=60).stdout
     untracked = [f for f in changed(workspace) if not sh(['git', 'ls-files', '--error-unmatch', f], cwd=workspace)[0] == 0]
     for f in untracked:
         diff += f'\n--- new file {f}\n' + (Path(workspace) / f).read_text(errors='replace')[:6000]
-    answer = codex('ro', workspace, REVIEW.format(signature=signature, evidence=evidence[:6000], diff=diff[:30000]))
+    answer = codex('ro', workspace, REVIEW.format(signature=signature, evidence=evidence[:6000], diff=diff[:30000] + ('\n[the diff is longer: cut at 30000 characters]' if len(diff) > 30000 else '')))
     try:
         verdict = json.loads(re.sub(r'^```\w*\n|\n```$', '', answer.strip()))
     except ValueError:

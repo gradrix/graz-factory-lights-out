@@ -65,6 +65,17 @@ class Heal(unittest.TestCase):
         return heal.heal(self.ws, 'KeyError: N', 'Traceback ... KeyError: steps', 'o/lab#1', self.root / 'out',
                          codex=self.codex(edit), run_tests=run_tests or self.owner_runs)
 
+    def test_the_review_sees_the_whole_diff_of_a_larger_fix(self):
+        (self.ws / 'gflo' / 'loop.py').write_text('LIMIT = 4  # the cause, fixed first in the diff\n' + '# note\n' * 50)
+        (self.ws / 'tests' / 'test_loop.py').write_text('import unittest\n' + ''.join(f'# case {i} ' + 'x' * 80 + '\n' for i in range(80)))
+        seen = []
+        def codex(mode, workspace, prompt):
+            seen.append(prompt)
+            return json.dumps(self.review)
+        self.assertIsNone(heal.review_gate(self.ws, 'KeyError: x', 'evidence', codex))
+        self.assertIn('LIMIT = 4', seen[0])  # 2026-12-13: the review got only the diff's last 4000 characters
+        self.assertIn('# case 79', seen[0])
+
     def test_a_fix_with_a_red_then_green_test_a_passing_suite_and_an_approving_review_is_verified_as_a_patch(self):
         result = self.run_heal(self.good_fix)
         self.assertEqual(result['outcome'], 'verified', result['reason'])
