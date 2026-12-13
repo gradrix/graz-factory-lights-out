@@ -176,6 +176,7 @@ class LoopTests(unittest.TestCase):
         record = self.run_loop([bare, plan('alpha')], FakeQueue(), FakeFinal('accept'))
         self.assertEqual(record['status'], 'delivered')
         self.assertIn('"acceptance" must be a list', self.prompts[1][0])
+        self.assertIn('"id": "alpha"', self.prompts[1][0])  # its own answer comes back to be corrected, not re-planned
 
     def test_a_rerun_continues_from_the_record_without_planning_again(self):
         self.run_loop([plan('alpha')], FakeQueue(), FakeFinal('accept'))

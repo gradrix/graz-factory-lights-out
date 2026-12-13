@@ -107,13 +107,17 @@ def hosted_planner(config, registry, environment_store=None, role='planner'):
 
 
 def ask_plan(plan, prompt, workspace, out, check):
-    """The master's atoms; a malformed answer is asked again once with the problem."""
-    problem = None
+    """The master's atoms; a malformed answer is asked again once with the problem and that answer, to be corrected
+    rather than planned again (control-plane#1 2026-12-14: a re-plan from scratch read about 2M tokens to shorten one
+    test)."""
+    problem, previous = None, ''
     for round_ in (1, 2):
-        text = prompt + (f'\n\nYour previous answer was not usable: {problem}. Answer again with the corrected JSON object.'
-                         if problem else '')
+        text = prompt + (f'\n\nYou already planned this; your answer is below. It was not usable: {problem}. Correct only '
+                         'that and answer with the whole corrected JSON object; read the repository again only if the '
+                         'correction needs it.\n\n' + previous[-60000:] if problem else '')
         try:
-            answer = atoms.parse_plan(plan(text, workspace, Path(out) / f'call-{round_}'))
+            previous = plan(text, workspace, Path(out) / f'call-{round_}')
+            answer = atoms.parse_plan(previous)
             problem = check(answer)
         except ValueError as error:
             problem = str(error)
