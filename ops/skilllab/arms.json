@@ -1,0 +1,12 @@
+{
+ "about": "Skills-lab arms (unit 31): the skill directories (relative to ops/) Pi is offered in a cell. An arm name ending in +forced also tells the agent to read the offered skills before starting (content without triggering).",
+ "arms": {
+  "none": [],
+  "sflo": ["skills/sflo/sflo-waydriver", "skills/sflo/s-waydriver", "skills/sflo/s-dev", "skills/sflo/s-qa", "skills/sflo/smart-shot"],
+  "matt": ["skills/matt/tdd", "skills/matt/code-review", "skills/matt/research", "skills/matt/to-tickets"],
+  "sflo-lite": ["skilllab/skills/lite-sflo-dev", "skilllab/skills/lite-sflo-qa", "skilllab/skills/lite-sflo-shot", "skilllab/skills/lite-sflo-waypoint"],
+  "matt-lite": ["skilllab/skills/lite-matt-tdd", "skilllab/skills/lite-matt-review", "skilllab/skills/lite-matt-research", "skilllab/skills/lite-matt-tickets"],
+  "waydriver-lite": ["skilllab/skills/waydriver-lite"],
+  "waydriver-lite-file": ["skilllab/skills/waydriver-lite-file"]
+ }
+}
