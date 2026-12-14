@@ -192,6 +192,7 @@ def page(arm, cells, lab_dir, style, play_url):
         if s['files']:
             parts.append('<p class="chips">Files: ' + ''.join(f'<span>{e(f)}</span>' for f in s['files'][:40]) + '</p>')
         parts.append(f'<details><summary>Text</summary><pre>{e(s["text"])}</pre></details>')
+    parts.append(versions(arm, lab_dir))
     shown = 0
     for (tasks_file, model), group in groups(cells).items():
         text = section(f'{Path(tasks_file or "?").stem} · {model}', group, arm, play_url)
@@ -221,3 +222,116 @@ def arms_index(cells):
         words = sum(s.get('words', 0) for s in describe([OPS / d for d in arms.get(name.split('+')[0], [])]))
         out.append({'arm': name, 'skills': len(arms.get(name.split('+')[0], [])), 'words': words, 'runs': runs.get(name, 0)})
     return out
+
+
+def _read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def pinned_commit(dirs):
+    """The upstream commit of our pinned copy, from the SOURCE.md beside its skill directories."""
+    for d in dirs:
+        text = (Path(d).parent / 'SOURCE.md')
+        if text.exists():
+            m = re.search(r'commit ([0-9a-f]{40})', text.read_text())
+            if m:
+                return m.group(1)
+    return None
+
+
+def lineage(arm, lab_dir):
+    """Where an arm's text comes from (upstream.json) and the newest version the lab has seen of that skill set."""
+    config = _read_json(Path(__file__).resolve().parent / 'upstream.json', {})
+    state = _read_json(Path(lab_dir) / 'upstream' / 'state.json', {})
+    base = arm.split('+')[0]
+    for source in config.get('sources', []):
+        watched = source.get('watch', [])
+        if 'each' in source and base.startswith('own-'):
+            watched = [{'arm': base.split('~')[0]}]
+        for w in watched:
+            name = w['arm']
+            if base != w.get('pinned') and base != name and not base.startswith(name + '~'):
+                continue
+            a = (state.get('arms') or {}).get(name, {})
+            src = (state.get('sources') or {}).get(source['name'], {})
+            this = (pinned_commit(skill_dirs(arm, lab_dir)) if base == w.get('pinned')
+                    else base.split('~', 1)[1] if '~' in base else None)
+            return {'url': source['url'], 'watch': name, 'this_commit': this, 'pinned': base == w.get('pinned'),
+                    'latest': a.get('arm'), 'latest_commit': a.get('commit'), 'experiment': a.get('experiment'),
+                    'head': src.get('head'), 'error': src.get('error'), 'checked': state.get('checked'),
+                    'events': [ev for ev in state.get('events') or [] if ev.get('arm') == name]}
+    return None
+
+
+def text_diff(old_dirs, new_dirs, limit=400):
+    """Unified diff of two versions of a skill set, file by file (agents/ stubs and licences left out)."""
+    import difflib
+
+    def files(dirs):
+        out = {}
+        for d in dirs:
+            for p in sorted(Path(d).rglob('*')):
+                rel = p.relative_to(d)
+                if p.is_file() and not any(x in ('agents', 'LICENSE', 'SOURCE.md', '__pycache__') for x in rel.parts):
+                    out[f'{Path(d).name}/{rel}'] = p.read_text(errors='replace').splitlines()
+        return out
+    old, new = files(old_dirs), files(new_dirs)
+    lines = []
+    for name in sorted(set(old) | set(new)):
+        lines += difflib.unified_diff(old.get(name, []), new.get(name, []), f'a/{name}', f'b/{name}', lineterm='', n=1)
+    return lines[:limit], len(lines) > limit
+
+
+def _stage(lab_dir, experiment):
+    x = _read_json(Path(lab_dir) / 'experiments' / f'{experiment}.json', {}) if experiment else {}
+    return x.get('stage')
+
+
+def versions(arm, lab_dir):
+    """The Versions section of a skill page: source, this version, the newest one seen, and the text changes."""
+    info = lineage(arm, lab_dir)
+    if not info:
+        return ''
+    import time
+    url = info['url'].rstrip('/')
+
+    def commit(sha):
+        if not sha or sha == 'pinned':
+            return '–'
+        return f'<a href="{e(url)}/commit/{e(sha)}">{e(sha[:7])}</a>'
+    checked = time.strftime('%Y-%m-%d %H:%M', time.localtime(info['checked'])) if info.get('checked') else 'not yet'
+    parts = ['<h2>Versions</h2>',
+             f'<p>Source <a href="{e(url)}">{e(url)}</a> · this text: '
+             + (f'our pinned copy of {commit(info["this_commit"])}' if info['pinned'] else f'upstream {commit(info["this_commit"])}')
+             + f' · newest upstream commit {commit(info["head"])} (checked {e(checked)})'
+             + (f' · <span class="bad">last check failed: {e(info["error"])}</span>' if info.get('error') else '') + '</p>']
+    latest = info.get('latest')
+    if latest and latest != arm.split('+')[0]:
+        stage = _stage(lab_dir, info.get('experiment'))
+        parts.append(f'<p><b>A newer version exists:</b> <a href="/skill/{e(latest)}">{e(latest)}</a>'
+                     + (f' · regression run {e(info["experiment"])}: {e(stage or "queued")}' if info.get('experiment') else '')
+                     + (f' · <a href="{e(url)}/compare/{e(info["this_commit"])}...{e(info["latest_commit"])}">compare on GitHub</a>'
+                        if info.get('this_commit') and info.get('latest_commit') not in (None, 'pinned') else '') + '</p>')
+        diff, cut = text_diff(skill_dirs(arm, lab_dir), skill_dirs(latest, lab_dir))
+        if diff:
+            body = '\n'.join(f'<span class="good">{e(l)}</span>' if l.startswith('+') and not l.startswith('+++')
+                             else f'<span class="bad">{e(l)}</span>' if l.startswith('-') and not l.startswith('---')
+                             else e(l) for l in diff)
+            parts.append(f'<details open><summary>What changed in the text ({len(diff)} diff lines'
+                         f'{", cut" if cut else ""})</summary><pre>{body}</pre></details>')
+    elif latest:
+        parts.append('<p>This is the newest version the lab has seen.</p>')
+    if info['events']:
+        parts.append('<div class="wrap"><table><thead><tr><th>Found</th><th>Version</th><th>Compared with</th>'
+                     '<th>Regression run</th></tr></thead><tbody>')
+        for ev in reversed(info['events']):
+            when = time.strftime('%Y-%m-%d %H:%M', time.localtime(ev.get('at', 0)))
+            prev = ev.get('previous')
+            parts.append(f'<tr><td>{e(when)}</td><td><a href="/skill/{e(ev["variant"])}">{e(ev["variant"])}</a></td>'
+                         f'<td>{f"<a href=/skill/{e(prev)}>{e(prev)}</a>" if prev else "–"}</td>'
+                         f'<td>{e(ev.get("experiment") or "–")}: {e(_stage(lab_dir, ev.get("experiment")) or "–")}</td></tr>')
+        parts.append('</tbody></table></div>')
+    return ''.join(parts)

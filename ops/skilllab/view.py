@@ -351,6 +351,23 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             parts.append(f'<tr><td><a href="{e(s.get("url", ""))}">{e(name)}</a></td><td>{e((s.get("head") or "–")[:7])}</td>'
                          f'<td class="muted">{e(state)}</td></tr>')
         parts.append('</tbody></table></div>')
+        watched = up.get('arms') or {}
+        if watched:
+            parts.append('<h3>Watched skill sets</h3><div class="wrap"><table><thead><tr><th>Set</th><th>Source</th>'
+                         '<th>Newest version</th><th>State</th></tr></thead><tbody>')
+            for name, a in sorted(watched.items()):
+                current = a.get('arm')
+                if a.get('commit') == 'pinned':
+                    state = 'same as our pinned copy'
+                elif a.get('experiment'):
+                    x = read_json(LAB / 'experiments' / f'{a["experiment"]}.json', {}) or {}
+                    state = f'changed upstream · regression run {a["experiment"]}: {x.get("stage", "queued")}'
+                else:
+                    state = 'first seen'
+                link = f'<a href="/skill/{e(current)}">{e(current)}</a>' if current else e(name)
+                parts.append(f'<tr><td>{e(name)}</td><td>{e(a.get("source", ""))}</td><td>{link}</td>'
+                             f'<td class="muted">{e(state)}</td></tr>')
+            parts.append('</tbody></table></div>')
         events = (up.get('events') or [])[-10:]
         if events:
             parts.append('<h3>Changes found</h3><div class="wrap"><table><thead><tr><th>When</th><th>Skill set</th>'

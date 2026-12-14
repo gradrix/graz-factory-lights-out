@@ -118,3 +118,25 @@ class Upstream(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Versions(unittest.TestCase):
+    def test_a_pinned_skill_page_shows_its_commit_the_newer_version_and_the_text_change(self):
+        import skillpage
+        lab = Path(tempfile.mkdtemp())
+        variant = lab / 'variants' / 'matt~bbbbbbb'
+        shutil.copytree(PINNED, variant, ignore=shutil.ignore_patterns('LICENSE', 'SOURCE.md'))
+        (variant / 'tdd' / 'SKILL.md').write_text((PINNED / 'tdd' / 'SKILL.md').read_text() + 'New rule.\n')
+        (lab / 'upstream').mkdir()
+        (lab / 'upstream' / 'state.json').write_text(json.dumps({
+            'checked': 1000, 'sources': {'matt-skills': {'head': 'b' * 40}},
+            'arms': {'matt': {'source': 'matt-skills', 'arm': 'matt~bbbbbbb', 'commit': 'b' * 40, 'experiment': 'up-matt-bbbbbbb'}},
+            'events': [{'at': 1000, 'arm': 'matt', 'variant': 'matt~bbbbbbb', 'previous': 'matt', 'experiment': 'up-matt-bbbbbbb'}]}))
+        old = skillpage.versions('matt', lab)
+        self.assertIn('our pinned copy of <a href="https://github.com/mattpocock/skills/commit/9169c92', old)
+        self.assertIn('A newer version exists:</b> <a href="/skill/matt~bbbbbbb">', old)
+        self.assertIn('<span class="good">+New rule.</span>', old)
+        self.assertIn('compare/9169c92', old)
+        new = skillpage.versions('matt~bbbbbbb', lab)
+        self.assertIn('This is the newest version the lab has seen', new)
+        self.assertEqual(skillpage.versions('build-verify', lab), '')
