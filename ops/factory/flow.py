@@ -433,7 +433,7 @@ def render(data):
     legend = ''.join(f'<span class="key" style="background:{c}">{e(LABELS.get(k, k))}</span>' for k, c in COLORS.items())
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style></head><body>
-<header><h1>Factory</h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/api.json">data</a></span></header>
+<header><h1>Factory</h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
 <section class="cards">{"".join(cards)}</section>
 <h2>Requests <small class="legend">{legend}</small></h2>{"".join(reqs) or "<div class=muted>nothing in the last days</div>"}
 <section class="cols"><div><h2>Services</h2><table>{services or "<tr><td>none</td></tr>"}</table>
@@ -469,6 +469,65 @@ td{border-bottom:1px solid var(--line);padding:5px 8px;font-size:13px}.mono{font
 '''
 
 
+def scheduler():
+    data = read_json(LEASE / 'health.json', {}) or {}
+    stale = not 0 <= time.time() - data.get('at', 0) <= 90
+    alarm = 'Scheduler sample missing or stale' if stale else data.get('alarm')
+    samples = data.get('history', [])
+    rows = [] if stale else data.get("rows", [])
+    events = jsonl(LEASE / "events.jsonl", 2000)
+    if len(events) < 2000:
+        events = jsonl(LEASE / "events.previous", 2000 - len(events)) + events
+    waiting = [r for r in rows if r['phase'] == 'queued']
+    queue = ''.join(f'<tr><td>{e(r["name"])}</td><td>{e(r["cls"])}</td><td>{e(r["phase"])}</td>'
+                    f'<td>{dur(r["age"])}</td></tr>' for r in rows)
+    recent = ''.join(f'<tr><td>{clock(r["at"])}</td><td>{e(r["name"])}</td>'
+                     f'<td>{e(r["prior"] or "new")} → {e(r["phase"])}</td><td>{dur(r["seconds"])}</td></tr>'
+                     for r in reversed(events[-40:]))
+    waits = ''
+    for cls in ('interactive', 'factory', 'batch'):
+        values = sorted(r['seconds'] for r in events if r['prior'] == 'queued' and
+                        r['phase'] in ('held', 'borrowed', 'nested') and r['cls'] == cls)
+        if values:
+            waits += f'<tr><td>{cls}</td><td>{len(values)}</td>' + ''.join(
+                f'<td>{values[(len(values)*p-1)//100]:.1f}s</td>' for p in (50, 95, 99)) + '</tr>'
+    measured = [s for s in samples if s["util"] is not None]
+    quiet_count = sum(s["quiet"] for s in measured)
+    bars = ''
+    for s in samples:
+        color = '#64748b' if s['util'] is None else '#fbbf24' if s['quiet'] else '#38bdf8'
+        label = f'{clock(s["at"])} · {s["name"]} · {s["phase"]} · {s["util"]}% · {s["waiting"]} waiting'
+        bars += f'<span title="{e(label)}" style="flex:1;background:{color};height:{max(7,s["util"] or 0)}%"></span>'
+    latest = samples[-1].get("util") if samples and not stale else None
+    utilization = "unavailable" if latest is None else f"{latest:g}%"
+    details = "".join(f"<tr><td>{time.strftime('%H:%M:%S', time.localtime(s['at']))}</td>"
+                      f"<td>{e(s['name'])}</td><td>{s['util'] if s['util'] is not None else '—'}</td>"
+                      f"<td>{s['waiting']}</td></tr>" for s in reversed(samples))
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>GPU scheduler</title>
+<style>{CSS}
+body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;padding:6px;color:var(--muted);font-size:13px}}
+.pill{{white-space:normal}}td,th{{padding:6px}}@media(max-width:500px){{body{{padding:12px}}td,th{{font-size:12px;padding:4px}}}}.chart{{display:flex;align-items:end;height:108px;gap:1px}}.chart span:hover{{background:white!important}}
+</style></head><body><a href="/">← Factory</a><h1>GPU scheduler</h1>
+<div class="pill {"bad" if alarm else "ok"}">{e(alarm or "Monitoring")}</div>
+<small> Last sample {clock(data.get("at")) or "unavailable"} · refreshes every 30 s</small>
+<section class="cards">
+<div class="card">Runnable queue<div class="big">{"—" if stale else len(waiting)}</div>Longest wait {"—" if stale else dur(max((r["age"] for r in waiting),default=0))}</div>
+<div class="card">Parked<div class="big">{"—" if stale else sum(r["phase"]=="parked" for r in rows)}</div>Doing work off GPU</div>
+<div class="card">Quiet with demand<div class="big">{"—" if stale or data.get("phase") == "unknown" else dur(data.get("seconds"))}</div>Current sampled stretch</div></section>
+<h2>Lease and queue</h2><table><tr><th>Job</th><th>Class</th><th>State</th><th>Time in state</th></tr>
+{queue or '<tr><td colspan="4">No current lease data</td></tr>'}</table>
+<h2>GPU utilization · {utilization}</h2><div class="card"><div class="chart">{bars}</div>
+<small>{clock(samples[0]["at"]) if samples else ""} – {clock(data.get("at"))} · {quiet_count} quiet samples with demand out of {len(measured)} measured ·
+<span style="color:#fbbf24">Amber</span> marks low activity with work waiting. Grey means missing data.</small></div>
+<details><summary>Utilization samples</summary><table><tr><th>Time</th><th>Owner</th><th>GPU %</th><th>Waiting</th></tr>{details}</table></details>
+<h2>Wait before grant</h2><table><tr><th>Class</th><th>Grants</th><th>p50</th><th>p95</th><th>p99</th></tr>
+{waits or '<tr><td colspan="5">No grants recorded yet</td></tr>'}</table>
+<small>Last {len(events)} transitions. Each return to the queue starts a new wait.</small>
+<h2>Recent transitions</h2><table><tr><th>Time</th><th>Job</th><th>Transition</th><th>Prior duration</th></tr>
+{recent}</table></body></html>'''
+
+
 class Cache:
     def __init__(self, ttl=20):
         self.ttl, self.at, self.data, self.lock = ttl, 0, None, threading.Lock()
@@ -488,6 +547,8 @@ def serve(bind, port):
             path = self.path.split('?')[0]
             if path == '/health':
                 body, kind = b'ok\n', 'text/plain'
+            elif path == "/gpu":
+                body, kind = scheduler().encode(), "text/html; charset=utf-8"
             elif path == '/api.json':
                 body, kind = json.dumps(cache.get()).encode(), 'application/json'
             elif path == '/':

@@ -667,3 +667,29 @@ The packages are installed only inside the sandboxed resolver and appear in the 
 factory config (`ops/factory/modes.py`); hosted masters (hybrid) wait for unit 26d. The source repository is only
 read, except for that dependency commit (refused when its manifest has uncommitted edits); the result is branch
 `gflo/queue` of the last round's integration clone (record `integration`). On the rig run it under a factory lease (`gpu-lease run --class factory --`).
+
+### GPU scheduling health
+
+The Factory page links to `/gpu`. Queue order follows lease priority, with parked jobs shown last. The event log
+records queue, handover, idle, resume, release and reap transitions from updated clients. Grant percentiles cover
+completed queue waits in the last 2,000 transitions. A release only ends a lease. Check the owning runner's task
+results for completion. Older clients may omit transitions until their next restart.
+
+On either native Linux or WSL2, use the same Linux user, Python 3.10+, local filesystem with flock, procfs and
+CLOCK_BOOTTIME. Install from a committed checkout on the controller with `ops/gpu/install.sh`,
+`ops/factory/flow_install.sh` and `ops/gpu/monitor_install.sh`. Set GFLO_RIG for both SSH installers and
+GFLO_FLOW_BIND to the private mesh IP when moving hosts. Also set GFLO_RIG in the controller user's
+`~/.config/gflo/gpu-monitor.env` for the timer. The controller needs user systemd with linger, SSH and the
+existing ntfy token. GFLO_NTFY_URL, GFLO_NTFY_TOPIC, GFLO_NTFY_TOKEN_FILE and GFLO_GPU_URL override defaults.
+The rig needs the existing gflo.prom collector every 30 seconds. Check that nvidia-smi works in the collector's
+PATH after migration. No GPU device path or WSL command is required by the scheduler.
+
+The controller samples every 30 seconds. Amber means runnable demand, GPU below 10% and unchanged observed
+decode, prompt and output counters. Five minutes with the same quiet holder and phase raises a warning.
+A runnable wait of 30 minutes raises a separate warning. Missing utilization or a sample gap over 90 seconds
+invalidates continuity. Five minutes of monitor failures or missing readings also notifies the owner.
+Check `systemctl --user status gflo-gpu-monitor.timer` and `journalctl --user -u gflo-gpu-monitor` on the
+controller. On the rig inspect `gpu-lease status`, `~/.local/state/gpu-lease/events.jsonl` (one 2 MB rotation)
+and the worker's own log. Low utilization cannot prove a deadlock or identify the GPU consumer. Never revoke
+a live lease based on silence alone. Skills Lab terminates only its own relay on shell exit after Harbor,
+allowing two seconds for TERM before KILL. Hosted calls and Harbor setup mark the lease idle for lending.

@@ -101,6 +101,44 @@ class Gpu:
         self.file = self.root / 'state.json'
         self.clock, self.alive, self.hook, self.starts = clock, alive, hook, starts
 
+    @staticmethod
+    def _phases(state):
+        for entry in state['waiting']:
+            yield entry, 'parked' if entry.get('idle') else 'queued'
+        holder = state['holder']
+        if holder:
+            yield holder, 'idle' if holder.get('idle') else 'borrowed' if holder.get('loan') else 'held'
+            for entry in holder['nested']:
+                yield entry, 'nested'
+
+    def _transitions(self, previous, reaped, state):
+        """Only changes of phase. Polls and TTL renewals are deliberately silent."""
+        events = []
+        now = self.clock()
+        for entry, phase in self._phases(state):
+            lid = entry['id']
+            old, since, _ = previous.pop(lid, (None, now, None))
+            if phase != old:
+                entry['phase_since'] = now
+                events.append((entry, old, phase, since))
+        for lid, (old, since, entry) in previous.items():
+            events.append((entry, old, 'reaped' if lid in reaped else 'released', since))
+        return [dict(at=int(time.time()), id=e['id'], name=e['name'][:120], cls=e['cls'],
+                     prior=old, phase=phase, seconds=round(max(0, now - since), 2))
+                for e, old, phase, since in events]
+
+    def _record(self, events):
+        # Serialized by state.lock. A full history volume must never undo a grant.
+        path = self.root / 'events.jsonl'
+        try:
+            if path.exists() and path.stat().st_size >= 2_000_000:
+                path.replace(self.root / 'events.previous')
+            with path.open('a') as log:
+                for event in events:
+                    log.write(json.dumps(event) + '\n')
+        except OSError as exc:
+            say(f'cannot append scheduler history: {exc}')
+
     @contextlib.contextmanager
     def _state(self):
         with open(self.root / 'state.lock', 'a') as lock:
@@ -113,13 +151,19 @@ class Gpu:
             state.setdefault('waiting', [])
             state.update(clock='boottime', boot=self.boot)
             self._from_wall(state)
+            previous = {e["id"]: (phase, e.get("phase_since", self.clock()), e)
+                        for e, phase in self._phases(state)}
             self._reap(state)
+            reaped = previous.keys() - {e["id"] for e, _ in self._phases(state)}
             yield state
+            events = self._transitions(previous, reaped, state)
             after = json.dumps(state, indent=2)
             if after != before:  # read-only calls (status, should_yield, known) write nothing
                 tmp = self.file.with_suffix('.tmp')
                 tmp.write_text(after)
                 tmp.replace(self.file)
+                if events:
+                    self._record(events)
 
     def _from_wall(self, state):
         """Times an older copy wrote with the wall clock (the old format, or a process of an older copy still running

@@ -138,6 +138,15 @@ class Flow(unittest.TestCase):
             self.assertNotIn(secret, page)
             self.assertNotIn(secret, json.dumps(data))
 
+    def test_gpu_events_escape_names_and_count_only_grants(self):
+        event = dict(at=self.now, name="<script>", cls="batch", prior="queued", phase="held", seconds=17)
+        write(self.home / "lease/events.jsonl", json.dumps(event) + "\n" + json.dumps(dict(event, phase="released", seconds=41)))
+        page = self.flow.scheduler()
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script>", page)
+        self.assertEqual(page.count("17.0s"), 3)
+        self.assertNotIn("41.0s", page)
+
     def test_the_server_answers_health_page_and_data_and_nothing_else(self):
         from http.server import ThreadingHTTPServer
         server = []
@@ -160,6 +169,9 @@ class Flow(unittest.TestCase):
         page = urllib.request.urlopen(base + '/')
         self.assertIn("default-src 'none'", page.headers['Content-Security-Policy'])
         self.assertIn('o/my-app#3', page.read().decode())
+        self.assertIn("Scheduler sample missing", urllib.request.urlopen(base + "/gpu").read().decode())
+        self.assertIn("GPU utilization · unavailable", self.flow.scheduler())
+        self.assertEqual(self.flow.scheduler().count('class="big">—'), 3)
         self.assertIn('requests', json.loads(urllib.request.urlopen(base + '/api.json').read()))
         with self.assertRaises(urllib.error.HTTPError):
             urllib.request.urlopen(base + '/../etc/passwd')

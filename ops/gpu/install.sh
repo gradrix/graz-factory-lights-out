@@ -13,7 +13,8 @@ if [ "${GPU_LEASE_INSTALL_BUSY:-0}" != 1 ] && ssh -o BatchMode=yes "$RIG" '[ -x 
     jq -e '[.holder, .waiting[]?] | map(select(. != null and .ttl)) | length > 0' >/dev/null; then
   echo "a ttl lease (the image service) is held or awaited: install when no image is being made" >&2; exit 75
 fi
-git -C "$REPO" archive HEAD ops/gpu/lease.py | ssh -o BatchMode=yes "$RIG" \
+git -C "$REPO" archive HEAD ops/gpu/lease.py ops/gpu/watch.py | ssh -o BatchMode=yes "$RIG" \
   "mkdir -p ~/gflo-gpu/$sha ~/.local/bin && tar -x -C ~/gflo-gpu/$sha && chmod +x ~/gflo-gpu/$sha/ops/gpu/lease.py &&
+   ln -sfn ~/gflo-gpu/$sha/ops/gpu/watch.py ~/.local/bin/gpu-watch &&
    ln -sfn ~/gflo-gpu/$sha/ops/gpu/lease.py ~/.local/bin/gpu-lease && ~/.local/bin/gpu-lease status >/dev/null &&
    echo \"gpu-lease $sha installed\""

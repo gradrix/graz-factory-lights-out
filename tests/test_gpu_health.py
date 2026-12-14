@@ -1,0 +1,80 @@
+import json
+import os
+from pathlib import Path
+import sys
+import subprocess
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ops/gpu'))
+import lease
+import watch
+
+
+class Health(unittest.TestCase):
+    def test_history_skips_polling_tracks_wait_and_reaping(self):
+        with tempfile.TemporaryDirectory() as root:
+            clock = [100]
+            gpu = lease.Gpu(root, clock=lambda: clock[0])
+            log = Path(root) / 'events.jsonl'
+            lid = gpu.request('job', ttl=20)
+            clock[0] += 3
+            self.assertTrue(gpu.try_grant(lid))
+            gpu.renew(lid)
+            gpu.status()
+            gpu.idle(lid)
+            clock[0] += 25
+            self.assertIsNone(gpu.status()['holder'])
+            events = list(map(json.loads, log.read_text().splitlines()))
+            self.assertEqual([e['phase'] for e in events], ['queued', 'held', 'idle', 'reaped'])
+            self.assertEqual(events[1]['seconds'], 3)
+            log.unlink()
+            log.mkdir()
+            gpu.release(gpu.request('history unavailable', pid=os.getpid()))
+            self.assertEqual(gpu.status()['waiting'], [])
+
+    def test_watchdog(self):
+        holder = dict(id='a', cls='batch', name='first', ts=50)
+        waiter = dict(holder, id='b')
+        state = dict(holder=holder, waiting=[waiter])
+        metrics = {'gflo_gpu{field="utilization_percent"}': 0}
+        report = {}
+        for t in range(100, 401, 30):
+            report = watch.observe(state, report, metrics, t, t, 'boot')
+        self.assertIn('Runnable', report['alarm'])
+        for changes in [{'gflo_llm_n_decode_total': 1}, {'gflo_gpu{field="utilization_percent"}': 75}]:
+            self.assertFalse(watch.observe(state, report, metrics | changes, 430, 430, 'boot')['alarm'])
+        self.assertIn('stale', watch.observe(state, report, {}, 430, 430, 'boot')['alarm'])
+        self.assertFalse(watch.observe(state, report, metrics, 430, 430, 'reboot')['alarm'])
+        self.assertFalse(watch.observe(state, report, metrics, 600, 600, 'boot')['alarm'])
+        waiter['idle'] = 401
+        self.assertFalse(watch.observe(state, report, metrics, 430, 430, 'boot')['alarm'])
+
+    def test_quiet_time_starts_with_demand_and_long_wait_survives_missing_metrics(self):
+        holder = dict(id='job', cls='batch', name='first', ts=0)
+        state = dict(holder=holder, waiting=[])
+        metrics = {'gflo_gpu{field="utilization_percent"}': 0}
+        report = watch.observe(state, {}, metrics, 0, 0, 'boot')
+        state['waiting'].append(dict(holder, id='other', ts=30))
+        for t in range(30, 301, 30):
+            report = watch.observe(state, report, metrics, t, t, 'boot')
+        self.assertEqual(report['seconds'], 270)
+        self.assertFalse(report['alarm'])
+        alarm = watch.observe(state, report, {}, 1830, 1830, 'boot')['alarm']
+        self.assertIn('30 minutes', alarm)
+        self.assertIn('stale', alarm)
+
+    def test_recovery_resets_missing_telemetry_debounce(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, body in [('date', 'echo "$T"'), ('ssh', 'echo "$A"'), ('curl', 'echo "$T" >> "$HOME/out"')]:
+                stub = root / name
+                stub.write_text('#!/bin/bash\n' + body + '\n')
+                stub.chmod(0o700)
+            for t in (0, 299, 300, 330, 360):
+                alarm = 'Runnable work waiting' if t == 330 else 'GPU metrics missing'
+                env = dict(os.environ, HOME=tmp, PATH=tmp + ':' + os.environ['PATH'], XDG_STATE_HOME=tmp,
+                           GFLO_NTFY_TOKEN_FILE='/dev/null', T=str(t), A=alarm)
+                subprocess.run(['bash', 'ops/gpu/monitor.sh'], check=True, env=env,
+                               cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            self.assertEqual((root / 'out').read_text().splitlines(), ['300', '330'])

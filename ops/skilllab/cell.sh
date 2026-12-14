@@ -84,6 +84,10 @@ inner() {
   sleep 1
   # our own relay must be the one answering: a leftover one on the port would take the calls (2026-12-14)
   kill -0 "$relay" 2>/dev/null || { echo "relay did not start (port $port taken?), see relay.log" >> "$out/harbor.log"; return 70; }
+  # Harbor builds the environment first. The relay reacquires at its first local call.
+  if [[ -n ${GPU_LEASE_ID:-} ]]; then
+    "${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}" checkpoint --no-wait || return 75
+  fi
   PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "openai/$model" \
     --base-url "http://172.17.0.1:$port/v1" --api-key-name SKILLS_KEY --ak model_api=openai-completions \
     --ak context_window=131072 --effort "$effort" --timeout-multiplier "$tmul" \
@@ -120,7 +124,7 @@ inner() {
 export -f inner; export CODE LAB out port model effort k suite tmul arm
 # arrays do not cross `bash -c`: pass them as newline lists and rebuild them there
 export SKILLS EXTRA; SKILLS=$(printf '%s\n' "${skills[@]}"); EXTRA=$(printf '%s\n' "${extra[@]}")
-GPU_LEASE_BIN=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}
+export GPU_LEASE_BIN=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}
 rc=0
 while read -r TASK; do
   [ -n "$TASK" ] || continue

@@ -12,6 +12,7 @@ import tempfile
 import uuid
 
 from .budget import Budget
+from . import gpu_turn
 
 LAUNCHER = Path(__file__).resolve().parents[1] / 'ops/factory/hosted_call.sh'
 
@@ -25,6 +26,7 @@ def launch(prompt, workspace, out, *, model, reasoning='medium', timeout=300, re
     command = [str(LAUNCHER), str(Path(workspace).resolve()), str(out), str(prompt_file),
                model.removeprefix('codex:'), reasoning, str(max(1, int(timeout))),
                'ro' if readonly else 'rw', image, str(dependencies or '')]
+    gpu_turn.step_aside()  # Hosted inference uses no local GPU. Local calls rejoin at their safe point.
     process = subprocess.Popen(command, start_new_session=True)
     previous_term = signal.getsignal(signal.SIGTERM)
     def interrupted(signum, frame):

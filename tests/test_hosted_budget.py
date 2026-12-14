@@ -199,6 +199,14 @@ class BudgetTests(unittest.TestCase):
             client.request('/v1/chat/completions', {'model':'local-qa', 'messages':[]})
             self.assertEqual(local.call_args.args[1]['model'], 'local-qa')
 
+    def test_hosted_launch_marks_cpu_phase_before_start(self):
+        from gflo import hosted
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch.object(hosted.gpu_turn, "step_aside") as idle:
+            with patch.object(hosted.subprocess, "Popen", side_effect=OSError), self.assertRaises(OSError):
+                hosted.launch("hello", tmp, tmp, model="codex:test")
+            idle.assert_called_once_with()
+
     def test_deadline_terminates_hosted_launcher_and_runs_cleanup(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

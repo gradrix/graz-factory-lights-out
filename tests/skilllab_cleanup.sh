@@ -9,6 +9,8 @@ export PATH="$tmp/.local/bin:$PATH"
 echo example > "$tmp/tasks"
 cat > "$tmp/lease" <<'STUB'
 #!/bin/bash
+if [[ $1 == checkpoint ]]; then [[ $2 == --no-wait ]] && touch "$HOME/parked"; exit $?; fi
+export GPU_LEASE_ID=fake
 while [[ $1 != -- ]]; do shift; done
 shift
 exec "$@"
@@ -34,3 +36,4 @@ for result in 42 0; do
   if kill -0 "$pid" 2>/dev/null; then echo "relay survived"; exit 1; fi
 done
 test -f "$tmp/out/done/example"
+test -f "$tmp/parked"
