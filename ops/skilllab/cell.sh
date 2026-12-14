@@ -144,6 +144,16 @@ while read -r TASK; do
   rc=$?
   [ "$rc" = 0 ] || break
   touch "$out/done/$TASK"
+  # Public suites pull a large base image per task (SWE-rebench: several GB) and Harbor removes only the image it
+  # built: with the disk under SKILLS_KEEP_FREE_GB free, drop this task's base image (a later arm pulls it again).
+  free=$(df --output=avail -BG "$HOME" | tail -1 | tr -dc 0-9)
+  if [ "${free:-0}" -lt "${SKILLS_KEEP_FREE_GB:-200}" ]; then
+    base=$(awk 'toupper($1) == "FROM" {print $2; exit}' "$suite/$TASK/environment/Dockerfile" 2>/dev/null)
+    case "$base" in
+      ""|mcr.microsoft.com/playwright*) ;;  # our build tasks share one base image: keep it
+      *) docker rmi "$base" > /dev/null 2>&1 && echo "$TASK: removed base image $base (${free} GB free)" >> "$out/harbor.log" ;;
+    esac
+  fi
   rm -f "$out/void/$TASK" "$LAB/state/health-alert"  # a task with model answers again: the setup works
 done < "$tasks"
 python3 "$CODE/ops/skilllab/lab.py" rows "$out/jobs" --arm "$arm" --calls "$out/calls.jsonl" > "$out/rows.jsonl"
