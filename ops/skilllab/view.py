@@ -49,8 +49,9 @@ def cells(lab_dir=None):
         meta = read_json(cell_json, {})
         rows = read_rows(d / 'rows.jsonl')
         log = (d / 'harbor.log').read_text(errors='replace') if (d / 'harbor.log').exists() else ''
-        done = 'cell ' in log and ' rows' in log.splitlines()[-1] if log.strip() else False
-        trials = len(list((d / 'jobs').glob('*/*/result.json')))
+        last = log.rstrip().splitlines()[-1] if log.strip() else ''
+        done = last.startswith('cell ') and ' exit 0, ' in last
+        trials = sum(1 for p in (d / 'jobs').rglob('result.json') if (p.parent / 'trial.log').exists())
         out.append({'cell': d.name, 'arm': meta.get('arm'), 'tasks_file': meta.get('tasks'), 'k': meta.get('k'),
                     'model': meta.get('model'), 'code': meta.get('code'), 'started': meta.get('started'),
                     'done': done, 'trials_done': trials, 'rows': rows})
@@ -60,6 +61,8 @@ def cells(lab_dir=None):
 def experiments(all_cells):
     by_list = {}
     for c in all_cells:
+        if '-screen-' in c['cell']:
+            continue  # exploration screens are compared with their skill, shown under the exploration
         by_list.setdefault((c['tasks_file'], c['model']), []).append(c)
     out = []
     for (tasks_file, model), group in by_list.items():
@@ -71,6 +74,15 @@ def experiments(all_cells):
                     'base': next(({'trials': len(c['rows'])} for c in group if c['arm'] == 'none'), None),
                     'noise': lab.noise_floor(rows, 'none'),
                     'arms': [lab.compare(rows, arm) for arm in arms]})
+    return out
+
+
+def explorations(lab_dir=None):
+    out = []
+    for path in sorted(((lab_dir or LAB) / 'experiments').glob('*.json')):
+        x = read_json(path, {}) or {}
+        if x.get('kind') == 'explore':
+            out.append(x)
     return out
 
 
@@ -87,7 +99,7 @@ def data():
     all_cells = cells()
     return {'at': time.strftime('%Y-%m-%d %H:%M'), 'lease': lease(), 'experiments': experiments(all_cells),
             'cells': [{k: v for k, v in c.items() if k != 'rows'} | {'rows': len(c['rows'])} for c in all_cells],
-            'promotions': read_rows(LAB / 'promotions.jsonl')}
+            'promotions': read_rows(LAB / 'promotions.jsonl'), 'explorations': explorations()}
 
 
 def e(value):
@@ -120,6 +132,84 @@ def interval_bar(m, noise):
             f'<circle cx="{x(m["diff"]):.1f}" cy="7" r="3.5" class="pt"/></svg>')
 
 
+def _unit_key(unit):
+    return [int(n) for n in unit[1:].split('.')] + ([0] if unit.startswith('i') else [])
+
+
+def unit_reading(u):
+    """What the screen says about one part of the text; the effect is the score with the part minus without it."""
+    if u.get('diff') is None:
+        return 'flat', 'no data'
+    beyond = u.get('noise') is not None and abs(u['diff']) > u['noise']
+    if u.get('p_above_0', 0.5) >= 0.8 and beyond:
+        return 'bad', 'better without it'
+    if u.get('p_above_0', 0.5) <= 0.2 and beyond:
+        return 'good', 'carries weight'
+    return 'flat', 'no clear effect'
+
+
+STAGE_TEXT = {'deps': 'waiting for the base runs of the skill and of no skill', 'items': 'removing one item at a time',
+              'sentences': 'removing one sentence at a time', 'prune': 'trying the text without the parts it is better without',
+              'confirm': 'confirming the best text on all search tasks, then held-out', 'done': 'finished'}
+
+
+def exploration(x):
+    stage = x.get('stage', '')
+    stage_text = STAGE_TEXT.get(stage) or (f'rewrites by the model, round {stage[len("rewrite"):]}' if stage.startswith('rewrite') else stage)
+    res = x.get('results') or {}
+    units = res.get('units') or {}
+    pending = {a.split('~-', 1)[1] for a in x.get('pending', []) if '~-' in a}
+    noise = next((u.get('noise') for u in units.values() if u.get('noise') is not None), None)
+    out = [f'<h2>Exploring {e(x.get("skill"))}</h2><p class="muted">Now: {e(stage_text)} · {len(x.get("screen") or [])} screening '
+           f'tasks × {x.get("k")} runs per variant · base runs from {e(x.get("base"))}'
+           + (f' · skill noise ±{noise:.3f}' if noise is not None else '') + '</p>']
+    shown = sorted(set(units) | pending, key=_unit_key)
+    if shown:
+        out.append('<div class="wrap"><table><thead><tr><th>Part</th><th>Text</th><th>What it does</th>'
+                   '<th>Score with it − without, 90% interval'
+                   f'<div class="scale"><span>−{AXIS}</span><span>0</span><span>+{AXIS}</span></div></th>'
+                   '<th class="n">Δ score</th><th class="n hide-s">Δ turns</th><th class="n hide-s">Δ tokens in</th></tr></thead><tbody>')
+        for unit in shown:
+            text = (x.get('units') or {}).get(unit, '').replace('**', '')
+            short = text if len(text) <= 110 else text[:107] + '…'
+            u = units.get(unit)
+            indent = ' class="sub"' if unit.startswith('s') else ''
+            if not u:
+                out.append(f'<tr><td{indent}>{e(unit)}</td><td title="{e(text)}">{e(short)}</td><td class="muted">queued</td>'
+                           '<td></td><td></td><td class="hide-s"></td><td class="hide-s"></td></tr>')
+                continue
+            cls, reading = unit_reading(u)
+            # the variant ran without the part: the part's effect is the negated difference
+            m = None if u.get('diff') is None else {'diff': -u['diff'], 'low90': -u['high90'], 'high90': -u['low90']}
+            share = u.get('cost_share') or {}
+            pct = lambda v: '–' if v is None else f'{-v:+.0%}'
+            out.append(f'<tr><td{indent}>{e(unit)}</td><td title="{e(text)}">{e(short)}</td><td class="{cls} nw">{e(reading)}</td>'
+                       f'<td>{interval_bar(m, {"halfwidth": u.get("noise") or 0})}</td><td class="n">{_num(m and m["diff"])}</td>'
+                       f'<td class="n hide-s">{pct(share.get("turns"))}</td><td class="n hide-s">{pct(share.get("tokens_in"))}</td></tr>')
+        out.append('</tbody></table></div>')
+    if res.get('pruned'):
+        p = res['pruned']
+        out.append(f'<p>Without {e(", ".join(p.get("removed", [])))}: {_num(p.get("diff"))} against the full text '
+                   f'(p above 0 {p.get("p_above_0")}).</p>')
+    rewrites = res.get('rewrites') or []
+    if rewrites:
+        out.append('<div class="wrap"><table><thead><tr><th>Rewrite</th><th>Round</th><th class="n">Δ vs its parent</th>'
+                   '<th class="n">Δ vs original</th><th class="n hide-s">Δ vs no skill</th><th>Outcome</th></tr></thead><tbody>')
+        for w in rewrites:
+            if 'arm' not in w:
+                out.append(f'<tr><td class="muted" colspan="6">round {w.get("generation")}: {e(w.get("note", ""))}</td></tr>')
+                continue
+            won = w['arm'] == x.get('parent') or any(w['arm'] == v.get('parent') for v in rewrites if 'parent' in v)
+            out.append(f'<tr><td>{e(w["arm"].split("~")[-1])}</td><td>{w.get("generation")}</td><td class="n">{_num(w.get("diff"))}</td>'
+                       f'<td class="n">{_num(w.get("vs_original"))}</td><td class="n hide-s">{_num(w.get("vs_none"))}</td>'
+                       f'<td class="{"good" if won else "flat"}">{"kept" if won else "dropped"}</td></tr>')
+        out.append('</tbody></table></div>')
+    best = x.get('parent')
+    if best and best != x.get('skill') and (x.get('variants') or {}).get(best):
+        out.append(f'<details><summary>Best text so far ({e(best.split("~")[-1])})</summary><pre>{e(x["variants"][best])}</pre></details>')
+    return ''.join(out)
+
+
 AXIS = 0.3  # the score-difference axis of the bars: -0.3 .. +0.3
 
 VERDICT_CLASS = {'helps': 'good', 'hurts': 'bad', 'no evidence': 'flat'}
@@ -141,7 +231,7 @@ p{{margin:4px 0 10px}} .muted{{color:var(--muted)}}
 table{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}
 th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle}}
 th{{font-weight:600;font-size:13px;color:var(--muted)}} td.n{{text-align:right}}
-.good{{color:var(--good);font-weight:600}} .bad{{color:var(--bad);font-weight:600}} .flat{{color:var(--flat)}}
+.good{{color:var(--good);font-weight:600}} .bad{{color:var(--bad);font-weight:600}} .flat{{color:var(--flat)}} td.nw{{white-space:nowrap}} td.sub{{padding-left:1.6em;color:var(--muted)}} pre{{white-space:pre-wrap;font-size:13px;background:var(--line);padding:.8em;border-radius:6px}} details{{margin:.6em 0 1em}} summary{{cursor:pointer}}
 svg.bar{{width:200px;height:14px;display:block}} .scale{{display:flex;justify-content:space-between;width:200px;font-size:11px;font-weight:400}}
 .wrap{{overflow-x:auto}} .noise{{fill:var(--noise)}} .zero{{stroke:var(--muted);stroke-width:.6}}
 .ci{{stroke:var(--ci);stroke-width:2.5}} .pt{{fill:var(--ci)}}
@@ -176,6 +266,8 @@ no-skill arm; a skill counts as helping only when its paired gain clears zero an
                          f'<td>{interval_bar(score, noise)}</td><td class="n">{_num((score or {}).get("diff"))}</td>'
                          f'<td class="n">{opened}</td>{cost}</tr>')
         parts.append('</tbody></table></div>')
+    for x in d.get('explorations', []):
+        parts.append(exploration(x))
     parts.append('<h2>Published skills</h2>')
     if d['promotions']:
         parts.append('<table><thead><tr><th>Skill</th><th>When</th><th>Held-out gain</th></tr></thead><tbody>' + ''.join(

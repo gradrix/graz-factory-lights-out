@@ -61,3 +61,27 @@ class View(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Exploration(unittest.TestCase):
+    def test_parts_show_what_they_do_queued_parts_and_rewrites(self):
+        e = lambda diff, p: {'diff': diff, 'low90': diff - 0.05, 'high90': diff + 0.05, 'p_above_0': p, 'noise': 0.03,
+                             'cost_share': {'turns': 0.1, 'tokens_in': -0.2}}
+        x = {'name': 'ex', 'kind': 'explore', 'skill': 'waydriver-lite', 'base': 'search24', 'k': 3,
+             'stage': 'rewrite1', 'screen': ['t'] * 12, 'parent': 'waydriver-lite~p',
+             'units': {'i1': 'Read <everything>.', 'i2': 'Check each step.', 's2.1': 'Check.', 'i3': 'Stop.'},
+             'pending': ['waydriver-lite~-s2.1'],
+             'variants': {'waydriver-lite~p': '1. Read.'},
+             'results': {'units': {'i1': e(-0.2, 0.0), 'i2': e(0.15, 0.95), 'i3': e(0.01, 0.6)},
+                         'pruned': dict(e(0.15, 0.9), removed=['i2']),
+                         'rewrites': [{'generation': 1, 'parent': 'waydriver-lite~p', 'note': 'no usable proposal in 6 attempts'}]}}
+        page = view.exploration(x)
+        self.assertIn('Exploring waydriver-lite', page)
+        self.assertIn('Read &lt;everything&gt;.', page)
+        self.assertIn('class="good nw">carries weight', page)     # removing i1 lowered the score by 0.2
+        self.assertIn('class="bad nw">better without it', page)   # removing i2 raised it beyond noise
+        self.assertIn('class="flat nw">no clear effect', page)
+        self.assertIn('>queued<', page)                          # s2.1 is still running
+        self.assertIn('+0.200', page)                            # i1's effect shown as with − without
+        self.assertIn('no usable proposal in 6 attempts', page)
+        self.assertIn('Best text so far (p)', page)

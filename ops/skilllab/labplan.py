@@ -32,9 +32,12 @@ def cell_dir(lab_dir, exp, split, arm):
 
 
 def finished(d):
-    log = d / 'harbor.log'
-    return (d / 'rows.jsonl').exists() and log.exists() and log.read_text().rstrip().splitlines()[-1:] != [] and \
-        log.read_text().rstrip().splitlines()[-1].startswith('cell ')
+    """A cell is finished when its rows are written and its log ends with a clean "cell ARM exit 0, N rows"."""
+    log = Path(d) / 'harbor.log'
+    if not ((Path(d) / 'rows.jsonl').exists() and log.exists()):
+        return False
+    lines = log.read_text().rstrip().splitlines()
+    return bool(lines) and lines[-1].startswith('cell ') and ' exit 0, ' in lines[-1]
 
 
 def rows_of(lab_dir, exp, split, arms):
@@ -45,24 +48,42 @@ def rows_of(lab_dir, exp, split, arms):
 
 
 def save(lab_dir, x):
+    import time
+    x.setdefault('created', time.time())
     path = Path(lab_dir) / 'experiments' / f'{x["name"]}.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(x, indent=1))
 
 
+def cell_of(lab_dir, x, split, arm):
+    """The cell directory of an arm: a reused one (x['reuse']['split:arm'], e.g. the base experiment's none) or own."""
+    reused = (x.get('reuse') or {}).get(f'{split}:{arm}')
+    return Path(reused) if reused else cell_dir(lab_dir, x['name'], split, arm)
+
+
+def tasks_file(lab_dir, x, split):
+    return (x.get('lists') or {}).get(split) or str(Path(lab_dir) / 'lists' / f'{x["name"]}-{split}.txt')
+
+
 def next_action(lab_dir, x):
-    """One action for experiment x (mutates x's stage and results; the caller saves it)."""
+    """One action for experiment x (mutates x's stage and results; the caller saves it). The runner carries out one
+    action at a time, so a cell that is not finished when it asks was interrupted: it is issued again and resumes."""
+    if x.get('kind') == 'explore':
+        import skillexplore as explore
+        return explore.next_action(lab_dir, x)
     name, stage = x['name'], x['stage']
     if stage in ('search', 'heldout'):
         arms = ['none'] + (x['arms'] if stage == 'search' else x['winners'])
         for arm in arms:
-            d = cell_dir(lab_dir, name, stage, arm)
-            if not (d / 'cell.json').exists():
-                return {'action': 'cell', 'experiment': name, 'split': stage, 'arm': arm, 'out': str(d),
-                        'tasks': str(Path(lab_dir) / 'lists' / f'{name}-{stage}.txt'), 'n': x['n'], 'k': x['k']}
+            d = cell_of(lab_dir, x, stage, arm)
             if not finished(d):
-                return {'action': 'wait', 'why': f'cell {d.name} running'}
-        rows = rows_of(lab_dir, name, stage, arms)
+                action = {'action': 'cell', 'experiment': name, 'split': stage, 'arm': arm, 'out': str(d),
+                          'tasks': tasks_file(lab_dir, x, stage), 'n': x['n'], 'k': x['k']}
+                skills = (x.get('skills') or {}).get(arm.split('+')[0])
+                return dict(action, skills=skills) if skills else action
+        rows = []
+        for arm in arms:
+            rows += lab._read_rows([cell_of(lab_dir, x, stage, arm) / 'rows.jsonl'])
         results = {arm: lab.compare(rows, arm) for arm in arms if arm != 'none'}
         x.setdefault('results', {})[stage] = results
         if stage == 'search':
@@ -100,13 +121,36 @@ def next_action(lab_dir, x):
             'promotion': x.get('promotion', {})}
 
 
-def current(lab_dir):
-    """The oldest experiment not done, or None."""
-    for path in sorted((Path(lab_dir) / 'experiments').glob('*.json'), key=lambda p: p.stat().st_mtime):
+def pending(lab_dir):
+    """Experiments not done: highest priority first, then oldest."""
+    found = []
+    for path in (Path(lab_dir) / 'experiments').glob('*.json'):
         x = json.loads(path.read_text())
         if x['stage'] != 'done':
-            return x
-    return None
+            found.append((-x.get('priority', 0), x.get('created', path.stat().st_mtime), x['name'], x))
+    return [x for *_, x in sorted(found, key=lambda f: f[:3])]
+
+
+def current(lab_dir):
+    """The first experiment not done (by priority, then age), or None."""
+    xs = pending(lab_dir)
+    return xs[0] if xs else None
+
+
+def next_overall(lab_dir):
+    """The first action of the highest-priority experiment that can act; a blocked one (waiting for another
+    experiment's cells) lets the next one run."""
+    blocked = []
+    for x in pending(lab_dir):
+        action = next_action(lab_dir, x)
+        save(lab_dir, x)
+        if action['action'] == 'blocked':
+            blocked.append(action['why'])
+            continue
+        if action['action'] == 'done':
+            continue
+        return action
+    return {'action': 'idle', 'blocked': blocked}
 
 
 def new(lab_dir, name, arms, n=24, k=3, suite=None):
@@ -130,8 +174,12 @@ def do_promote(lab_dir, x, arm, repo, terms=(), push=False, code=''):
     j = judge_mod.compare([e for e in judged if e.get('judge') is not None], arm) if judged else None
     if j and j.get('diff') is None:
         j = None
-    dirs = json.loads((Path(__file__).resolve().parent / 'arms.json').read_text())['arms'][arm.split('+')[0]]
     ops = Path(__file__).resolve().parents[1]
+    variant = (x.get('skills') or {}).get(arm.split('+')[0])
+    if variant:  # an explored text: the skill directories under LAB/variants/<arm>/
+        dirs = [str(p) for p in sorted(Path(variant).iterdir()) if (p / 'SKILL.md').exists()]
+    else:
+        dirs = json.loads((Path(__file__).resolve().parent / 'arms.json').read_text())['arms'][arm.split('+')[0]]
     outcomes = {}
     for d in dirs:  # an arm of several skills promotes each of them on the arm's evidence
         ok, notes = promote.promote(ops / d, x['results']['search'][arm], x['results']['heldout'][arm], j, repo,
@@ -161,9 +209,10 @@ def main(argv=None):
     pr.add_argument('--private-terms')
     pr.add_argument('--push', action='store_true')
     pr.add_argument('--code', default='')
+    pr.add_argument('--experiment', required=True)
     a = p.parse_args(argv)
     if a.command == 'promote':
-        x = current(a.lab)
+        x = json.loads((Path(a.lab) / 'experiments' / f'{a.experiment}.json').read_text())
         terms = [s.strip() for s in Path(a.private_terms).read_text().splitlines() if s.strip()] if a.private_terms else []
         print(json.dumps(do_promote(a.lab, x, a.arm, a.repo, terms, a.push, a.code)))
         save(a.lab, x)
@@ -171,13 +220,7 @@ def main(argv=None):
     if a.command == 'new':
         print(json.dumps(new(a.lab, a.name, a.arms.split(','), a.n, a.k)))
         return
-    x = current(a.lab)
-    if x is None:
-        print(json.dumps({'action': 'idle'}))
-        return
-    action = next_action(a.lab, x)
-    save(a.lab, x)
-    print(json.dumps(action))
+    print(json.dumps(next_overall(a.lab)))
 
 
 if __name__ == '__main__':

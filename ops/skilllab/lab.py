@@ -118,6 +118,11 @@ def row_of(trial_dir, arm, calls=()):
     }
 
 
+def job_dirs(root):
+    """Harbor job directories under root (each has a job.log): one per cell (older layout) or one per task."""
+    return sorted(p.parent for p in Path(root).rglob('job.log'))
+
+
 def rows(job_dir, arm, calls=()):
     return [row_of(d, arm, calls) for d in sorted(Path(job_dir).iterdir()) if (d / 'result.json').exists()]
 
@@ -219,8 +224,9 @@ def main(argv=None):
             print(t['dir'])  # Harbor matches a local suite's tasks by directory name
     elif args.command == 'rows':
         calls = _read_rows([args.calls]) if args.calls and Path(args.calls).exists() else []
-        for row in rows(args.job_dir, args.arm, calls):
-            print(json.dumps(row))
+        for job in job_dirs(args.job_dir) or [Path(args.job_dir)]:  # a cell's jobs root, or one job directory
+            for row in rows(job, args.arm, calls):
+                print(json.dumps(row))
     else:
         print(json.dumps(compare(_read_rows(args.rows), args.arm, args.base), indent=1))
 

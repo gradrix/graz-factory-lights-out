@@ -112,7 +112,8 @@ def grade(job_dirs, suite, rows, out, model='codex:gpt-6.1-sol', limit=200, laun
         launch = hosted_launch
     arm_of = {r['trial']: r for r in rows}
     done = {r['trial'] for r in lab._read_rows([out])} if Path(out).exists() else set()
-    trials = [t for d in job_dirs for t in sorted(Path(d).iterdir()) if (t / 'result.json').exists()]
+    jobs = [j for d in job_dirs for j in (lab.job_dirs(d) or [Path(d)])]  # a cell's jobs root or a job directory
+    trials = [t for d in jobs for t in sorted(Path(d).iterdir()) if t.is_dir() and (t / 'result.json').exists()]
     random.Random(seed).shuffle(trials)  # arms interleaved: a drift of the judge does not hit one arm
     calls = graded = 0
     for trial in trials:

@@ -101,13 +101,14 @@ class Stages(unittest.TestCase):
             self.assertEqual(plan.next_action(lab, x)['action'], 'judge')
             plan.save(lab, x)
 
-    def test_a_running_cell_makes_it_wait(self):
+    def test_an_interrupted_cell_is_issued_again_to_resume(self):
         lab = experiment(['a'])
         x = plan.current(lab)
         first = plan.next_action(lab, x)
         Path(first['out']).mkdir(parents=True)
         Path(first['out'], 'cell.json').write_text('{}')
-        self.assertEqual(plan.next_action(lab, x)['action'], 'wait')
+        again = plan.next_action(lab, x)  # the runner does one action at a time: unfinished means interrupted
+        self.assertEqual((again['action'], again['out']), ('cell', first['out']))
 
     def test_the_judge_is_retried_at_most_three_times_then_promotion_decides(self):
         lab = experiment(['good'])

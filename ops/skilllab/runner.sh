@@ -20,8 +20,17 @@ while [ ! -e "$LAB/STOP" ]; do
   case $kind in
     cell)
       log "cell $(jq -c '{split, arm, out}' <<<"$action")"
+      skills=(); [ "$(jq -r '.skills // ""' <<<"$action")" ] && skills=(--skills "$(jq -r .skills <<<"$action")")
       bash "$CODE/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
-        --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" >> "$LAB/runner.log" 2>&1
+        --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" "${skills[@]}" >> "$LAB/runner.log" 2>&1 ||
+        { log "cell stopped (exit $?); it resumes after a pause"; sleep 300; }
+      ;;
+    propose)
+      log "propose $(jq -c '{experiment, generation}' <<<"$action")"
+      cls=$(SKILLS_CLASS= bash -c "source <(sed -n '/^lease_class()/,/^}/p' '$CODE/ops/skilllab/cell.sh'); lease_class")
+      "${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}" run --name "skills:propose" --class "${cls:-batch}" -- \
+        $PY/skillexplore.py --lab "$LAB" propose --experiment "$(jq -r .experiment <<<"$action")" >> "$LAB/runner.log" 2>&1 ||
+        { log "propose failed; retry after a pause"; sleep 600; }
       ;;
     judge)
       auth=$LAB/state/hosted-auth.json
@@ -30,7 +39,7 @@ while [ ! -e "$LAB/STOP" ]; do
       fi
       rm -f "$LAB/state/needs-auth"
       log "judge $(jq -c '{experiment, arms}' <<<"$action")"
-      jobs=(); while read -r j; do for d in "$j"/*/; do [ -d "$d" ] && jobs+=("$d"); done; done < <(jq -r '.jobs[]' <<<"$action")
+      mapfile -t jobs < <(jq -r '.jobs[]' <<<"$action")  # cells' jobs roots; judge.py finds the job directories
       mapfile -t rows < <(jq -r '.rows[]' <<<"$action")
       ( cd "$CODE" && GFLO_CODEX_AUTH=$auth PATH=$HOME/.local/share/gflo/codex/0.177.3/bin:$PATH \
           $PY/judge.py grade "${jobs[@]}" --suite "$LAB/suites/skill2env-lite" --rows "${rows[@]}" \
@@ -42,16 +51,16 @@ while [ ! -e "$LAB/STOP" ]; do
       date -Is >> "$(jq -r .rounds <<<"$action")"  # a round the judge really ran (labplan.py allows three)
       ;;
     promote)
-      arm=$(jq -r .arm <<<"$action")
-      log "promote $arm"
+      arm=$(jq -r .arm <<<"$action"); experiment=$(jq -r .experiment <<<"$action")
+      log "promote $arm ($experiment)"
       export GIT_SSH_COMMAND="ssh -i $LAB/state/forgejo-skills -o IdentitiesOnly=yes"
       [ -d "$LAB/skills/.git" ] || git clone -q ssh://git@git.ts.vpn.lmgx.site:2222/gradrix/skills.git "$LAB/skills" >> "$LAB/runner.log" 2>&1
       git -C "$LAB/skills" pull -q --rebase origin main >> "$LAB/runner.log" 2>&1 || true
       git -C "$LAB/skills" config user.name "skills lab"; git -C "$LAB/skills" config user.email "skills-lab@users.noreply.github.com"
-      $PY/labplan.py --lab "$LAB" promote "$arm" --repo "$LAB/skills" --private-terms "$LAB/state/private-terms.txt" \
+      $PY/labplan.py --lab "$LAB" promote "$arm" --experiment "$experiment" --repo "$LAB/skills" --private-terms "$LAB/state/private-terms.txt" \
         --push --code "$(basename "$(readlink -f "$CODE")")" >> "$LAB/runner.log" 2>&1 || log "promote $arm failed"
       ;;
-    *) sleep 600 ;;
+    *) sleep 600 ;;  # idle: nothing to do, or every experiment waits for another one
   esac
 done
 log "runner stop (STOP file)"
