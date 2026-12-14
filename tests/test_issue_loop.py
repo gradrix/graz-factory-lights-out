@@ -99,6 +99,11 @@ case "$last" in
   *actions_log*) cat "$FAKE/cilog" 2>/dev/null ;;
   *checks.txt*) cat > "$FAKE/checks.txt" ;;
   *"/resumes 2>"*) cat "$FAKE/resumes" 2>/dev/null ;;
+  *"hit your usage limit"*) cat "$FAKE/limit_hit" 2>/dev/null ;;
+  *"/limit-at 2>"*) cat "$FAKE/limit-at" 2>/dev/null ;;
+  *"/limit-resumes 2>"*) cat "$FAKE/limit-resumes" 2>/dev/null ;;
+  *"date +%s > "*"/limit-at") date +%s > "$FAKE/limit-at" ;;
+  *"/limit-resumes && rm -f "*) echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/limit-resumes"; rm -f "$FAKE/limit-at" ;;
   *"hosted: ("*) cat "$FAKE/start-profile.json" 2>/dev/null || echo '{}' ;;
   *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
   *factory/loop*) [ -f "$FAKE/rigdown" ] && exit 255; cat >> "$FAKE/shipped" ;;
@@ -851,6 +856,25 @@ class IssueLoop(unittest.TestCase):
         calls = self.run_loop()  # it keeps vanishing: now it counts as a failed attempt
         self.assertEqual(self.kinds(calls, 1), ['retry'])
         self.assertIn('.budget_attempt = "o-lab-1/', next(l for l in self.rig_log().splitlines() if 'budget_file' in l))
+
+    def test_a_build_stopped_by_the_hosted_usage_limit_waits_and_resumes_without_spending_an_attempt(self):
+        # 2026-12-14: Codex's usage limit failed two builds in seconds; each spent an attempt and went to self-healing
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.run_loop()
+        starts = lambda: [l for l in self.rig_log().splitlines() if 'request.py run' in l]
+        self.change({'phase': 'failed', 'error': 'RuntimeError: Hosted execution error: codex exit 1'})
+        (self.fake / 'limit_hit').write_text('engine/planner/plan/call-1/events.jsonl\n')
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 1), [])  # no retry, no stuck note
+        self.assertIn('waiting for the hosted model\'s usage limit (no attempt spent)', self.out)
+        self.assertNotIn('heal.py', self.rig_log())
+        self.assertEqual(len(starts()), 1)
+        (self.fake / 'limit-at').write_text('1000\n')  # long ago: the limit has had time to lift
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls, 1), [])
+        self.assertEqual(len(starts()), 2)
+        self.assertEqual(starts()[-1].split('--out ')[1].split()[0], starts()[0].split('--out ')[1].split()[0])  # the same run
+        self.assertIn('after the hosted model\'s usage limit (1 of', self.out)
 
     def test_the_last_attempt_on_its_own_is_planned_by_the_master_and_planned_locally_when_it_fails(self):
         self.auto_attempts, self.master = '1', '1'

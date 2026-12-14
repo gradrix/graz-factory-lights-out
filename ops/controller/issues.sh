@@ -378,6 +378,8 @@ ci_log() {  # TARGET SINCE_EPOCH: the failing lines of TARGET's CI logs written 
     while read -r f; do sudo cat \"\$f\" | sudo docker run --rm -i alpine sh -c 'apk add -q zstd >/dev/null 2>&1; zstd -dc'; done" 2>/dev/null |
     sed -E 's/^[0-9T:.-]+Z //' | grep -E 'FAILED|ERROR|Error|error:|assert|Traceback| failed| passed' | awk '!seen[$0]++' | tail -30 || true
 }
+LIMIT_WAIT_S=${GFLO_LIMIT_WAIT_S:-1800}  # a build stopped by the hosted model's usage limit waits this long, then resumes
+LIMIT_RESUMES=${GFLO_LIMIT_RESUMES:-8}
 AUTO_ATTEMPTS=${GFLO_AUTO_ATTEMPTS:-2}  # further attempts the factory starts on its own per owner message, before asking
 retries() { jq -r '[.[].kind] as $k | (($k | rindex("owner")) // -1) as $o | [$k[$o + 1:][] | select(. == "retry")] | length' <<<"$1"; }
 autoretry() {  # REPO N COMMENTS WHAT DETAILS: another attempt on its own (owner 2026-12-11: fewer stops, different
@@ -626,6 +628,23 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   status=$(sed -n 1p <<<"$out"); alive=$(sed -n 2p <<<"$out"); record=$(sed -n 3p <<<"$out")
   [ "$(jq -r '.phase // ""' <<<"$status")" = failed ] && outcome=failed || outcome=$(jq -r 'if .phase == "done" then .outcome else "" end' <<<"$status")
   [ -z "$outcome" ] || rig "rm -f -- $dir/hosted-auth.json" >/dev/null 2>&1 || true
+  if [ "$outcome" = failed ] && { grep -qi 'usage limit' <<<"$(jq -r '.error // ""' <<<"$status")" ||
+       [ -n "$(rig "grep -rlis 'hit your usage limit' $dir/engine 2>/dev/null | head -1" 2>/dev/null)" ]; }; then
+    # the hosted model's usage limit (2026-12-14, twice): not the request's fault nor the factory's, so no attempt is spent
+    # and nothing is healed; the same run resumes once the limit has had time to lift (at most LIMIT_RESUMES times)
+    local hit resumes; hit=$(rig "cat $dir/limit-at 2>/dev/null" 2>/dev/null) || hit=""
+    resumes=$(rig "cat $dir/limit-resumes 2>/dev/null" 2>/dev/null) || resumes=""
+    if [ "${resumes:-0}" -lt "$LIMIT_RESUMES" ] 2>/dev/null; then
+      if [ -z "$hit" ]; then rig "date +%s > $dir/limit-at" >/dev/null || true; hit=$(date +%s); fi
+      if [ $(( $(date +%s) - hit )) -lt "$LIMIT_WAIT_S" ]; then
+        log "$repo#$n build $id waiting for the hosted model's usage limit (no attempt spent)"; return 0
+      fi
+      if sha=$(code_on_rig) && rig "echo $((${resumes:-0} + 1)) > $dir/limit-resumes && rm -f $dir/limit-at" &&
+          start_run "$repo" "$n" "$target" "$dir" "$sha"; then
+        log "$repo#$n resumed $id after the hosted model's usage limit ($((${resumes:-0} + 1)) of $LIMIT_RESUMES)"; return 0
+      fi
+    fi
+  fi
   if [ -z "$outcome" ]; then
     [ "$alive" = alive ] && { log "$repo#$n build $id running"; return 0; }
     # gone without an outcome (2026-12-11: the rig's WSL restarted under two builds): the same run carries on where it

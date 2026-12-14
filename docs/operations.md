@@ -250,7 +250,7 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   replayed onto the fresh clone (any conflict: a clean start), listed in `carried.json`, given to the planner as
   `already_done` (plan only what remains), and the change is shown and delivered from before them (`change_base`). An owner message gives a fresh budget. A run
   whose process vanished without an outcome (the rig's WSL restarted under two builds at 21:42) carries on in the same
-  directory, up to `GFLO_RESUMES` (2) times, without spending an attempt.
+  directory, up to `GFLO_RESUMES` (2) times, without spending an attempt. A run that failed on the hosted model's usage limit ("hit your usage limit" in its Codex logs) is neither retried nor healed: it waits `GFLO_LIMIT_WAIT_S` (1800 s) and resumes in the same directory, up to `GFLO_LIMIT_RESUMES` (8) times, without spending an attempt (2026-12-14: the limit failed two builds in seconds).
 - The last attempt on its own is planned by the hybrid master (decision 006, 2026-12-11): before it, the loop runs
   `ops/factory/master_plan.sh` on acer in its own transient unit (`systemd-run`): Codex CLI (`GFLO_MASTER_MODEL`,
   default `gpt-6.1-sol`, medium) reads a read-only checkout of the repository (vault files emptied, secret-looking
