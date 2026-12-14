@@ -23,6 +23,7 @@ from gflo import atoms  # noqa: E402
 import engine  # noqa: E402
 import modes  # noqa: E402
 
+EARLIER_LIMIT = 9000  # characters of earlier attempts in the plan prompt
 MAX_REVISIONS = 2  # revisions always allowed
 MAX_PROGRESS_REVISIONS = 5  # while each final check finds fewer criteria unmet than the one before (control-plane#1
 # 2026-12-14: unmet 2, 2, 1 and the run stopped with one 20-line gap left)
@@ -185,6 +186,15 @@ def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, 
                     inspect)
 
 
+def earlier_brief(earlier, limit=EARLIER_LIMIT):
+    """EARLIER (oldest first, from request.earlier_attempts) as JSON for the planner, newest first and how it failed
+    before what it planned, so a cut at LIMIT drops the oldest plans, not the latest failure (control-plane#1 2026-12-14:
+    the oldest-first list cut at 6000 characters hid a CI failure and the next attempt repeated it)."""
+    first = ('outcome', 'stopped_at', 'checks', 'deploy', 'error', 'evidence', 'unmet', 'failed_steps')
+    ordered = [dict({k: a[k] for k in first if k in a}, **a) for a in reversed(list(earlier))]
+    return json.dumps(ordered)[:limit]
+
+
 def final_by_reading(inspect, text, criteria, work, base, out, earlier=None):
     """The final check by a model that reads WORK (the integration clone) itself; one corrective retry. With EARLIER (the
     previous check's results, some unmet) only the unmet criteria are asked again, against their earlier evidence; the met
@@ -228,7 +238,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
     coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
     if 'plan' not in record.data:
         prompt = atoms.PLAN + GOAL + text + (
-            '\n\nEarlier attempts at this request (do not repeat what failed): ' + json.dumps(list(earlier))[:6000]
+            '\n\nEarlier attempts at this request, newest first (do not repeat what failed): ' + earlier_brief(earlier)
             if earlier else '')
         answer = ask_plan(planner, prompt, repo, record.out / 'planner' / 'plan', lambda a: check_plan(a, repo))
         # the fields the issue loop, the pull request, explore and the flow view read from a step-engine record

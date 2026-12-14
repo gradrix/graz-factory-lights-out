@@ -183,6 +183,18 @@ class LoopTests(unittest.TestCase):
         (self.root / 'run' / 'engine' / 'record.json').write_text((self.root / 'out' / 'record.json').read_text())
         self.assertIn('a new edge case in app.py:2', request.pr_body('#1', self.root / 'run'))
 
+    def test_the_latest_earlier_attempt_and_its_failure_survive_the_cut(self):
+        old = [{'run': str(n), 'plan': ['x' * 300] * 8, 'outcome': 'rejected'} for n in range(1, 4)]
+        latest = {'run': '4', 'plan': ['y' * 300] * 8, 'outcome': 'stopped',
+                  'checks': 'CI / test: failure; FAILED tests/test_app.py::test_needs_non_root'}
+        config = {'model': 'local-a', 'budget_file': str(self.root / 'budget.json')}
+        loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
+                 run_steps=FakeQueue(), client_for=lambda role, local: FakeFinal('accept'), earlier=old + [latest],
+                 plan=lambda prompt, workspace, out: self.prompts.append(prompt) or plan('alpha'))
+        self.assertIn('test_needs_non_root', self.prompts[0])
+        self.assertLess(self.prompts[0].index('"run": "4"'), self.prompts[0].index('"run": "1"')
+                        if '"run": "1"' in self.prompts[0] else len(self.prompts[0]))
+
     def test_revisions_go_on_while_each_final_check_finds_fewer_criteria_unmet(self):
         class Shrinking(FakeFinal):  # 3, 2, 1 criteria unmet, then none
             def request(self, path, body, timeout=0):
