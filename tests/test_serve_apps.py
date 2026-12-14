@@ -38,6 +38,16 @@ class FakeDocker:
         return self.checks.pop(0), 'check log'
 
 
+class ManifestSpec(unittest.TestCase):
+    def test_the_example_planners_are_given_passes_the_deploy_check(self):
+        # the factory planner's description of deploy.json (serve.MANIFEST_SPEC) carries this example: it must stay valid
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'deploy.json').write_text(json.dumps(serve.MANIFEST_EXAMPLE))
+            self.assertEqual(serve.manifest(d, 'countdown')['port'], 8000)
+        for field in ('command', 'port', 'health', 'smoke', '0.0.0.0'):
+            self.assertIn(field, serve.MANIFEST_SPEC)
+
+
 class Serve(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

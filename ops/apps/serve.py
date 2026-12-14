@@ -89,6 +89,18 @@ class ServeError(RuntimeError):
     pass
 
 
+# What a factory planner is told about deploy.json (ops/factory/loop.py), from this check so the two cannot drift: a test
+# runs manifest() on the example. gflo#4 (2026-12-14) wrote a deploy.json without it and spent all three revision rounds
+# on one refused field at a time (start, then command's form, then port; smoke would have been next).
+MANIFEST_EXAMPLE = {'command': ['python3', 'app.py'], 'port': 8000, 'health': '/health',
+                    'smoke': {'path': '/', 'status': 200, 'contains': 'Upcoming'}}
+MANIFEST_SPEC = ('deploy.json, how the factory deploys the service, must look like ' + json.dumps(MANIFEST_EXAMPLE) +
+                 ': "command" = a list of 1-20 strings that starts the service, which listens on 0.0.0.0 (all '
+                 'interfaces, never 127.0.0.1 or localhost); "port" = the number it listens on, 1024-65535; "health" = a '
+                 'path answering 200 while it is up; "smoke" = one operation a user does after deploy: a path, a 2xx '
+                 'status and text the answer contains; optional "env" = at most 20 plain UPPER_CASE settings, no secrets.')
+
+
 def manifest(src, name):
     """deploy.json of SRC, checked; NAME is the service name (https://NAME.ts.vpn.lmgx.site)."""
     if not NAME.match(name) or name in RESERVED:

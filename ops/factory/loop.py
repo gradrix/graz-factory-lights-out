@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
 from gflo import atoms  # noqa: E402
 import engine  # noqa: E402
+from ops.apps import serve  # noqa: E402
 import modes  # noqa: E402
 
 EARLIER_LIMIT = 9000  # characters of earlier attempts in the plan prompt
@@ -37,11 +38,12 @@ GOAL = """
 Also answer "acceptance": the request's acceptance criteria as 1-%d short, checkable statements (what the owner will
 check; your atoms together should make them true). When the app has an entry point a user runs, let the last atom's
 test exercise the request through it the way its user would. Use only packages the project already declares, else the
-standard library. Keep deploy.json (when there is one) as the deploy expects it.
+standard library. When the repository has a deploy.json or the request asks for one, it must pass the deploy's check:
+%s
 
 The request:
 
-""" % MAX_CRITERIA
+""" % (MAX_CRITERIA, serve.MANIFEST_SPEC)
 
 REVISE = """
 
@@ -311,7 +313,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         if evidence is None:
             problem = engine.deploy_problem(work, config.get('protected_env') or ())
             if problem:
-                evidence = {'deploy_manifest': problem}
+                evidence = {'deploy_manifest': problem, 'deploy_manifest_format': serve.MANIFEST_SPEC}  # every field at once
         head = git(work, 'rev-parse', 'HEAD')
         if evidence is None:
             final = record.data.get('final')

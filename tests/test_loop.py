@@ -122,6 +122,19 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(sorted(record['steps']['done']), ['alpha', 'beta', 'beta_split', 'gamma_two'])
         self.assertTrue((Path(record['integration']) / 'alpha.txt').exists())
 
+    def test_the_planner_knows_the_deploy_manifest_and_a_refused_one_comes_back_with_every_field(self):
+        # gflo#4 (2026-12-14): a new project's deploy.json was refused one field per round (start, command, port) until
+        # the revisions ran out
+        (self.repo / 'deploy.json').write_text(json.dumps({'app': 'countdown', 'start': 'python3 app.py'}))
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'manifest')
+        self.run_loop([plan('alpha'), plan('beta'), plan('gamma')], FakeQueue(), FakeFinal('accept'))
+        self.assertIn('"port": 8000', self.prompts[0][0])
+        revise = self.prompts[1][0]
+        self.assertIn('deploy.json \\"command\\" must be a list', revise)
+        self.assertIn('deploy_manifest_format', revise)
+        self.assertIn('\\"smoke\\"', revise)
+
     def test_a_revision_may_not_reuse_an_atom_it_replaces(self):
         record = self.run_loop([plan('alpha', 'beta'), plan('beta'), plan('beta_two')], FakeQueue(fail={'beta'}),
                                FakeFinal('accept'))
