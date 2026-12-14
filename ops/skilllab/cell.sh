@@ -36,7 +36,7 @@ mkdir -p "$out" "$LAB/state"; chmod 700 "$LAB/state"
 port=${SKILLS_RELAY_PORT:-18100}
 filters=(); while read -r name; do [ -n "$name" ] && filters+=(-i "$name"); done < "$tasks"
 printf '{"arm":"%s","skills":"%s","tasks":"%s","k":%s,"model":"%s","effort":"%s","code":"%s","started":"%s"}\n' \
-  "$arm" "$(echo $dirs)" "$tasks" "$k" "$model" "$effort" "$(basename "$CODE")" "$(date -Is)" > "$out/cell.json"
+  "$arm" "$(echo $dirs)" "$tasks" "$k" "$model" "$effort" "$(basename "$(readlink -f "$CODE")")" "$(date -Is)" > "$out/cell.json"
 
 inner() {
   export SKILLS_KEY; SKILLS_KEY=$(cat "$LAB/state/client-key")
