@@ -13,6 +13,7 @@ SEED = 'factory_services:\n  []\n'
 SMOKE = '{"path":"/operation","status":200,"contains":"demo"}'
 # curl: the HTTP code for a URL comes from $FAKE/codes ("URL-substring code" lines, first match; default 200)
 CURL = '''#!/bin/sh
+all="$*"
 for a; do case "$a" in http*) url=$a ;; esac; done
 echo "$url" >> "$FAKE/curl.log"
 code=200
@@ -24,7 +25,8 @@ if [ -n "$out" ]; then
   if [ -f "$FAKE/body" ]; then cp "$FAKE/body" "$out"; else printf demo > "$out"; fi
   [ -z "$max" ] || [ "$(wc -c < "$out")" -le "$max" ] || exit 63
 fi
-printf %s "$code"
+[ "$code" = timeout ] && exit 28  # like curl -m: no complete answer in time
+case "$all" in *time_total*) printf '%s 0.25' "$code" ;; *) printf %s "$code" ;; esac
 '''
 ANSIBLE = '''#!/bin/sh
 echo "$* | $(grep -c 'name:' group_vars/all/factory_services.yml)" >> "$FAKE/ansible.log"
@@ -105,6 +107,18 @@ class Route(unittest.TestCase):
         self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 0)
         (self.fake / 'codes').write_text('/operation 500\n')
         self.assertEqual(self.route('control-plane', '18100', '/health').returncode, 1)  # existing-route fast path
+
+    def test_a_refused_user_operation_says_why(self):
+        # 2026-12-14: control-plane's /services took over 15 s; the log said only "failed", so the next attempt could not know
+        (self.fake / 'codes').write_text('/operation timeout\n')
+        done = self.route('control-plane', '18100', '/health')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('operation check: /operation gave no complete answer within 15 s', done.stderr)
+        (self.fake / 'codes').write_text('/operation 500\n')
+        self.assertIn('operation check: /operation answered 500, expected 200', self.route('control-plane', '18100', '/health').stderr)
+        (self.fake / 'codes').write_text('')
+        done = self.route('control-plane', '18100', '/health')
+        self.assertIn('operation check: /operation answered 200 in 0.25 s', done.stderr)
 
     def test_a_large_page_is_read_whole_for_the_user_operation(self):
         # 2026-12-13: control-plane's /services (123 KB) failed a 64 KiB read cap: a healthy release counted as failed

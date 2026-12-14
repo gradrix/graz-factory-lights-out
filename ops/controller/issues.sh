@@ -260,7 +260,9 @@ deployed() {  # TARGET RUNDIR COMMIT: deploy the exact merged commit, never a la
         2) notify high "Needs you: lab check failed" "Routing $name changed node-1 and the lab did not answer after the automatic revert." "$WEB" >&2
            echo deploy-failed ;;
         *) log "$target routing or operation verification failed (rc $rc); not a completed release" >&2
-           rig "jq '.phase = \"failed\" | .error = \"HTTPS routing or user-operation verification failed\"' $dir/deploy/status.json > $dir/deploy/status.new && mv $dir/deploy/status.new $dir/deploy/status.json" >/dev/null || true
+           # the route check's last reason (route.sh logs why) goes with the failure to the next attempt
+           local why; why=$(grep -E '^[0-9T:+-]+ route: ' "$ERR" 2>/dev/null | grep -v ' failed$' | tail -1 | sed 's/^[^ ]* route: //' | tr -d '"\\`$')
+           rig "jq --arg why \"$why\" '.phase = \"failed\" | .error = (\"HTTPS routing or user-operation verification failed\" + (if \$why == \"\" then \"\" else \": \" + \$why end))' $dir/deploy/status.json > $dir/deploy/status.new && mv $dir/deploy/status.new $dir/deploy/status.json" >/dev/null || true
            echo deploy-failed ;;
       esac
       return 0 ;;

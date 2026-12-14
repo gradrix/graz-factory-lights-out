@@ -664,6 +664,27 @@ class IssueLoop(unittest.TestCase):
         self.assertNotIn('live at ', self.posted(calls, 1)[0])
         self.assertIn(('Priority: high', 'Title: Needs you: lab check failed'), self.pings(calls))
 
+    def test_a_failed_route_check_hands_its_reason_to_the_deploy_status(self):
+        # 2026-12-14: control-plane's /services took over 15 s; the next attempt saw only "verification failed"
+        import datetime
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()
+        self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9'}, record={'summary': 'Shown.'})
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-automerge']}
+        self.routes['repos/o/lab/pulls/9'] = {'merged': True, 'merge_commit_sha': 'merged-sha', 'state': 'closed', 'user': {'login': 'factory'},
+                                              'head': {'sha': 'abc'}, 'title': 't', 'created_at': old}
+        self.routes['repos/o/lab/contents/deploy.json'] = {'name': 'deploy.json'}
+        (self.fake / 'deploy').write_text('{"phase": "live", "commit":"merged-sha", "url": "http://100.64.0.5:18100/", "host_port": 18100, "health": "/"}\ndead\n')
+        (self.fake / 'route_rc').write_text('1')
+        (self.fake / 'gflo-issues.err').write_text(
+            '2026-12-14T07:22:40+02:00 route: operation check: /services gave no complete answer within 15 s (000 15.0)\n'
+            '2026-12-14T07:22:50+02:00 route: control failed\n')
+        self.run_loop()
+        update = [line for line in (self.fake / 'rig.log').read_text().splitlines() if '.phase = ' in line]
+        self.assertTrue(update)
+        self.assertIn('/services gave no complete answer within 15 s', update[-1])
+
     def lab_change(self, n=1):
         import datetime
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat()

@@ -55,9 +55,14 @@ operation_ok() {
   local path expected contains page code
   path=$(jq -r .path <<<"$smoke"); expected=$(jq -r .status <<<"$smoke"); contains=$(jq -r .contains <<<"$smoke")
   # the page is read whole up to 8 MiB (2026-12-13: a 64 KiB cap refused control-plane's 123 KB /services, a healthy release)
-  page=$(mktemp); code=$(curl -s -m 15 --max-filesize 8388608 -o "$page" -w '%{http_code}' "https://$name.$DOMAIN$path") || { rm -f "$page"; return 1; }
-  [ "$code" = "$expected" ] && jq -eRs --arg text "$contains" 'contains($text)' < "$page" >/dev/null; local ok=$?
-  rm -f "$page"; return $ok
+  # each refusal says why (2026-12-14: control-plane's /services took over 15 s and the factory's next attempt saw only
+  # "verification failed"); the issue loop hands the last line to the next attempt
+  page=$(mktemp); code=$(curl -s -m 15 --max-filesize 8388608 -o "$page" -w '%{http_code} %{time_total}' "https://$name.$DOMAIN$path") \
+    || { log "operation check: $path gave no complete answer within 15 s (${code:-none})"; rm -f "$page"; return 1; }
+  [ "${code%% *}" = "$expected" ] || { log "operation check: $path answered ${code%% *}, expected $expected"; rm -f "$page"; return 1; }
+  jq -eRs --arg text "$contains" 'contains($text)' < "$page" >/dev/null \
+    || { log "operation check: $path answered without \"$contains\""; rm -f "$page"; return 1; }
+  rm -f "$page"; log "operation check: $path answered $expected in ${code#* } s"; return 0
 }
 apply() { (cd "$CLONE/ansible" && timeout 1800 $ANSIBLE site.yml --tags headscale --limit node-1 --vault-password-file "$VAULT") >&2; }
 
