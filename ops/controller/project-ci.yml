@@ -25,4 +25,4 @@ jobs:
           if [ -f pyproject.toml ]; then python -m pip install .; fi
 
       - name: Test
-        run: python -m pytest -q
+        run: python -m pytest -q || [ $? -eq 5 ]  # 5 = no tests collected (a new repository before its first change)

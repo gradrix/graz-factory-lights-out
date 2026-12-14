@@ -329,6 +329,7 @@ class IssueLoop(unittest.TestCase):
         self.assertIn('name: CI', workflow)  # the context the merge requires: "CI / test (pull_request)"
         self.assertIn('  test:\n    runs-on: untrusted', workflow)
         self.assertNotIn('secrets.', workflow)
+        self.assertIn('[ $? -eq 5 ]', workflow)  # an empty new repository's main is not red
         protection = next(json.loads(c['data']) for c in calls if c['url'].endswith('/branch_protections'))
         self.assertEqual((protection['push_whitelist_usernames'], protection['required_approvals']), (['o'], 1))
         self.assertFalse(any(c['method'] != 'GET' and '/repos/o/recipe-box/' in c['url'] + '/' for c in calls))
