@@ -1,0 +1,25 @@
+{
+  "about": "full rows are never removed",
+  "mean": [
+    0.6,
+    0.95
+  ],
+  "groups": {
+    "lines": [
+      0,
+      0.5
+    ],
+    "movement": [
+      1,
+      1
+    ],
+    "locking": [
+      1,
+      1
+    ],
+    "page": [
+      1,
+      1
+    ]
+  }
+}

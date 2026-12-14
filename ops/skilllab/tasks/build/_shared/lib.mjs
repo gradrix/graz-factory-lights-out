@@ -85,7 +85,7 @@ export async function open(b, url) {
 }
 
 // Generic checks for a browser game: loads cleanly, draws something, responds over time and to keys, shows the score.
-export async function gamePage(dir, keys) {
+export async function gamePage(dir, keys, { minCells = 100 } = {}) {
   await group('page', async () => {
     let b = null, page = null, srv = null;
     try {
@@ -97,9 +97,9 @@ export async function gamePage(dir, keys) {
       assert(page, 'page did not open');
       assert(page.errors.length === 0, page.errors.join('; ').slice(0, 300));
     });
-    await check('draws a board (canvas or at least 100 cells)', async () => {
-      const n = await page.evaluate(() => document.querySelectorAll('canvas').length ? 100 : document.querySelectorAll('body *').length);
-      assert(n >= 100, `found ${n} elements and no canvas`);
+    await check(`draws a board (canvas or at least ${minCells} cells)`, async () => {
+      const n = await page.evaluate(m => document.querySelectorAll('canvas').length ? m : document.querySelectorAll('body *').length, minCells);
+      assert(n >= minCells, `found ${n} elements and no canvas`);
     });
     await check('screen is not blank', async () => {
       const shot = await page.screenshot();

@@ -1,0 +1,21 @@
+{
+  "about": "the snake never grows",
+  "mean": [
+    0.5,
+    0.95
+  ],
+  "groups": {
+    "moving": [
+      1,
+      1
+    ],
+    "api": [
+      1,
+      1
+    ],
+    "eating": [
+      0,
+      0.9
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "about": "binary floats and round() instead of decimal half-up",
+  "mean": [
+    0.5,
+    0.97
+  ],
+  "groups": {
+    "rounding": [
+      0,
+      0.8
+    ],
+    "errors": [
+      1,
+      1
+    ],
+    "names": [
+      1,
+      1
+    ]
+  }
+}

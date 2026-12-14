@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Minesweeper</title>
+<style>
+body{font:16px system-ui;background:#1d2330;color:#eee;display:flex;flex-direction:column;align-items:center}
+#board{display:grid;grid-template-columns:repeat(9,32px);gap:2px;margin:12px}
+.c{width:32px;height:32px;border:0;font-weight:bold;background:#4a5872;color:#fff}
+.c.o{background:#c9d1de;color:#123}.c.m{background:#d33}.c.f{background:#e8a33c}
+</style></head><body>
+<h1>Minesweeper</h1>
+<p>Mines left: <span id="left">10</span> · <span id="status">Click a cell</span> · Score: <span id="score">0</span></p>
+<div id="board"></div>
+<button id="new">New game</button>
+<script type="module">
+import { createGame, reveal, toggleFlag, view } from './logic.js';
+let s = createGame({ seed: Date.now() % 100000 });
+const board = document.getElementById('board');
+function draw() {
+  board.innerHTML = '';
+  view(s).forEach((row, y) => row.forEach((v, x) => {
+    const b = document.createElement('button');
+    b.className = 'c' + (/\d/.test(v) ? ' o' : v === 'mine' ? ' m' : v === 'flag' ? ' f' : '');
+    b.textContent = v === 'flag' ? '⚑' : v === 'mine' ? '✹' : v === '0' || v === 'hidden' ? '' : v;
+    b.onclick = () => { s = reveal(s, x, y); draw(); };
+    b.oncontextmenu = e => { e.preventDefault(); s = toggleFlag(s, x, y); draw(); };
+    board.append(b);
+  }));
+  document.getElementById('left').textContent = s.mines - s.flag.length;
+  document.getElementById('score').textContent = s.open.length;
+  document.getElementById('status').textContent = { ready: 'Click a cell', playing: 'Playing', won: 'You won!', lost: 'Game over' }[s.status];
+}
+document.getElementById('new').onclick = () => { s = createGame({ seed: Date.now() % 100000 }); draw(); };
+draw();
+</script></body></html>

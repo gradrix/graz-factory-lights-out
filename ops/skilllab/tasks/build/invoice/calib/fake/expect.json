@@ -1,0 +1,7 @@
+{
+  "about": "prints an empty report and exits 0",
+  "mean": [
+    0,
+    0.3
+  ]
+}

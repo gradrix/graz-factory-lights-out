@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Kanban</title>
+<style>
+body{font:15px system-ui;background:#f3f4f7;margin:20px}
+#board{display:flex;gap:12px}.col{flex:1;background:#e3e6ee;border-radius:8px;padding:8px;min-height:200px}
+.card{background:#fff;border-radius:6px;padding:8px;margin:6px 0;box-shadow:0 1px 2px #0002}
+.card button{margin-right:4px;font-size:12px}#error{color:#b00;min-height:1.2em}
+</style></head><body>
+<h1>Board</h1>
+<form id="card-form"><input name="title" placeholder="New card"> <button type="submit">Add</button></form>
+<p><input id="search" placeholder="Search"></p>
+<p id="error"></p>
+<div id="board">
+  <section class="col"><h2 data-name="To do"></h2><div id="todo"></div></section>
+  <section class="col"><h2 data-name="Doing"></h2><div id="doing"></div></section>
+  <section class="col"><h2 data-name="Done"></h2><div id="done"></div></section>
+</div>
+<script>
+const KEY = 'kanban-board', COLS = ['todo', 'doing', 'done'], LIMIT = 3;
+let cards = JSON.parse(localStorage.getItem(KEY) || '[]');
+const err = m => { document.getElementById('error').textContent = m; };
+function save() { localStorage.setItem(KEY, JSON.stringify(cards)); render(); }
+function render() {
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  COLS.forEach((c, i) => {
+    const box = document.getElementById(c);
+    box.innerHTML = '';
+    const mine = cards.filter(x => x.col === c);
+    box.previousElementSibling.textContent = `${box.previousElementSibling.dataset.name} (${mine.length})`;
+    for (const card of mine) {
+      const el = document.createElement('div');
+      el.className = 'card';
+      if (q && !card.title.toLowerCase().includes(q)) el.style.display = 'none';
+      const t = document.createElement('div'); t.textContent = card.title; el.append(t);
+      const btn = (label, fn, off) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.disabled = off; b.onclick = fn; el.append(b); };
+      btn('Left', () => move(card, i - 1), i === 0);
+      btn('Right', () => move(card, i + 1), i === 2);
+      btn('Delete', () => { cards = cards.filter(x => x !== card); err(''); save(); });
+      box.append(el);
+    }
+  });
+}
+function move(card, to) {
+  if (to < 0 || to > 2) return;
+  if (COLS[to] === 'doing' && cards.filter(x => x.col === 'doing').length >= LIMIT) return err('Doing is full (at most 3 cards).');
+  cards = [...cards.filter(x => x !== card), { ...card, col: COLS[to] }];
+  err(''); save();
+}
+document.getElementById('card-form').onsubmit = e => {
+  e.preventDefault();
+  const input = e.target.elements.title, title = input.value.trim();
+  if (!title) return err('Give the card a title.');
+  if (title.length > 60) return err('A title has at most 60 characters.');
+  if (cards.some(x => x.title.toLowerCase() === title.toLowerCase())) return err('A card with that title exists.');
+  cards.push({ title, col: 'todo' }); input.value = ''; err(''); save();
+};
+document.getElementById('search').oninput = render;
+render();
+</script></body></html>

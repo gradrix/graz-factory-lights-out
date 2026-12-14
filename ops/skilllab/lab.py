@@ -54,7 +54,7 @@ def tasks_of(suite):
         text = toml.read_text()
         image = re.search(r'base_image_pins\]\s*\n"([^":@]+)', text)
         out.append({'name': _toml_field(text, 'name') or toml.parent.name, 'dir': toml.parent.name, 'archetype': _toml_field(text, 'archetype'),
-                    'complexity': _toml_field(text, 'complexity'), 'image': image.group(1) if image else None})
+                    'complexity': _toml_field(text, 'complexity'), 'split': _toml_field(text, 'split'), 'image': image.group(1) if image else None})
     return out
 
 
@@ -176,11 +176,31 @@ def noise_floor(rows_, base, metric='score'):
     return {'tasks': len(diffs), 'halfwidth': round((high - low) / 2, 4), 'tasks_that_vary': round(flip, 3)}
 
 
+Z = 1.645 + 0.842  # one-sided 5% test (the 90% interval) at 80% power
+
+
+def resolution(rows_, arm, base, noise=None, target=0.1):
+    """What this design can see: the smallest true score gain it detects 4 times in 5 (from the spread of the
+    per-task paired differences and the number of tasks, never below the noise floor), and the tasks needed to
+    detect a gain of `target` with the same spread."""
+    a, b = _per_task(rows_, arm, 'score'), _per_task(rows_, base, 'score')
+    common = sorted(set(a) & set(b))
+    if len(common) < 3:
+        return None
+    sd = statistics.stdev(statistics.fmean(a[t]) - statistics.fmean(b[t]) for t in common)
+    mde = Z * sd / len(common) ** 0.5
+    if noise:
+        mde = max(mde, noise['halfwidth'])
+    return {'tasks': len(common), 'sd': round(sd, 4), 'min_effect': round(mde, 4),
+            'tasks_for_target': max(3, round((Z * sd / target) ** 2 + 0.4999)), 'target': target}
+
+
 def compare(rows_, arm, base='none'):
     out = {'arm': arm, 'base': base, 'metrics': {m: paired(rows_, arm, base, m) for m in METRICS},
            'noise': noise_floor(rows_, base)}
     score, noise = out['metrics']['score'], out['noise']
     opened = [r['skill_opened'] for r in rows_ if r['arm'] == arm]
+    out['resolution'] = resolution(rows_, arm, base, noise)
     out['skill_opened_share'] = round(sum(opened) / len(opened), 3) if opened else None
     if not score:
         out['verdict'] = 'no data'

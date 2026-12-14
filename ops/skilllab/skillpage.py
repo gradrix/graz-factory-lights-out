@@ -127,7 +127,7 @@ def section(name, group, arm, play_url):
         parts.append(f'<tr{strong}><td>{link}</td><td class="n">{len(mine)}</td><td class="n">{_num(mean)}</td>'
                      f'<td class="n muted">{_num(base_same)}</td>'
                      f'<td class="n">{_n(score.get("diff"))}</td><td class="muted">{interval}</td>'
-                     f'<td>{e(cmp_["verdict"])}</td><td class="n">{opened}</td>'
+                     f'<td>{e(cmp_["verdict"])}{_res(cmp_)}</td><td class="n">{opened}</td>'
                      + ''.join(f'<td class="n hide-s">{_n((m.get(k) or {}).get("diff"), d)}</td>' for k, _, d in COST)
                      + '</tr>')
     parts.append('</tbody></table></div>')
@@ -335,3 +335,9 @@ def versions(arm, lab_dir):
                          f'<td>{e(ev.get("experiment") or "–")}: {e(_stage(lab_dir, ev.get("experiment")) or "–")}</td></tr>')
         parts.append('</tbody></table></div>')
     return ''.join(parts)
+
+
+def _res(comparison):
+    r = comparison.get('resolution')
+    return (f'<br><span class="muted">sees ≥ {r["min_effect"]:.2f}; 0.1 needs ~{r["tasks_for_target"]} tasks</span>'
+            if r else '')

@@ -181,13 +181,17 @@ def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', pr
     suite = Path(suite) if own else lab_dir / 'suites' / 'skill2env-lite'
     tasks = lab.tasks_of(suite)
     (lab_dir / 'lists').mkdir(parents=True, exist_ok=True)
+    declared = own and any(t.get('split') for t in tasks)  # the suite fixes its held-out tasks (task.toml split)
     for split in ('search', 'heldout'):
-        chosen = tasks if all_tasks else lab.pick(tasks, n, split, ['standard'], ['python'])
+        if declared:
+            chosen = [t for t in tasks if (t.get('split') or 'search') == split]
+        else:
+            chosen = tasks if all_tasks else lab.pick(tasks, n, split, ['standard'], ['python'])
         (lab_dir / 'lists' / f'{name}-{split}.txt').write_text(''.join(t['dir'] + '\n' for t in chosen))
-    x = {'name': name, 'arms': list(arms), 'n': len(tasks) if all_tasks else n, 'k': k, 'stage': 'search'}
+    x = {'name': name, 'arms': list(arms), 'n': sum((t.get('split') or 'search') == 'search' for t in tasks) if declared else len(tasks) if all_tasks else n, 'k': k, 'stage': 'search'}
     if own:
         x['suite'] = str(suite)
-    if all_tasks:
+    if all_tasks and not declared:
         x['heldout_is_replication'] = True
     if lane:
         x['lane'] = lane

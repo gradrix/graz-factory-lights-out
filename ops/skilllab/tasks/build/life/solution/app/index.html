@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Life</title>
+<style>body{font:16px system-ui;background:#10151c;color:#ddd;text-align:center}canvas{background:#000;cursor:pointer}button{margin:4px}</style>
+</head><body>
+<h1>Game of Life</h1>
+<p><span id="gen">Generation: 0</span> · <span id="pop">Population: 0</span></p>
+<canvas id="c" width="600" height="450"></canvas><br>
+<button id="run">Start</button><button id="step">Step</button><button id="clear">Clear</button><button id="glider">Glider</button>
+<script type="module">
+import { step, toggle, population, fromRLE } from './logic.js';
+const W = 40, H = 30, S = 15;
+let grid = fromRLE('b!', W, H), gen = 0, timer = null;
+const c = document.getElementById('c'), g = c.getContext('2d');
+function draw() {
+  g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#1c2430';
+  for (let x = 0; x <= W; x++) { g.beginPath(); g.moveTo(x * S, 0); g.lineTo(x * S, H * S); g.stroke(); }
+  for (let y = 0; y <= H; y++) { g.beginPath(); g.moveTo(0, y * S); g.lineTo(W * S, y * S); g.stroke(); }
+  g.fillStyle = '#6fe08a';
+  grid.forEach((row, y) => row.forEach((v, x) => v && g.fillRect(x * S + 1, y * S + 1, S - 2, S - 2)));
+  document.getElementById('gen').textContent = 'Generation: ' + gen;
+  document.getElementById('pop').textContent = 'Population: ' + population(grid);
+}
+const tick = () => { grid = step(grid, { wrap: true }); gen++; draw(); };
+c.onclick = e => { const r = c.getBoundingClientRect(); grid = toggle(grid, Math.floor((e.clientX - r.left) / S), Math.floor((e.clientY - r.top) / S)); draw(); };
+document.getElementById('step').onclick = tick;
+document.getElementById('run').onclick = e => {
+  if (timer) { clearInterval(timer); timer = null; e.target.textContent = 'Start'; }
+  else { timer = setInterval(tick, 100); e.target.textContent = 'Pause'; }
+};
+document.getElementById('clear').onclick = () => { grid = fromRLE('b!', W, H); gen = 0; draw(); };
+document.getElementById('glider').onclick = () => {
+  const p = fromRLE('bo$2bo$3o!', W, H);
+  grid = grid.map((row, y) => row.map((v, x) => v | p[y][x])); draw();
+};
+draw();
+</script></body></html>

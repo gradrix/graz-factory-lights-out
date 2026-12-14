@@ -183,3 +183,17 @@ class Finished(unittest.TestCase):
         self.assertFalse(plan.finished(d))  # b's runs were void and its marker removed: it runs again
         d.joinpath('done', 'b').write_text('')
         self.assertTrue(plan.finished(d))
+
+
+class DeclaredSplits(unittest.TestCase):
+    def test_a_suite_that_declares_its_held_out_tasks_uses_them_instead_of_replication(self):
+        lab_dir, suite = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        for name, split in [('a', 'search'), ('b', 'search'), ('c', 'heldout'), ('d', None)]:
+            (suite / name).mkdir()
+            meta = f'split = "{split}"\n' if split else ''
+            (suite / name / 'task.toml').write_text(f'[task]\nname = "s/{name}"\n\n[metadata]\narchetype = "build"\n{meta}')
+        x = plan.new(lab_dir, 'b2', ['skill'], k=5, suite=suite, all_tasks=True)
+        self.assertEqual((lab_dir / 'lists' / 'b2-search.txt').read_text().split(), ['a', 'b', 'd'])
+        self.assertEqual((lab_dir / 'lists' / 'b2-heldout.txt').read_text().split(), ['c'])
+        self.assertEqual(x['n'], 3)
+        self.assertNotIn('heldout_is_replication', x)

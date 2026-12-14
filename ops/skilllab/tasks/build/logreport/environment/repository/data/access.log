@@ -1,0 +1,6 @@
+203.0.113.7 - - [14/Dec/2026:10:00:01 +0200] "GET /index.html HTTP/1.1" 200 5120 "-" "Mozilla/5.0" 0.012
+203.0.113.7 - - [14/Dec/2026:10:00:02 +0200] "GET /static/app.js?v=3 HTTP/1.1" 304 - "https://example.org/" "Mozilla/5.0" 0.002
+198.51.100.4 - - [14/Dec/2026:10:00:59 +0200] "POST /api/login HTTP/1.1" 401 87 "-" "curl/8.5.0" 0.140
+198.51.100.4 - - [14/Dec/2026:10:01:03 +0200] "POST /api/login HTTP/1.1" 200 512 "-" "curl/8.5.0" 0.155
+this line is not a log entry
+192.0.2.50 - - [14/Dec/2026:10:01:30 +0200] "GET /api/orders?page=2 HTTP/2.0" 502 0 "-" "Mozilla/5.0" 2.501

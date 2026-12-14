@@ -92,6 +92,13 @@ def rows_for(arm, effect, tasks=30, k=4, seed=1, noise=0.1):
 
 
 class Compare(unittest.TestCase):
+    def test_the_resolution_shrinks_with_more_tasks_and_says_how_many_a_small_gain_needs(self):
+        few = lab.compare(rows_for('none', 0, tasks=5) + rows_for('s', 0, tasks=5, seed=2), 's')['resolution']
+        many = lab.compare(rows_for('none', 0, tasks=40) + rows_for('s', 0, tasks=40, seed=2), 's')['resolution']
+        self.assertGreater(few['min_effect'], many['min_effect'])
+        self.assertGreater(many['tasks_for_target'], 3)
+        self.assertIsNone(lab.resolution(rows_for('none', 0, tasks=2), 's', 'none'))
+
     def test_a_clear_gain_beyond_noise_helps(self):
         verdict = lab.compare(rows_for('none', 0) + rows_for('s', 0.2), 's')
         self.assertEqual(verdict['verdict'], 'helps')

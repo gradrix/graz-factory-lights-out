@@ -318,7 +318,7 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             continue
         parts.append('<div class="wrap"><table><thead><tr><th>Arm</th><th>Verdict</th><th>Score: skill − none, 90% interval; grey = noise'
                      f'<div class="scale"><span>−{AXIS}</span><span>0</span><span>+{AXIS}</span></div></th><th class="n">Δ score</th>'
-                     '<th class="n">Opened</th>' + ''.join(f'<th class="n hide-s">Δ {e(label)}</th>' for _, label in COST) +
+                     '<th class="n" title="Smallest true gain this experiment detects 4 times in 5, and tasks a 0.1 gain would need">Can see</th><th class="n">Opened</th>' + ''.join(f'<th class="n hide-s">Δ {e(label)}</th>' for _, label in COST) +
                      '</tr></thead><tbody>')
         for a in x['arms']:
             m = a['metrics']
@@ -328,7 +328,7 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             opened = '–' if a.get('skill_opened_share') is None else f'{a["skill_opened_share"]:.0%}'
             parts.append(f'<tr><td><a href="/skill/{e(a["arm"])}">{e(a["arm"])}</a></td><td class="{VERDICT_CLASS.get(a["verdict"], "flat")}">{e(a["verdict"])}</td>'
                          f'<td>{interval_bar(score, noise)}</td><td class="n">{_num((score or {}).get("diff"))}</td>'
-                         f'<td class="n">{opened}</td>{cost}</tr>')
+                         f'<td class="n">{see(a)}</td><td class="n">{opened}</td>{cost}</tr>')
         parts.append('</tbody></table></div>')
     for x in d.get('explorations', []):
         parts.append(exploration(x))
@@ -460,3 +460,11 @@ def main(argv=None):
 
 if __name__ == '__main__':
     main()
+
+
+def see(comparison):
+    """The experiment's resolution for an arm: the smallest gain it can detect, and the tasks a 0.1 gain needs."""
+    r = comparison.get('resolution')
+    if not r:
+        return '–'
+    return f'<span title="a gain of {r["target"]} would need about {r["tasks_for_target"]} tasks at this spread">≥ {r["min_effect"]:.2f}</span>'

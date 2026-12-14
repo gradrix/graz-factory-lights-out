@@ -121,7 +121,7 @@ function overview(){
 function picker(){return `<label>Skill<select id="skill">${page===1&&draft?option('', 'Unsaved draft',true):''}${state.skills.map(s=>option(s.name,s.name,s===current()&&!(page===1&&draft))).join('')}</select></label>`}
 function library(){
  const vs=versions(), text=draft?.text??vs[0]?.text??''
- return `<header>${state.skills.length?picker():''}${btn('new','+ New skill')}</header>
+ return `<header>${state.skills.length?picker():''}${btn('new','+ New skill')}${current()&&!draft?`<a href="/skill/${encodeURIComponent(current().name)}">Agent benchmark results →</a>`:''}</header>
  <article><label>Skill name<input id="name" value="${esc(draft?.name??current()?.name)}" placeholder="release-review"></label>
  <label>SKILL.md<textarea spellcheck="false" rows="15" id="text">${esc(text)}</textarea></label>
  <div class="actions">${btn('save','Save revision','',true)} ${btn('generate','Generate tests')}<label>Import <input id="import" type="file" accept=".md,.txt"></label></div></article>`+

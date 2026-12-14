@@ -1,0 +1,21 @@
+{
+  "about": "entries are not saved across reloads",
+  "mean": [
+    0.7,
+    0.95
+  ],
+  "groups": {
+    "storage": [
+      0,
+      0.5
+    ],
+    "adding": [
+      1,
+      1
+    ],
+    "deleting": [
+      1,
+      1
+    ]
+  }
+}

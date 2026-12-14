@@ -1,0 +1,21 @@
+{
+  "about": "invaders never drop bombs",
+  "mean": [
+    0.6,
+    0.95
+  ],
+  "groups": {
+    "bombs": [
+      0,
+      0.5
+    ],
+    "cannon": [
+      1,
+      1
+    ],
+    "shooting": [
+      1,
+      1
+    ]
+  }
+}
