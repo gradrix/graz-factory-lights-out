@@ -151,6 +151,15 @@ class ContainerTests(unittest.TestCase):
                 self.assertRegex(digest, r'^[0-9a-f]{64}$')
 
 
+    def test_every_served_model_reports_prometheus_metrics(self):
+        # the Factory dashboard's tokens per second (home-lab gflo-metrics.sh reads /metrics?model=LOADED); the router
+        # itself answers /metrics only for a model, so the flag goes to every model through the preset's [*] section
+        registry = json.loads(serve.REGISTRY.read_text())
+        with tempfile.TemporaryDirectory() as root:
+            text, _ = serve.render_preset(registry, Path(root))
+        self.assertIn('metrics = true', text.split('[*]')[1].split('\n\n[')[0])
+
+
 class FitTests(unittest.TestCase):
     """`fit` only adjusts options nobody set: with a layer count, llama.cpp gives up fitting and a model larger than the
     VRAM spills into shared memory (gpt-oss-120b read prompts at 82 tokens/s and answered no QA item, 2026-12-10)."""
