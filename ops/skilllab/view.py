@@ -241,7 +241,7 @@ svg.bar{{width:200px;height:14px;display:block}} .scale{{display:flex;justify-co
 .status div span{{display:block;font-size:12px;color:var(--muted)}}
 @media (max-width:720px){{.hide-s{{display:none}}}}
 </style></head><body><main>
-<a href="/studio" style="float:right">Open Studio →</a><h1>Skills lab</h1>
+<a href="/" style="float:right">Skills Lab →</a><h1>Skills lab</h1>
 <p class="muted">Revision tests compare an edited skill with its original version. Other experiments compare each skill with no skill.
 A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
 <div class="status"><div><span>GPU</span>{holder}</div><div><span>Waiting</span>{waiting}</div>
@@ -318,14 +318,14 @@ def serve(bind, port):
             studio.handle(self)
 
         def do_GET(self):
-            if self.path.startswith("/studio"):
+            if self.path.split("?")[0] == "/" or self.path.startswith("/studio"):
                 return studio.handle(self)
             path = self.path.split('?')[0]
             if path == '/health':
                 body, kind = b'ok\n', 'text/plain'
             elif path == '/api.json':
                 body, kind = json.dumps(data(), indent=1).encode(), 'application/json'
-            elif path == '/':
+            elif path == '/benchmarks':
                 body, kind = page(data()).encode(), 'text/html; charset=utf-8'
             else:
                 self.send_error(404)

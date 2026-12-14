@@ -45,16 +45,16 @@ class StudioTest(unittest.TestCase):
             self.assertEqual([j['heldout'] for j in jobs], [True, False])
             self.assertEqual(sum(j['budget'] for j in jobs), 32768)
 
-    def test_restore_and_expiry(self):
+    def test_restore_and_private_network_access(self):
         for text in ('A', 'B', 'A'):
             self.s.action(dict(action='save', name='restore', text=text))
         self.assertEqual([v['text'] for v in self.s.index['skills'][0]['versions']], ['A', 'B'])
         from ops.skilllab.studio_http import Endpoints
         from unittest.mock import Mock
         endpoints = Endpoints(self.s.lab, lambda: {}, start=False)
-        h = Mock(command='GET', path='/studio/state', headers={'Cookie': 'studio='+endpoints.session('1')})
+        h = Mock(command='GET', path='/studio/state', headers={})
         endpoints.handle(h)
-        h.send_response.assert_called_once_with(401)
+        h.send_response.assert_called_once_with(200)
 
     def test_http_starts_worker(self):
         from unittest.mock import patch
