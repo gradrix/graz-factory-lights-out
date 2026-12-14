@@ -865,7 +865,10 @@ fi
 
 ROUND=1
 while read -r repo; do
-  while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory&limit=50" | jq -c '.[]')
+  # every open issue, filtered here by its factory label: Forgejo answers a label filter from its search index, which
+  # can lag (2026-12-14: control-plane#22 and #23 went unseen for 55 minutes after they were filed)
+  while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&limit=50" |
+    jq -c '.[] | select(any(.labels[]?; .name == "factory"))')
 done < <(repos)
 # Self-improvement (owner 2026-12-11: "factory has to be autonomous"): at most every GFLO_IMPROVE_EVERY_S, once the rig
 # has a ledger of finished builds, ops/factory/improve.py looks for a problem in the factory itself that recurs across

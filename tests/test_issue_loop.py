@@ -168,7 +168,7 @@ class IssueLoop(unittest.TestCase):
         }
 
     def issue(self, n, title, body, names, thread=()):
-        self.routes.setdefault('repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50', []).append(
+        self.routes.setdefault('repos/o/lab/issues?state=open&type=issues&limit=50', []).append(
             {'number': n, 'title': title, 'body': body, 'labels': labels(*names)})
         self.routes[f'repos/o/lab/issues/{n}/comments'] = list(thread)
 
@@ -505,7 +505,7 @@ class IssueLoop(unittest.TestCase):
         for n, state, expected in ((1, 'ok', 'I used it in a browser and checked it against your request: Every criterion met.'),
                                    (2, 'error', 'I could not check it in a browser this time')):
             with self.subTest(state=state):
-                self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50'] = []
+                self.routes['repos/o/lab/issues?state=open&type=issues&limit=50'] = []
                 (self.fake / 'route.log').unlink(missing_ok=True)
                 self.issue(n, 'Control plane', 'Show every host.', ['factory', 'app'])
                 self.run_loop()
@@ -1013,7 +1013,7 @@ class IssueLoop(unittest.TestCase):
                                             (5, {'phase': 'failed', 'error': 'CalledProcessError: push refused'}, {}, '`, failed.\n\n```\nCalledProcessError: push refused'),
                                             (6, {}, {}, 'stopped before it finished')):
             with self.subTest(outcome=status.get('outcome', status.get('phase', 'died'))):
-                self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50'] = []
+                self.routes['repos/o/lab/issues?state=open&type=issues&limit=50'] = []
                 self.issue(n, 'Add a page', 'A page.', ['factory', 'change'])
                 (self.fake / 'change').write_text('{}\nalive\n{}\n')
                 self.run_loop()
@@ -1180,7 +1180,7 @@ class IssueLoop(unittest.TestCase):
         (self.fake / 'failpost').write_text('/issues/7/')
         for status in ({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/pr/3'}, {'phase': 'failed', 'error': 'x'}):
             with self.subTest(status=status['phase']):
-                self.routes['repos/o/lab/issues?state=open&type=issues&labels=factory&limit=50'] = []
+                self.routes['repos/o/lab/issues?state=open&type=issues&limit=50'] = []
                 self.issue(7, 'Add a page', 'A page.', ['factory', 'change'], thread=[self.building('o-lab-7/100')])
                 self.change(status)
                 self.assertEqual(self.pings(self.run_loop()), [])
@@ -1265,6 +1265,14 @@ class IssueLoop(unittest.TestCase):
             {'user': {'login': 'factory'}, 'body': '<!-- gflo:stuck -->\nfailed'},
             {'user': {'login': 'owner'}, 'body': 'retry'}])
         self.assertEqual(self.kinds(self.run_loop(), 5), ['ack', 'reply'])
+
+    def test_only_issues_labelled_factory_are_handled_and_the_label_is_checked_here(self):
+        # the open issues are read without a label filter (Forgejo's index can lag); the factory label is checked here
+        self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])
+        self.issue(2, 'A note to self', 'Not for the factory.', ['change'])
+        calls = self.run_loop()
+        self.assertIn('building', self.kinds(calls, 1))
+        self.assertEqual(self.kinds(calls, 2), [])
 
     def test_self_improvement_is_off_unless_switched_on(self):
         # owner 2026-12-13: the factory builds apps, not itself; 2026-12-14 improve.py still ran (no stamp yet, and the
