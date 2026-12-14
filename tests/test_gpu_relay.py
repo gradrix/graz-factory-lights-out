@@ -169,3 +169,44 @@ class Orphan(unittest.TestCase):
             relay.watch_parent(stopped.set, 500, interval=0.01, getppid=getppid)
         except SystemExit:
             pass
+
+
+class HeldWhileWaiting(unittest.TestCase):
+    """A streamed call that waits for the GPU gets its headers and keep-alives at once, so the client's request timer
+    (Pi: 5 minutes to the headers) does not end the run while factory or photo work has the GPU."""
+
+    tearDown, post, records = RelayTest.tearDown, RelayTest.post, RelayTest.records
+
+    def setUp(self):
+        RelayTest.setUp(self)
+        for name, value in (('HOLD_AFTER_S', 0.2), ('KEEPALIVE_S', 0.1)):
+            p = mock.patch.object(relay, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        slow = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: time.sleep(0.7) or 0.7)
+        slow.start()
+        self.addCleanup(slow.stop)
+
+    def test_a_long_wait_sends_headers_then_keepalives_then_the_stream(self):
+        request = urllib.request.Request(self.url, data=json.dumps({'model': 'm', 'messages': [], 'stream': True}).encode(),
+                                         method='POST', headers={'Authorization': 'Bearer CLIENT'})
+        began = time.monotonic()
+        with urllib.request.urlopen(request, timeout=0.45) as response:  # each read must arrive within 0.45 s
+            headers_after = time.monotonic() - began
+            self.assertEqual(response.headers['Content-Type'], 'text/event-stream')
+            out = response.read()
+        self.assertLess(headers_after, 0.45)
+        self.assertTrue(out.startswith(b': waiting for the GPU\n\n'))
+        self.assertTrue(out.endswith(SSE))
+        for _ in range(100):
+            if len(self.log.read_text().splitlines()) >= 2:
+                break
+            time.sleep(0.02)
+        opened, done = self.records()
+        self.assertTrue(opened['wait_open'])
+        self.assertEqual((done['id'], done['status'], done['gpu_wait_s']), (opened['id'], 200, 0.7))
+
+    def test_a_plain_call_is_not_held(self):
+        out = json.loads(self.post({'model': 'm', 'messages': []}))
+        self.assertEqual(out['choices'][0]['message']['content'], 'ok')
+        self.assertNotIn('wait_open', self.log.read_text())

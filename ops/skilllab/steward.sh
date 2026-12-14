@@ -24,8 +24,8 @@ rig true 2>/dev/null || { log "rig unreachable"; exit 0; }
 sha=$(git -C "$REPO" rev-parse --short HEAD)
 deployed=$(rig 'basename "$(readlink ~/skills-lab/code)"' 2>/dev/null)
 if [ "$deployed" != "code-$sha" ]; then
-  git -C "$REPO" archive HEAD | rig "mkdir -p ~/skills-lab/code-$sha && tar -x -C ~/skills-lab/code-$sha && ln -sfn ~/skills-lab/code-$sha ~/skills-lab/code" &&
-    log "rig code $deployed -> code-$sha"
+  git -C "$REPO" archive HEAD | rig "mkdir -p ~/skills-lab/code-$sha && tar -x -C ~/skills-lab/code-$sha && (cd ~/skills-lab/code-$sha && bash tests/skilllab_cleanup.sh) && ln -sfn ~/skills-lab/code-$sha ~/skills-lab/code" &&
+    log "rig code $deployed -> code-$sha" || { log "shipping or relay smoke test failed for $sha"; exit 1; }
   if [ -n "$(git -C "$REPO" diff --name-only "${deployed#code-}" HEAD -- ops/skilllab/view.py ops/skilllab/lab.py ops/skilllab/skillpage.py ops/skilllab/play.py ops/skilllab/arms.json ops/skilllab/skills ops/skills 2>/dev/null || echo changed)" ]; then
     "$REPO/ops/skilllab/view_install.sh" >> "$STATE/steward.log" 2>&1 && log "view reinstalled"
   fi

@@ -99,8 +99,12 @@ def row_of(trial_dir, arm, calls=()):
     trajectory = trial / 'agent' / 'trajectory.json'
     if trajectory.exists():
         steps = json.loads(trajectory.read_text()).get('steps') or []
-    mine = [c for c in calls if start is not None and end is not None and start <= c.get('ts', 0) <= end + 5]
-    waited = sum(c.get('gpu_wait_s') or 0 for c in mine)
+    inside = [c for c in calls if start is not None and end is not None and start <= c.get('ts', 0) <= end + 5]
+    mine = [c for c in inside if not c.get('wait_open')]
+    waited = sum(c.get('gpu_wait_s') or 0 for c in mine if c.get('status') != 499)
+    # a wait the run never saw end (the run was cut off while it waited): from its start to the run's end
+    finished = {c.get('id') for c in calls if not c.get('wait_open')}
+    waited += sum(end - c['ts'] for c in inside if c.get('wait_open') and c.get('id') not in finished)
     exception = result.get('exception_info')
     row = {
         'arm': arm, 'task': result.get('task_name'), 'trial': result.get('trial_name'),

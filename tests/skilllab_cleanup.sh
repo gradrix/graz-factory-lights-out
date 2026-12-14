@@ -16,6 +16,7 @@ STUB
 cat > "$tmp/.local/bin/python3" <<'STUB'
 #!/bin/bash
 if [[ $1 == */relay.py ]]; then
+  if [[ $RESULT == 42 ]]; then trap "" TERM; fi
   echo $$ > "$HOME/pid"
   exec sleep 15
 fi

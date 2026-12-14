@@ -54,6 +54,21 @@ lease_class() {  # factory class inside the night window, batch outside it
   if [ "$hour" -ge $((10#${window%-*})) ] && [ "$hour" -lt $((10#${window#*-})) ]; then echo factory; else echo batch; fi
 }
 
+stop_relay() {
+  local pid=$1 i
+  kill -TERM "$pid" 2>/dev/null || return 0
+  for ((i=0; i<20; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "relay $pid ignored TERM after Harbor exited, escalating" >> "$out/relay.log"
+    kill -KILL "$pid" 2>/dev/null || :
+  fi
+  wait "$pid" 2>/dev/null || :
+}
+export -f stop_relay
+
 inner() {
   export SKILLS_KEY; SKILLS_KEY=$(cat "$LAB/state/client-key")
   # The previous task's relay can still be stopping (it notices its parent is gone within 5 s): wait for a free port.
@@ -64,7 +79,7 @@ inner() {
     --log "$out/calls.jsonl" >> "$out/relay.log" 2>&1 &
   local relay=$!
   # EXIT runs after inner returns. Capture the numeric PID while the local is in scope.
-  trap "kill $relay 2>/dev/null; wait $relay 2>/dev/null" EXIT
+  trap "stop_relay $relay" EXIT
   for _ in $(seq 10); do curl -s -o /dev/null --max-time 2 "http://172.17.0.1:$port/" && break; sleep 1; done
   sleep 1
   # our own relay must be the one answering: a leftover one on the port would take the calls (2026-12-14)
