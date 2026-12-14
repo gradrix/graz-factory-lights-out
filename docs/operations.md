@@ -128,6 +128,7 @@ one text box; it sets the `factory` label, and the loop adds `question` or `chan
 hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes `ops/controller/issues.sh` (user timer
 `gflo-issues` on acer) picks up issues whose thread waits for the factory.
 
+- Which issues: every open issue labelled `factory` in each repository with the topic `gflo-factory`. The loop reads all open issues and checks the label itself (2026-12-14): Forgejo answers a label filter from its search index, which lagged 55 minutes on control-plane#22 and #23, and a filter naming a label the repository lacks seemed to match every issue (gflo had no labels, yet its unlabelled #3 was built). Each factory repository needs the labels `factory`, `change`, `question`, `app`, `project`, `working`, `stuck` and `web`.
 - Questions: one "Got it" note (or one "Queued" note while a benchmark holds the GPU), then `ops/factory/answer.py` on
   the rig (the researcher role's loop from `ops/benchmark/research.py`) posts the reply as `factory`. Comment again for
   a follow-up. By default the researcher reads snapshots of the factory repositories' `main` (vault files emptied) and
