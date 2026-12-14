@@ -206,3 +206,16 @@ class Model(unittest.TestCase):
         self.assertEqual(plan.next_action(lab_dir, x)['model'], 'gemma4-26b')
         y = plan.new(lab_dir, 'm2', ['skill'], n=2, k=1)
         self.assertNotIn('model', plan.next_action(lab_dir, y))
+
+
+class ExploreOnBase(unittest.TestCase):
+    def test_exploration_runs_on_the_base_experiments_suite_lane_and_model(self):
+        import json
+        from ops.skilllab import skillexplore
+        lab_dir = Path(tempfile.mkdtemp())
+        (lab_dir / 'experiments').mkdir()
+        (lab_dir / 'experiments' / 'b2.json').write_text(json.dumps(
+            {'name': 'b2', 'suite': '/s/build-lite-v2', 'lane': 'build', 'model': 'gemma4-26b'}))
+        x = skillexplore.new(lab_dir, 'e1', 'build-verify', 'b2')
+        self.assertEqual(x['lane'], 'build')
+        self.assertEqual(skillexplore.carried(lab_dir, x), {'suite': '/s/build-lite-v2', 'model': 'gemma4-26b'})

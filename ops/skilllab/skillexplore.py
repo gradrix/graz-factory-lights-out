@@ -157,6 +157,17 @@ def text_of(lab_dir, x, arm):
     return original(x) if arm == x['skill'] else x['variants'][arm]
 
 
+def base_of(lab_dir, x):
+    """The base experiment: its suite, lane and model carry over to the screening cells and the confirmation."""
+    path = Path(lab_dir) / 'experiments' / f'{x["base"]}.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def carried(lab_dir, x):
+    base = base_of(lab_dir, x)
+    return {k: base[k] for k in ('suite', 'model') if base.get(k)}
+
+
 def baseline_dirs(lab_dir, x):
     import labplan
     return {a: labplan.cell_dir(lab_dir, x['base'], 'search', a) for a in ('none', x['skill'])}
@@ -263,7 +274,7 @@ def next_action(lab_dir, x):
             if not labplan.finished(d):
                 return {'action': 'cell', 'experiment': name, 'split': 'screen', 'arm': arm, 'out': str(d),
                         'tasks': str(Path(lab_dir) / 'lists' / f'{name}-screen.txt'), 'n': len(x['screen']),
-                        'k': x['k'], 'skills': str(Path(lab_dir) / 'variants' / arm)}
+                        'k': x['k'], 'skills': str(Path(lab_dir) / 'variants' / arm), **carried(lab_dir, x)}
         x['screened'] = x.get('screened', []) + [a for a in x['pending'] if a not in x.get('screened', [])]
         rows_ = all_rows(lab_dir, x)
         results = x.setdefault('results', {})
@@ -347,6 +358,8 @@ def finish(lab_dir, x):
          'lists': {'search': str(Path(lab_dir) / 'lists' / f'{x["base"]}-search.txt'),
                    'heldout': str(Path(lab_dir) / 'lists' / f'{x["base"]}-heldout.txt')},
          'skills': {best: str(Path(lab_dir) / 'variants' / best)}}
+    base = base_of(lab_dir, x)
+    y.update({k: base[k] for k in ('suite', 'model', 'lane', 'heldout_is_replication') if base.get(k)})
     labplan.save(lab_dir, y)
     x['stage'] = 'confirm'
     return next_action(lab_dir, x)
@@ -395,7 +408,8 @@ def failures(lab_dir, x, arm, limit=6):
             final = str((steps[-1].get('message') if steps else '') or '')[-600:]
         failed = [k for k, v in (r.get('dims') or {}).items() if not v]
         request = ''
-        task_dir = Path(lab_dir) / 'suites' / 'skill2env-lite' / r['task'].split('/')[-1]
+        suite = Path(base_of(lab_dir, x).get('suite') or Path(lab_dir) / 'suites' / 'skill2env-lite')
+        task_dir = suite / r['task'].split('/')[-1]
         if (task_dir / 'instruction.md').exists():
             request = (task_dir / 'instruction.md').read_text()[:700]
         out.append(f'- score {r.get("score")}; failed checks: {", ".join(failed) or "none recorded"}\n'
@@ -453,6 +467,9 @@ def new(lab_dir, name, skill, base, n=12, k=3, generations=3, proposals=3, prior
     skill_dir(skill)  # one skill, known arm
     x = {'name': name, 'kind': 'explore', 'skill': skill, 'base': base, 'n': n, 'k': k, 'generations': generations,
          'proposals': proposals, 'priority': priority, 'stage': 'deps'}
+    lane = base_of(lab_dir, x).get('lane')
+    if lane:
+        x['lane'] = lane  # explored by the runner of the base experiment's lane
     labplan.save(lab_dir, x)
     return x
 

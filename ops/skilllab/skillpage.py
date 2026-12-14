@@ -257,9 +257,8 @@ def lineage(arm, lab_dir):
                 continue
             a = (state.get('arms') or {}).get(name, {})
             src = (state.get('sources') or {}).get(source['name'], {})
-            this = (pinned_commit(skill_dirs(arm, lab_dir)) if base == w.get('pinned')
-                    else base.split('~', 1)[1] if '~' in base else None)
-            return {'url': source['url'], 'watch': name, 'this_commit': this, 'pinned': base == w.get('pinned'),
+            this = base.split('~', 1)[1] if '~' in base else pinned_commit(skill_dirs(arm, lab_dir))
+            return {'url': source['url'], 'watch': name, 'this_commit': this, 'pinned': '~' not in base,
                     'latest': a.get('arm'), 'latest_commit': a.get('commit'), 'experiment': a.get('experiment'),
                     'head': src.get('head'), 'error': src.get('error'), 'checked': state.get('checked'),
                     'events': [ev for ev in state.get('events') or [] if ev.get('arm') == name]}
