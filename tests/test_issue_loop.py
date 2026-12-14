@@ -172,7 +172,7 @@ class IssueLoop(unittest.TestCase):
         env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE=str(self.fake),
                    FORGEJO_API='https://git.example/api/v1', FORGEJO_TOKEN_FILE=str(self.fake / 'token'),
                    GFLO_NTFY_TOKEN_FILE=str(self.fake / 'ntfy'), GFLO_NTFY_URLS='https://ntfy.example',
-                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_ROUTE=str(self.bin / 'route'),
+                   PROMETHEUS_URL='http://prom.example', XDG_RUNTIME_DIR=str(self.fake), GFLO_IMPROVE_STAMP=str(self.fake / 'improve.stamp'), GFLO_INTERVENTIONS=str(self.fake / 'interventions.json'), GFLO_SWEEP_STAMP=str(self.fake / 'sweep.stamp'), GFLO_SWEEP_EVERY_S='3600' if getattr(self, 'sweep', False) else '0', GFLO_IMPROVE_EVERY_S=getattr(self, 'improve_every', ''), GFLO_ROUTE=str(self.bin / 'route'),
                    GFLO_LABAPPLY=str(self.bin / 'labapply'), GFLO_LABAPPLY_RESULTS=str(self.fake / 'la-results'),
                    GFLO_HOSTED_AUTH=str(self.bin / 'hosted-auth'),
                    GFLO_HEAL_STATE=str(self.fake / 'heal'), GFLO_HEAL_REMOTE=str(self.fake / 'gflo.git'), GFLO_HEAL_MIRROR='', GFLO_HEAL_SOURCE=str(self.fake / 'gflo-seed'), GFLO_PROPOSALS=str(self.fake / 'proposals.jsonl'),
@@ -1242,7 +1242,15 @@ class IssueLoop(unittest.TestCase):
             {'user': {'login': 'owner'}, 'body': 'retry'}])
         self.assertEqual(self.kinds(self.run_loop(), 5), ['ack', 'reply'])
 
+    def test_self_improvement_is_off_unless_switched_on(self):
+        # owner 2026-12-13: the factory builds apps, not itself; 2026-12-14 improve.py still ran (no stamp yet, and the
+        # switch-off was only a very long interval) and filed gradrix/gflo#3, which the loop then built
+        (self.fake / 'ledger').touch()
+        self.run_loop()
+        self.assertNotIn('improve.py', self.rig_log())
+
     def test_self_improvement_starts_once_a_ledger_exists_and_then_rests(self):
+        self.improve_every = '21600'
         self.run_loop()
         self.assertNotIn('improve.py', self.rig_log())  # no finished builds yet: nothing to learn from
         (self.fake / 'ledger').touch()

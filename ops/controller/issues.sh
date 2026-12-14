@@ -852,10 +852,13 @@ done < <(repos)
 # has a ledger of finished builds, ops/factory/improve.py looks for a problem in the factory itself that recurs across
 # them and may file one change request on the factory's own repository (label self-improvement); the loop above then
 # builds it into a pull request like any other change. Merging stays with the owner.
-IMPROVE_EVERY_S=${GFLO_IMPROVE_EVERY_S:-21600}
+# Off unless GFLO_IMPROVE_EVERY_S is set to a number of seconds (owner 2026-12-13: the factory builds apps, not itself;
+# 2026-12-14 a very long interval did not keep it off: with no stamp yet it ran at once and filed gradrix/gflo#3).
+IMPROVE_EVERY_S=${GFLO_IMPROVE_EVERY_S:-off}
 IMPROVE_STAMP=${GFLO_IMPROVE_STAMP:-$HOME/.local/state/gflo-issues/improve.stamp}
 improve() {
   local sha dir hold=""
+  [[ $IMPROVE_EVERY_S =~ ^[0-9]+$ ]] || return 0
   if [ -f "$IMPROVE_STAMP" ] && [ $(( $(date +%s) - $(stat -c %Y "$IMPROVE_STAMP") )) -lt "$IMPROVE_EVERY_S" ]; then return 0; fi
   [ "$(rig 'test -s ~/factory/ledger.jsonl && echo ledger' 2>/dev/null || true)" = ledger ] || return 0
   # one at a time: a batch-class run can wait hours behind factory builds, and every 6 h another was queued behind it
