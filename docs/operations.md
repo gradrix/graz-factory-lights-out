@@ -229,7 +229,7 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   head commit. `pathguard.sh` guards every `gflo-factory`
   repository of the owner (default: `.forgejo/`, `.github/`, `.githooks/`, secrets files) and lets a Forgejo workflow
   written by the factory pass when every job runs on `untrusted` and it references no secret, no job token and no
-  `pull_request_target` (decision 007); tests `tests/test_pathguard.py`.
+  `pull_request_target` (decision 007). A factory Python test module under `tests/` (`test_*.py`) is exempt from the secrets-name rule alone, so a test of secret redaction passes while secret files and every other guarded path still fail (control-plane#23 lost an attempt to it, 2026-12-14); tests `tests/test_pathguard.py`.
 - A failed deploy is fixed by the factory once on its own (2026-12-11): the loop posts a `retry` note with the deploy
   error (no page) and starts a new build whose request carries that note; a second failed deploy since the owner last
   wrote goes to the owner (stuck, ping "Needs you"). `serve.py` refuses a deploy.json that listens on loopback

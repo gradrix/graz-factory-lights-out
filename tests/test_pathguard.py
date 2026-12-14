@@ -88,6 +88,24 @@ class PathGuard(unittest.TestCase):
         self.pr('control-plane', 9, 'gradrix', ['.forgejo/workflows/ci.yml'], {'.forgejo/workflows/ci.yml': 'anything'})
         self.assertEqual(self.run_guard()['sha9']['state'], 'success')
 
+    def test_a_factory_test_about_secrets_passes_but_secret_files_and_structural_paths_do_not(self):
+        # control-plane#23 (2026-12-14): a test that secrets are redacted failed the check by its name alone
+        self.pr('control-plane', 7, 'factory', ['tests/atoms/test_escaped_secret_redaction.py', 'app.py'])
+        self.assertEqual(self.run_guard()['sha7']['state'], 'success')
+        cases = {'secret material': ['config/secrets.yml'], 'test-named data': ['tests/secrets.json'],
+                 'not a test module': ['tests/secret_values.py'], 'test outside tests': ['test_secret.py'],
+                 'hooks folder': ['.githooks/tests/test_secret.py'], 'owner-only home-lab path': None}
+        for n, (label, files) in enumerate(cases.items(), 10):
+            with self.subTest(label):
+                repo = 'control-plane'
+                if files is None:
+                    repo, files = 'home-lab', ['ansible/inventory/tests/test_secret.py']
+                self.pr(repo, n, 'factory', files)
+                self.assertEqual(self.run_guard()[f'sha{n}']['state'], 'failure')
+                self.routes[f'repos/gradrix/{repo}/pulls?state=open'] = []
+        self.pr('control-plane', 20, 'mallory', ['tests/test_secret.py'])  # the exemption is the factory's only
+        self.assertEqual(self.run_guard()['sha20']['state'], 'failure')
+
     def test_every_factory_repository_of_the_owner_is_guarded(self):
         self.pr('recipes', 3, 'factory', ['.githooks/pre-commit'])
         self.assertEqual(self.run_guard()['sha3']['state'], 'failure')

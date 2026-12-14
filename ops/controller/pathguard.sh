@@ -16,6 +16,11 @@ declare -A GUARD=(
 DEFAULT_GUARD='^(\.forgejo/|\.github/|\.githooks/|.*secrets?[^/]*$)'  # every other repository with the topic gflo-factory
 BOT=factory
 WORKFLOW='^\.forgejo/workflows/[^/]+\.ya?ml$'
+# The name rule (a path containing "secret") is for secret material such as secrets.yml. A Python test file of the factory's
+# is exempt from that rule alone: control-plane#23's tests/atoms/test_escaped_secret_redaction.py (a test that secrets are
+# redacted) failed this check and cost an attempt (2026-12-14). Every other rule still applies to it.
+NAME_RULE='|.*secrets?[^/]*$'
+TESTFILE='(^|/)tests?/([^/]+/)*test_[^/]*\.py$'
 api() { curl -sf -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' "$@"; }
 # A workflow the factory wrote is not sensitive when it cannot reach beyond the untrusted runner (decision 007): every job
 # runs on `untrusted`, no secret or job token is referenced and no pull_request_target trigger (it runs with the base's rights).
@@ -43,7 +48,12 @@ for repo in "${!GUARD[@]}"; do
     hits=$(printf '%s\n' "${files[@]}" | grep -E "${GUARD[$repo]}" | sort -u || true)
     if [ "$by" = "$BOT" ] && [ -n "$hits" ]; then  # factory workflows confined to the untrusted runner pass
       kept=""
-      while read -r f; do [[ $f =~ $WORKFLOW ]] && confined "$repo" "$sha" "$f" || kept+="$f"$'\n'; done <<<"$hits"
+      structural=${GUARD[$repo]//"$NAME_RULE"/}
+      while read -r f; do
+        if [[ $f =~ $WORKFLOW ]] && confined "$repo" "$sha" "$f"; then continue; fi
+        if [[ $f =~ $TESTFILE ]] && ! grep -qE "$structural" <<<"$f"; then continue; fi
+        kept+="$f"$'\n'
+      done <<<"$hits"
       hits=$(grep -v '^$' <<<"$kept" || true)
     fi
     if [ "$by" = "$OWNER" ] || [ -z "$hits" ]; then
