@@ -87,6 +87,7 @@
    "repo": "tewea/z_image_turbo_bf16_nsfw",
    "dir": "zit-nsfw-v2",
    "transformer_file": "z_image_turbo_bf16_nsfw_v2.safetensors",
+   "sha256": "c011d23d83978ec8e6363ee619f142b5ab3b2bf4d3f5182579ffff603c5a8e9a",
    "base": "z-image-turbo",
    "patterns": [
     "z_image_turbo_bf16_nsfw_v2.safetensors"
