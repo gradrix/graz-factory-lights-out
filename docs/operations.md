@@ -295,7 +295,7 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   does not count as an attempt (2026-12-12: gflo#1 spent its last attempt on a bug fixed an hour before).
 - Live exploration (unit 30 slice B, decision 008): a change that goes live is not called done until
   `ops/factory/explore.py` has used it (Playwright on the rig under a factory GPU lease, GET only, same-origin pages,
-  model-free checks for load errors and "not set up" text, the role model judging each acceptance criterion). The release
+  model-free checks for load errors and "not set up" text, the role model judging each acceptance criterion). Only something the pages show wrong or missing is `partial` or `not_met`; what pages cannot tell is `unverifiable` and is not a gap, an empty list from an empty source is right, and text the app displays from its data is data (2026-12-14: control-plane#23's judge read an issue title as a warning). The release
   is remembered in RUN/released so later rounds do not merge, deploy or route again. Gaps: an `explore` note with the
   findings, and a new build on its own whose request carries them ("Found when the factory used the live app"), at most
   `GFLO_EXPLORE_ROUNDS` (2) times since the owner last wrote; then stuck with a ping. OK: "Done" says what was checked; a

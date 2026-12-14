@@ -138,3 +138,12 @@ class Judge(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class JudgeRules(unittest.TestCase):
+    def test_the_judge_marks_what_pages_cannot_show_unverifiable_and_reads_displayed_data_as_data(self):
+        # control-plane#23 2026-12-14: the judge read an issue title ("Board shows no issues ...") as the app's warning,
+        # called an empty repository's empty list a gap and marked "can't be confirmed" partial: a fix built for nothing
+        self.assertIn('never "partial"', explore.JUDGE)
+        self.assertIn('An empty list is right when the source has nothing to list', explore.JUDGE)
+        self.assertIn('is data, not the app\'s own message', explore.JUDGE)

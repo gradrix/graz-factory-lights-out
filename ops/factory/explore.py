@@ -85,7 +85,12 @@ JUDGE = ('You check a deployed app against its owner\'s acceptance criteria, usi
          'url, title, visible text, links, number of forms, buttons). For each criterion, in the given order, answer '
          '"met", "partial", "not_met", or "unverifiable" (checking it would need an action not allowed on production, '
          'such as stopping a service or submitting a form, and nothing on the pages decides it). Placeholder text, '
-         'empty states or "not configured" messages where the criterion expects real data mean "not_met". Quote the '
+         'empty states or "not configured" messages where the criterion expects real data mean "not_met". '
+         '"partial" and "not_met" need something the pages show wrong or missing that should be there; when the pages '
+         'cannot tell (no data to show it, a code-level property, a case that would need a failure), the verdict is '
+         '"unverifiable", never "partial". An empty list is right when the source has nothing to list (a repository '
+         'with no issues). Text the app displays from its data (issue titles, card text, names) is data, not the '
+         'app\'s own message. Quote the '
          'page text you rely on in "evidence" (at most 200 characters) and give its url in "page". Answer JSON only: '
          '{"criteria": [{"criterion": "...", "verdict": "...", "evidence": "...", "page": "..."}], '
          '"summary": "one sentence for the owner"}.')
