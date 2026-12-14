@@ -85,3 +85,27 @@ class Exploration(unittest.TestCase):
         self.assertIn('+0.200', page)                            # i1's effect shown as with − without
         self.assertIn('no usable proposal in 6 attempts', page)
         self.assertIn('Best text so far (p)', page)
+
+
+class Health(unittest.TestCase):
+    def test_a_cell_counts_its_unscored_runs_by_cause_and_its_thrown_away_attempts(self):
+        d = Path(tempfile.mkdtemp())
+        (d / 'void').mkdir()
+        (d / 'void' / 'task_a').write_text('2026-12-14T10:00\n2026-12-14T10:05\n')
+        rows = ([{'score': 1.0, 'exception': None}] * 6 + [{'score': None, 'exception': 'no model answer'}]
+                + [{'score': None, 'exception': 'AgentTimeoutError'}] + [{'score': None, 'exception': None}]
+                + [{'score': 0.5, 'exception': 'AgentTimeoutError'}])
+        h = view.health(rows, d)
+        self.assertEqual((h['runs'], h['scored'], h['void'], h['timeout'], h['no_reward'], h['other'], h['void_attempts']),
+                         (10, 7, 1, 2, 1, 0, 2))
+        self.assertTrue(h['bad'])
+        self.assertFalse(view.health([{'score': 1.0}] * 10, d)['bad'])
+
+
+class ServedAsAScript(unittest.TestCase):
+    def test_every_name_the_page_uses_is_defined_before_the_server_starts(self):
+        # view.py runs as a script; a helper defined after `main()` is missing while it serves (2026-12-14 outage)
+        source = (ROOT / 'ops' / 'skilllab' / 'view.py').read_text()
+        tail = source[source.index("\nif __name__ == '__main__':"):]
+        self.assertNotIn('\ndef ', tail)
+        self.assertNotIn('\nclass ', tail)

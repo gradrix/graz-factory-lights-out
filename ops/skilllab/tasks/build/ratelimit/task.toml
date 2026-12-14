@@ -1,0 +1,28 @@
+schema_version = "1.3"
+artifacts = [ "/workspace/ratelimit.py",]
+
+[task]
+name = "skilllab-build/ratelimit"
+description = "Build a thread-safe rate limiting module (token bucket and sliding window) with an injectable clock."
+keywords = [ "build", "python", "library", "concurrency",]
+
+[metadata]
+archetype = "build"
+complexity = "extended"
+split = "heldout"
+
+[verifier]
+network_mode = "public"
+timeout_sec = 900.0
+
+[agent]
+network_mode = "public"
+timeout_sec = 2400.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 1800.0
+os = "linux"
+cpus = 2
+memory_mb = 4096
+storage_mb = 8192

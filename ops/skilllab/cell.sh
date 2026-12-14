@@ -79,6 +79,13 @@ inner() {
       [ -e "$(dirname "$r")/trial.log" ] && jq -r '.agent_result.n_input_tokens // 0' "$r"; done | grep -cx 0)
     if [ "${dead:-0}" -gt 0 ]; then
       echo "$TASK: $dead runs got no model answer; the task runs again" >> "$out/harbor.log"; rc=75
+      # the third void attempt of a task means the setup is broken, not unlucky: raise a health alert (view, phone)
+      mkdir -p "$out/void"; echo "$(date -Is)" >> "$out/void/$TASK"
+      if [ "$(wc -l < "$out/void/$TASK")" -ge 3 ]; then
+        mkdir -p "$LAB/state"
+        echo "$(date -Is) $(basename "$out") $TASK: 3 attempts without a model answer; runs paused 1 h, see $out/relay.log" > "$LAB/state/health-alert"
+        rc=76
+      fi
     fi
   fi
   return $rc
@@ -106,6 +113,7 @@ while read -r TASK; do
   rc=$?
   [ "$rc" = 0 ] || break
   touch "$out/done/$TASK"
+  rm -f "$out/void/$TASK" "$LAB/state/health-alert"  # a task with model answers again: the setup works
 done < "$tasks"
 python3 "$CODE/ops/skilllab/lab.py" rows "$out/jobs" --arm "$arm" --calls "$out/calls.jsonl" > "$out/rows.jsonl"
 if [ "$rc" = 0 ]; then

@@ -74,8 +74,13 @@ class Studio:
         self.index = json.loads(self.file.read_text()) if self.file.exists() else dict(
             skills=[], suites=[], jobs=[], releases=[], automation=False, seen=[])
         for job in self.index['jobs']:
-            if job['status'] == 'running':
-                job.update(status='failed', error='Interrupted by restart. Review partial results before retrying.')
+            interrupted = job['status'] == 'failed' and str(job.get('error')).startswith('Interrupted by restart. ')
+            if job['status'] == 'running' or interrupted:  # a deploy restarts the view: run the job again, twice at most
+                job['restarts'] = job.get('restarts', 0) + 1
+                if job['restarts'] <= 2:
+                    job.update(status='queued', error=None, rows=[])
+                else:
+                    job.update(status='failed', error='Interrupted by restart three times. Review partial results before retrying.')
         if (Path.home()/'factory/ledger.jsonl').is_file():
             os.environ.setdefault('SKILLS_FACTORY_LEDGER', str(Path.home()/'factory/ledger.jsonl'))
         if not self.file.exists():
@@ -89,7 +94,7 @@ class Studio:
     def state(self):
         with self.lock:
             state = copy.deepcopy(self.index)
-        return dict(state, models=self.models, discoveries=discovery.discover(self.lab))
+        return dict(state, models=self.models, discoveries=discovery.discover(self.lab), benchmarked=benchmarked(self.lab))
 
     def save(self, name, text):
         name, text = slug(name), string(text)
@@ -321,3 +326,41 @@ class Studio:
                                          tools=[c.get('function_name') for c in s.get('tool_calls') or []])
                                     for s in steps if s.get('source') == 'agent'])
         return result
+
+
+def benchmarked(lab):
+    """The pinned and upstream skill sets the lab runs as agent benchmark arms (arms.json entries from ops/skills, and
+    versions found upstream under LAB/variants), with their source, size and newest result: Studio shows them beside
+    its own single-prompt library, linking to their benchmark pages."""
+    import sys
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    try:
+        import lab as lab_mod
+        import skillpage
+    except ImportError:
+        return []
+    arms = json.loads((HERE / 'arms.json').read_text()).get('arms', {})
+    names = [a for a, dirs in arms.items() if dirs and all(str(d).startswith('skills/') for d in dirs)]
+    names += sorted(p.name for p in (Path(lab) / 'variants').glob('*~*') if p.is_dir())
+    rows = []
+    for cell_json in sorted((Path(lab) / 'runs').glob('*/cell.json')):
+        rows.append((json.loads(cell_json.read_text()).get('arm'), cell_json.parent))
+    out = []
+    for arm in names:
+        info = skillpage.lineage(arm, lab) or {}
+        dirs = skillpage.skill_dirs(arm, lab, [])
+        words = sum(d.get('words', 0) for d in skillpage.describe(dirs))
+        verdicts = []
+        for name, d in rows:
+            if name != arm or '-screen-' in d.name:
+                continue
+            experiment = d.name.rsplit(f'-{arm}', 1)[0]
+            mine = lab_mod._read_rows([d / 'rows.jsonl'])
+            base = lab_mod._read_rows([d.parent / f'{experiment}-none' / 'rows.jsonl'])
+            if mine and base:
+                verdicts.append({'experiment': experiment, 'verdict': lab_mod.compare(mine + base, arm)['verdict'], 'runs': len(mine)})
+        out.append({'arm': arm, 'skills': len(dirs), 'words': words, 'source': info.get('url'),
+                    'commit': (info.get('this_commit') or '')[:7], 'newest': (info.get('head') or '')[:7],
+                    'latest_version': info.get('latest'), 'results': verdicts})
+    return out

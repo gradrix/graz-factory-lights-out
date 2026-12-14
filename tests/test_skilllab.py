@@ -92,6 +92,11 @@ def rows_for(arm, effect, tasks=30, k=4, seed=1, noise=0.1):
 
 
 class Compare(unittest.TestCase):
+    def test_headroom_counts_the_tasks_no_skill_does_not_already_solve(self):
+        rows = [{'arm': 'none', 'task': 't1', 'score': 1.0}, {'arm': 'none', 'task': 't1', 'score': 1.0},
+                {'arm': 'none', 'task': 't2', 'score': 0.5}, {'arm': 's', 'task': 't1', 'score': 1.0, 'skill_opened': True}]
+        self.assertEqual(lab.compare(rows, 's')['headroom'], {'tasks': 2, 'below_ceiling': 1})
+
     def test_the_resolution_shrinks_with_more_tasks_and_says_how_many_a_small_gain_needs(self):
         few = lab.compare(rows_for('none', 0, tasks=5) + rows_for('s', 0, tasks=5, seed=2), 's')['resolution']
         many = lab.compare(rows_for('none', 0, tasks=40) + rows_for('s', 0, tasks=40, seed=2), 's')['resolution']

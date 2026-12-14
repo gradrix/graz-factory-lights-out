@@ -126,7 +126,13 @@ function library(){
  <label>SKILL.md<textarea spellcheck="false" rows="15" id="text">${esc(text)}</textarea></label>
  <div class="actions">${btn('save','Save revision','',true)} ${btn('generate','Generate tests')}<label>Import <input id="import" type="file" accept=".md,.txt"></label></div></article>`+
  (draft||!vs.length?'':`<article><header><h2>Revision history</h2><div class="actions">${btn('go','Try in playground',3)} ${btn('go','Compare revisions',5)}</div></header>
- ${vs.map((v,i)=>`<div class="row"><div><b>${esc(v.id)}</b> · ${date(v.at)}</div><div class="actions">${btn('diff','Diff with editor',i)}${btn('restore','Load',i)}${btn('download','Export',i)}</div></div>`).join('')}<div id="diff"></div></article>`)
+ ${vs.map((v,i)=>`<div class="row"><div><b>${esc(v.id)}</b> · ${date(v.at)}</div><div class="actions">${btn('diff','Diff with editor',i)}${btn('restore','Load',i)}${btn('download','Export',i)}</div></div>`).join('')}<div id="diff"></div></article>`)+benchmarked()
+}
+function benchmarked(){
+ const b=state.benchmarked||[]
+ if(!b.length)return ''
+ return `<article><header><h2>Benchmarked skill sets</h2></header><p><small>Pinned copies of upstream stacks and the newer versions the lab found. They are measured as whole stacks in agent runs (Pi builds and is checked by hidden tests), not by the single-prompt trials above.</small></p>
+ ${b.map(s=>`<div class="row"><div><a href="/skill/${encodeURIComponent(s.arm)}"><b>${esc(s.arm)}</b></a> · ${s.skills} skills, ${s.words.toLocaleString()} words${s.source?` · <a href="${esc(s.source)}">source</a> ${esc(s.commit||'')}${s.newest&&s.newest!==s.commit?` (newest upstream ${esc(s.newest)})`:''}`:''}${s.latest_version&&s.latest_version!==s.arm?` · newer version: <a href="/skill/${encodeURIComponent(s.latest_version)}">${esc(s.latest_version)}</a>`:''}</div><div>${s.results.length?s.results.map(r=>`${esc(r.experiment)}: <b>${esc(r.verdict)}</b> (${r.runs} runs)`).join(' · '):'<small>queued, no runs yet</small>'}</div></div>`).join('')}</article>`
 }
 function modelFields(local=false){
  let first=true

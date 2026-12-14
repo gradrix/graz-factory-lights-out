@@ -201,6 +201,9 @@ def compare(rows_, arm, base='none'):
     score, noise = out['metrics']['score'], out['noise']
     opened = [r['skill_opened'] for r in rows_ if r['arm'] == arm]
     out['resolution'] = resolution(rows_, arm, base, noise)
+    base_tasks = _per_task(rows_, base, 'score')
+    out['headroom'] = ({'tasks': len(base_tasks), 'below_ceiling': sum(statistics.fmean(v) < 0.95 for v in base_tasks.values())}
+                       if base_tasks else None)  # tasks no skill already solves cannot show a gain
     out['skill_opened_share'] = round(sum(opened) / len(opened), 3) if opened else None
     if not score:
         out['verdict'] = 'no data'

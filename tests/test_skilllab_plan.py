@@ -197,3 +197,12 @@ class DeclaredSplits(unittest.TestCase):
         self.assertEqual((lab_dir / 'lists' / 'b2-heldout.txt').read_text().split(), ['c'])
         self.assertEqual(x['n'], 3)
         self.assertNotIn('heldout_is_replication', x)
+
+
+class Model(unittest.TestCase):
+    def test_an_experiment_with_its_own_model_passes_it_to_every_cell(self):
+        lab_dir = Path(tempfile.mkdtemp())
+        x = plan.new(lab_dir, 'm1', ['skill'], n=2, k=1, model='gemma4-26b')
+        self.assertEqual(plan.next_action(lab_dir, x)['model'], 'gemma4-26b')
+        y = plan.new(lab_dir, 'm2', ['skill'], n=2, k=1)
+        self.assertNotIn('model', plan.next_action(lab_dir, y))

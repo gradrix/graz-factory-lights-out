@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Connect Four</title>
+<style>body{font:16px system-ui;background:#0e2a47;color:#fff;text-align:center}canvas{cursor:pointer;margin:10px}</style>
+</head><body>
+<h1>Connect Four</h1>
+<p id="status"></p><p id="score">Score: red 0 – yellow 0</p>
+<canvas id="c" width="490" height="420"></canvas>
+<p><button id="new">New game</button> · click a column or press 1–7</p>
+<script type="module">
+import { createGame, drop } from './logic.js';
+let s = createGame(), wins = { 1: 0, 2: 0 };
+const c = document.getElementById('c'), g = c.getContext('2d'), S = 70, NAME = { 1: 'Red', 2: 'Yellow' }, COL = { 0: '#08182b', 1: '#e63946', 2: '#ffd23f' };
+function draw() {
+  g.fillStyle = '#1d4e89'; g.fillRect(0, 0, c.width, c.height);
+  s.board.forEach((row, r) => row.forEach((v, k) => {
+    g.fillStyle = COL[v]; g.beginPath(); g.arc(k * S + 35, r * S + 35, 28, 0, 7); g.fill();
+  }));
+  g.strokeStyle = '#fff'; g.lineWidth = 4;
+  for (const [r, k] of s.line) { g.beginPath(); g.arc(k * S + 35, r * S + 35, 30, 0, 7); g.stroke(); }
+  document.getElementById('status').textContent = s.winner ? `${NAME[s.winner]} wins!` : s.draw ? 'Draw' : `${NAME[s.turn]} to move`;
+  document.getElementById('score').textContent = `Score: red ${wins[1]} – yellow ${wins[2]}`;
+}
+function play(col) { const before = s; s = drop(s, col); if (s.winner && !before.winner) wins[s.winner]++; draw(); }
+c.onclick = e => play(Math.floor((e.clientX - c.getBoundingClientRect().left) / S));
+addEventListener('keydown', e => { if (/^[1-7]$/.test(e.key)) play(Number(e.key) - 1); });
+document.getElementById('new').onclick = () => { s = createGame(); draw(); };
+draw();
+</script></body></html>

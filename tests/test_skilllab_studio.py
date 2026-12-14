@@ -63,3 +63,40 @@ class StudioTest(unittest.TestCase):
             endpoints = Endpoints(self.s.lab, lambda: {})
             thread.assert_called_once_with(target=endpoints.studio.worker, daemon=True)
             thread.return_value.start.assert_called_once()
+
+
+class RestartTest(unittest.TestCase):
+    def test_a_job_cut_by_a_restart_is_queued_again_twice_then_fails(self):
+        import json
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        jobs = [dict(id='a', status='running', rows=[{'x': 1}]),
+                dict(id='b', status='failed', error='Interrupted by restart. Review partial results before retrying.'),
+                dict(id='c', status='failed', error='ValueError during execution')]
+        (root / 'studio').mkdir()
+        (root / 'studio' / 'index.json').write_text(json.dumps(dict(skills=[], suites=[], jobs=jobs, releases=[], automation=False, seen=[])))
+        s = Studio(root, models=[])
+        got = {j['id']: (j['status'], j.get('rows')) for j in s.index['jobs']}
+        self.assertEqual(got, {'a': ('queued', []), 'b': ('queued', []), 'c': ('failed', None)})
+        for _ in range(2):
+            for j in s.index['jobs']:
+                if j['id'] == 'a':
+                    j['status'] = 'running'
+            s.commit()
+            s = Studio(root, models=[])
+        self.assertEqual(next(j for j in s.index['jobs'] if j['id'] == 'a')['status'], 'failed')
+
+
+class BenchmarkedTest(unittest.TestCase):
+    def test_studio_lists_the_pinned_upstream_stacks_with_their_source(self):
+        from ops.skilllab.studio import benchmarked
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = {s['arm']: s for s in benchmarked(Path(tmp.name))}
+        self.assertTrue({'sflo', 'sflo-new', 'sflo-open', 'matt'} <= set(out))
+        self.assertNotIn('build-verify', out)  # our own lab skills are in Studio's library already
+        self.assertEqual(out['matt']['source'], 'https://github.com/mattpocock/skills')
+        self.assertEqual(out['matt']['commit'], '9169c92')
+        self.assertEqual(out['sflo-open']['skills'], 5)
+        self.assertEqual(out['matt']['results'], [])

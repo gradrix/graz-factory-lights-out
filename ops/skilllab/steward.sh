@@ -6,7 +6,8 @@
 #   1. keeps ops/skilllab/runner.sh alive on the rig, the main one and the build lane (unless ~/skills-lab/STOP exists);
 #   2. stages a fresh hosted login for the judge when the runner asks (LAB/state/needs-auth), with
 #      ops/controller/hosted_auth.sh (access token only, never the refresh capability);
-#   3. pings the phone once per new published skill (promotions.jsonl), the factory's "done" rule.
+#   3. pings the phone once per new published skill (promotions.jsonl), the factory's "done" rule;
+#   4. pings the phone once per trial-setup health alert (LAB/state/health-alert, written by cell.sh).
 # Environment: GFLO_RIG (default monster-gaming-pc.lan), GFLO_NTFY_URLS, GFLO_NTFY_TOPIC, GFLO_NTFY_TOKEN_FILE.
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -54,4 +55,14 @@ if [ "${now:-0}" -gt "$seen" ]; then
       "$url/$NTFY_TOPIC" >/dev/null && break
   done
   echo "$now" > "$STATE/promotions-seen"; log "published: $new"
+fi
+
+# 4. a broken trial setup (cell.sh: a task three times without a model answer) pings the phone once per alert
+alert=$(rig 'cat ~/skills-lab/state/health-alert 2>/dev/null')
+if [ -n "$alert" ] && [ "$alert" != "$(cat "$STATE/health-alert-seen" 2>/dev/null)" ]; then
+  token=$(cat "$NTFY_TOKEN_FILE" 2>/dev/null) && for url in $NTFY_URLS; do
+    curl -fsS -m 20 -H "Authorization: Bearer $token" -H "Title: Skills lab: trial setup broken" -H "Tags: warning" \
+      -H "Click: https://skills.ts.vpn.lmgx.site/" --data-binary "$alert" "$url/$NTFY_TOPIC" >/dev/null && break
+  done
+  echo "$alert" > "$STATE/health-alert-seen"; log "health alert: $alert"
 fi

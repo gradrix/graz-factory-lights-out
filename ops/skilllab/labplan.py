@@ -100,6 +100,8 @@ def next_action(lab_dir, x):
                           'tasks': tasks_file(lab_dir, x, stage), 'n': x['n'], 'k': x['k']}
                 if x.get('suite'):
                     action['suite'] = x['suite']
+                if x.get('model'):
+                    action['model'] = x['model']
                 skills = (x.get('skills') or {}).get(arm.split('+')[0])
                 return dict(action, skills=skills) if skills else action
         rows = []
@@ -175,7 +177,7 @@ def next_overall(lab_dir, lane=''):
     return {'action': 'idle', 'blocked': blocked}
 
 
-def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0):
+def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0, model=None):
     lab_dir = Path(lab_dir)
     own = suite is not None
     suite = Path(suite) if own else lab_dir / 'suites' / 'skill2env-lite'
@@ -197,6 +199,8 @@ def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', pr
         x['lane'] = lane
     if priority:
         x['priority'] = priority
+    if model:
+        x['model'] = model  # the router model the agent uses (default qwen4-35b, cell.sh)
     save(lab_dir, x)
     return x
 
@@ -243,6 +247,7 @@ def main(argv=None):
     n.add_argument('--all-tasks', action='store_true')
     n.add_argument('--lane', default='')
     n.add_argument('--priority', type=int, default=0)
+    n.add_argument('--model', help='router model for the agent (default qwen4-35b)')
     pr = sub.add_parser('promote')
     pr.add_argument('arm')
     pr.add_argument('--repo', required=True)
@@ -258,7 +263,7 @@ def main(argv=None):
         save(a.lab, x)
         return
     if a.command == 'new':
-        print(json.dumps(new(a.lab, a.name, a.arms.split(','), a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority)))
+        print(json.dumps(new(a.lab, a.name, a.arms.split(','), a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority, a.model)))
         return
     print(json.dumps(next_overall(a.lab, a.lane)))
 

@@ -97,6 +97,7 @@ def cells(lab_dir=None):
                     'done': done, 'trials_done': trials, 'rows': rows, 'live': live,
                     'tasks_done': tasks_done, 'tasks_total': tasks_total,
                     'eta': None if done else eta(meta.get('started'), tasks_done, tasks_total)})
+        out[-1]['health'] = health(rows, d)
     return out
 
 
@@ -115,6 +116,7 @@ def experiments(all_cells):
                     'tasks': len({r['task'] for r in rows}), 'trials': len(rows),
                     'base': next(({'trials': len(c['rows'])} for c in group if c['arm'] == 'none'), None),
                     'noise': lab.noise_floor(rows, 'none'), 'live': any(c.get('live') for c in group),
+                    'headroom': lab.compare(rows, 'none').get('headroom') if any(c['arm'] == 'none' for c in group) else None,
                     'arms': [lab.compare(rows, arm) for arm in arms]})
     return out
 
@@ -137,6 +139,19 @@ def lease():
                         for w in state.get('waiting') or []]}
 
 
+def health(rows, d):
+    """How a cell's runs went: scored, without a model answer, timed out, without a reward, other errors, and task
+    attempts thrown away because no run got a model answer (cell.sh reruns them). `bad`: over 10% not scored."""
+    void = sum(1 for r in rows if r.get('exception') == 'no model answer')
+    timeout = sum(1 for r in rows if 'Timeout' in str(r.get('exception') or ''))
+    unscored = sum(1 for r in rows if r.get('score') is None)
+    no_reward = sum(1 for r in rows if r.get('score') is None and not r.get('exception'))
+    other = unscored - void - no_reward - sum(1 for r in rows if r.get('score') is None and 'Timeout' in str(r.get('exception') or ''))
+    reruns = sum(len(p.read_text().splitlines()) for p in (Path(d) / 'void').glob('*')) if (Path(d) / 'void').is_dir() else 0
+    return {'runs': len(rows), 'scored': len(rows) - unscored, 'void': void, 'timeout': timeout, 'no_reward': no_reward,
+            'other': max(other, 0), 'void_attempts': reruns, 'bad': bool(rows) and unscored / len(rows) > 0.1}
+
+
 def data():
     all_cells = cells()
     replays = [report | {"name": path.parents[1].name, "run": path.parent.name} for path in sorted((LAB / "replays").glob("*/*/comparison.json"))
@@ -145,7 +160,8 @@ def data():
             'cells': [{k: v for k, v in c.items() if k != 'rows'} | {'rows': len(c['rows'])} for c in all_cells],
             'promotions': read_rows(LAB / 'promotions.jsonl'), 'explorations': explorations(),
             'skills': __import__('skillpage').arms_index(all_cells),
-            'upstream': read_json(LAB / 'upstream' / 'state.json', None)}
+            'upstream': read_json(LAB / 'upstream' / 'state.json', None),
+            'alert': (LAB / 'state' / 'health-alert').read_text().strip() if (LAB / 'state' / 'health-alert').exists() else None}
 
 
 def e(value):
@@ -292,6 +308,9 @@ def page(d):
 A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
 <div class="status"><div><span>GPU</span>{holder}</div><div><span>Waiting</span>{waiting}</div>
 <div><span>Cells</span>{sum(c['done'] for c in d['cells'])} done, {sum(not c['done'] for c in d['cells'])} running or queued</div></div>"""]
+    if d.get('alert'):
+        parts.append(f'<p class="bad"><b>Trial setup broken:</b> {e(d["alert"])}. Runs are paused and retried hourly; '
+                     'no score is recorded from runs without a model answer.</p>')
     for r in d.get('replays', []):
         comparison = r['comparison']
         metrics = comparison['metrics']
@@ -312,6 +331,10 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
         noise = x['noise']
         noise_text = (f'no-skill noise ±{noise["halfwidth"]:.3f} ({noise["tasks_that_vary"]:.0%} of tasks vary between runs)'
                       if noise else 'no-skill noise not measured yet (needs ≥2 runs per task)')
+        room = x.get('headroom')
+        if room:
+            noise_text += (f' · headroom: no skill scores under 0.95 on {room["below_ceiling"]} of {room["tasks"]} tasks'
+                           + (' (<span class="bad">mostly at the ceiling: little a skill can show</span>)' if room["below_ceiling"] < room["tasks"] / 2 else ''))
         parts.append(f'<h2>{e(x["name"])}</h2><p class="muted">{e(x["model"])} · {x["tasks"]} tasks · {x["trials"]} runs · {noise_text}' + (' · <b>partial</b>: includes the finished tasks of cells still running' if x.get('live') else '') + '</p>')
         if not x['arms']:
             parts.append('<p class="muted">Only the no-skill arm so far.</p>')
@@ -340,6 +363,21 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             parts.append(f'<tr><td><a href="/skill/{e(s["arm"])}">{e(s["arm"])}</a></td><td class="n">{s["skills"] or "–"}</td>'
                          f'<td class="n">{s["words"]:,}</td><td class="n">{s["runs"]}</td></tr>')
         parts.append('</tbody></table></div>')
+    healthy = [c for c in d['cells'] if c.get('health', {}).get('runs')]
+    if healthy:
+        bad = sum(c['health']['bad'] for c in healthy)
+        parts.append(f'<h2>Run health</h2><details{" open" if bad else ""}><summary>{len(healthy)} cells · '
+                     f'{sum(c["health"]["scored"] for c in healthy)} of {sum(c["health"]["runs"] for c in healthy)} runs scored'
+                     f'{f" · <span class=bad>{bad} cells with over 10% unscored</span>" if bad else ""}</summary>'
+                     '<div class="wrap"><table><thead><tr><th>Cell</th><th class="n">Runs</th><th class="n">Scored</th>'
+                     '<th class="n">No model answer</th><th class="n">Timed out</th><th class="n">No reward</th>'
+                     '<th class="n">Other errors</th><th class="n" title="Task attempts thrown away and rerun because no run got a model answer">Void attempts</th></tr></thead><tbody>')
+        for c in healthy:
+            h = c['health']
+            parts.append(f'<tr{" class=bad" if h["bad"] else ""}><td>{e(c["cell"])}</td><td class="n">{h["runs"]}</td>'
+                         f'<td class="n">{h["scored"]}</td><td class="n">{h["void"]}</td><td class="n">{h["timeout"]}</td>'
+                         f'<td class="n">{h["no_reward"]}</td><td class="n">{h["other"]}</td><td class="n">{h["void_attempts"]}</td></tr>')
+        parts.append('</tbody></table></div></details>')
     up = d.get('upstream')
     if up:
         checked = time.strftime('%Y-%m-%d %H:%M', time.localtime(up.get('checked', 0)))
@@ -444,6 +482,15 @@ def serve(bind, port):
     ThreadingHTTPServer((bind, port), Handler).serve_forever()
 
 
+
+def see(comparison):
+    """The experiment's resolution for an arm: the smallest gain it can detect, and the tasks a 0.1 gain needs."""
+    r = comparison.get('resolution')
+    if not r:
+        return '–'
+    return f'<span title="a gain of {r["target"]} would need about {r["tasks_for_target"]} tasks at this spread">≥ {r["min_effect"]:.2f}</span>'
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = p.add_subparsers(dest='command', required=True)
@@ -460,11 +507,3 @@ def main(argv=None):
 
 if __name__ == '__main__':
     main()
-
-
-def see(comparison):
-    """The experiment's resolution for an arm: the smallest gain it can detect, and the tasks a 0.1 gain needs."""
-    r = comparison.get('resolution')
-    if not r:
-        return '–'
-    return f'<span title="a gain of {r["target"]} would need about {r["tasks_for_target"]} tasks at this spread">≥ {r["min_effect"]:.2f}</span>'

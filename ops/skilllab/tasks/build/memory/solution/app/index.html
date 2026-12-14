@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Memory</title>
+<style>body{font:16px system-ui;background:#16324f;color:#fff;text-align:center}
+#grid{display:inline-grid;grid-template-columns:repeat(4,72px);gap:8px;margin:12px}
+.card{width:72px;height:72px;border:0;border-radius:8px;font-size:34px;background:#3b6ea5;color:#fff;cursor:pointer}
+.card.up{background:#f4f1de;color:#16324f}</style></head><body>
+<h1>Memory</h1>
+<p>Moves: <span id="moves">0</span> · Pairs found: <span id="found">0</span> · Score: <span id="score">0</span> <b id="msg"></b></p>
+<div id="grid"></div><p><button id="new">New game</button></p>
+<script type="module">
+import { createGame, flip, view } from './logic.js';
+const ICONS = ['🍎', '🚀', '🎲', '🐙', '🌵', '⚓', '🎈', '🍀'];
+let s = createGame({ seed: Date.now() % 1e6 });
+function draw() {
+  const g = document.getElementById('grid'); g.innerHTML = '';
+  view(s).forEach((v, i) => {
+    const b = document.createElement('button');
+    b.className = 'card' + (v === null ? '' : ' up');
+    b.textContent = v === null ? '' : ICONS[v];
+    b.onclick = () => { s = flip(s, i); draw(); };
+    g.append(b);
+  });
+  document.getElementById('moves').textContent = s.moves;
+  document.getElementById('found').textContent = s.found;
+  document.getElementById('score').textContent = s.found * 10;
+  document.getElementById('msg').textContent = s.won ? `All pairs found in ${s.moves} moves!` : '';
+}
+document.getElementById('new').onclick = () => { s = createGame({ seed: Date.now() % 1e6 }); draw(); };
+draw();
+</script></body></html>

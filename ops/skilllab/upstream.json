@@ -1,7 +1,7 @@
 {
  "about": "Skill sources the lab watches (upstream.py, unit 31). When the text of a watched skill set changes upstream, the new version is snapshotted under ~/skills-lab/upstream/ and a regression experiment runs it on the build tasks next to the version before it and no skill. `pinned`: the arm in arms.json holding our copy, the baseline at first sight. `each`: every skills/<name>/ directory of the repo is its own arm (our own published skills).",
  "every_s": 21600,
- "bench": {"base": "build1", "lane": "build", "priority": 1},
+ "bench": {"base": "build2", "lane": "build", "priority": 1},
  "sources": [
   {"name": "simonas-skills", "url": "https://github.com/simonasrazm/skills",
    "watch": [{"arm": "sflo", "pinned": "sflo-new", "paths": ["skills/sflo-waydriver", "skills/s-waydriver", "skills/s-dev", "skills/s-qa", "skills/smart-shot"]}]},

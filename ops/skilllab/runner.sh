@@ -29,9 +29,11 @@ while [ ! -e "$LAB/STOP" ]; do
       log "cell $(jq -c '{split, arm, out}' <<<"$action")"
       skills=(); [ "$(jq -r '.skills // ""' <<<"$action")" ] && skills=(--skills "$(jq -r .skills <<<"$action")")
       [ "$(jq -r '.suite // ""' <<<"$action")" ] && skills+=(--suite "$(jq -r .suite <<<"$action")")
+      [ "$(jq -r '.model // ""' <<<"$action")" ] && skills+=(--model "$(jq -r .model <<<"$action")")
       bash "$CODE/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
         --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" "${skills[@]}" >> "$LAB/runner.log" 2>&1 ||
-        { log "cell stopped (exit $?); it resumes after a pause"; sleep 300; }
+        { rc=$?; if [ "$rc" = 76 ]; then log "cell stopped: setup broken (state/health-alert); retry in 1 h"; sleep 3600
+          else log "cell stopped (exit $rc); it resumes after a pause"; sleep 300; fi; }
       ;;
     propose)
       log "propose $(jq -c '{experiment, generation}' <<<"$action")"

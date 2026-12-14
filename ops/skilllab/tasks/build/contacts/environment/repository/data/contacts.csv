@@ -1,0 +1,6 @@
+name,email,phone,company
+Ana Petraitė,ana@example.com,+370 612 34567,Acme
+"Petraitė, Ana",ANA@example.com ,,
+Jonas,,00370-612-34567,Acme UAB
+Bob,bob@example.org,+1 (555) 010-2000,Initech
+nobody,,,

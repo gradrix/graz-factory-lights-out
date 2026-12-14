@@ -1,0 +1,1 @@
+{"about":"fixed instead of sliding window","mean":[0.6,0.95],"groups":{"window":[0,0.7],"bucket":[1,1],"validation":[1,1]}}

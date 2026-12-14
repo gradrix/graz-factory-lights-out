@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Converter</title>
+<style>body{font:16px system-ui;max-width:520px;margin:30px auto}select,input,button{font:inherit;margin:4px}#result{font-size:28px;font-weight:bold;min-height:1.3em}#error{color:#b00;min-height:1.2em}</style>
+</head><body>
+<h1>Unit converter</h1>
+<select id="category"><option>Length</option><option>Mass</option><option>Temperature</option></select>
+<div><input id="amount" placeholder="Amount"> <select id="from"></select> → <select id="to"></select> <button id="swap" type="button">Swap</button></div>
+<div id="result"></div><div id="error"></div>
+<button id="save" type="button">Save</button>
+<ul id="history"></ul>
+<script>
+const UNITS = {
+  Length: { m: 1, km: 1000, cm: 0.01, mm: 0.001, mi: 1609.344, ft: 0.3048, in: 0.0254 },
+  Mass: { kg: 1, g: 0.001, lb: 0.45359237, oz: 0.028349523125 },
+  Temperature: { C: null, F: null, K: null },
+};
+const KEY = 'converter-history';
+const $ = id => document.getElementById(id);
+let history = JSON.parse(localStorage.getItem(KEY) || '[]');
+function fill() {
+  const units = Object.keys(UNITS[$('category').value]);
+  for (const id of ['from', 'to']) $(id).innerHTML = units.map(u => `<option value="${u}">${u}</option>`).join('');
+  $('from').value = units[0]; $('to').value = units[1];
+}
+function toC(v, u) { return u === 'C' ? v : u === 'F' ? (v - 32) * 5 / 9 : v - 273.15; }
+function fromC(c, u) { return u === 'C' ? c : u === 'F' ? c * 9 / 5 + 32 : c + 273.15; }
+function format(x) {
+  if (x === 0) return '0';
+  const digits = Math.max(0, 5 - Math.floor(Math.log10(Math.abs(x))));
+  let s = (Math.round(x * 10 ** digits) / 10 ** digits).toFixed(digits);
+  if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+  return s === '-0' ? '0' : s;
+}
+function convert() {
+  const text = $('amount').value.trim(), cat = $('category').value, f = $('from').value, t = $('to').value;
+  $('result').textContent = '';
+  if (!text) { $('error').textContent = ''; return null; }
+  if (!/^-?(\d+\.?\d*|\.\d+)$/.test(text)) { $('error').textContent = 'Enter a number'; return null; }
+  const v = Number(text);
+  let out;
+  if (cat === 'Temperature') {
+    const c = toC(v, f);
+    if (c < -273.15) { $('error').textContent = 'That is below absolute zero'; return null; }
+    out = fromC(c, t);
+  } else out = v * UNITS[cat][f] / UNITS[cat][t];
+  $('error').textContent = '';
+  $('result').textContent = format(out);
+  return `${text} ${f} = ${format(out)} ${t}`;
+}
+function drawHistory() { $('history').innerHTML = history.map(h => `<li>${h}</li>`).join(''); }
+$('category').onchange = () => { fill(); convert(); };
+for (const id of ['amount']) $(id).oninput = convert;
+for (const id of ['from', 'to']) $(id).onchange = convert;
+$('swap').onclick = () => { const f = $('from').value; $('from').value = $('to').value; $('to').value = f; convert(); };
+$('save').onclick = () => { const line = convert(); if (!line) return; history = [line, ...history].slice(0, 5); localStorage.setItem(KEY, JSON.stringify(history)); drawHistory(); };
+fill(); drawHistory();
+</script></body></html>
