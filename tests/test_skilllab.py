@@ -2,6 +2,7 @@
 need a gain beyond the base arm's own noise."""
 import json
 import random
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'ops' / 'skilllab'))
 
 import lab  # noqa: E402
+
+
+class RelayCleanup(unittest.TestCase):
+    def test_cell_releases_relay_on_success_and_failure(self):
+        subprocess.run(["bash", "tests/skilllab_cleanup.sh"], cwd=ROOT, check=True, timeout=20)
 
 
 def suite(root, n=60):

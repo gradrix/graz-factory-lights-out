@@ -62,7 +62,9 @@ inner() {
   for _ in $(seq 30); do curl -s -o /dev/null --max-time 2 "http://172.17.0.1:$port/" || break; sleep 1; done
   python3 "$CODE/ops/gpu/relay.py" --listen "172.17.0.1:$port" --client-key-file "$LAB/state/client-key" \
     --log "$out/calls.jsonl" >> "$out/relay.log" 2>&1 &
-  local relay=$!; trap 'kill $relay 2>/dev/null; wait $relay 2>/dev/null' EXIT
+  local relay=$!
+  # EXIT runs after inner returns. Capture the numeric PID while the local is in scope.
+  trap "kill $relay 2>/dev/null; wait $relay 2>/dev/null" EXIT
   for _ in $(seq 10); do curl -s -o /dev/null --max-time 2 "http://172.17.0.1:$port/" && break; sleep 1; done
   sleep 1
   # our own relay must be the one answering: a leftover one on the port would take the calls (2026-12-14)
