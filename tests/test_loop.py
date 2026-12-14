@@ -155,6 +155,34 @@ class LoopTests(unittest.TestCase):
         self.assertIn('alpha.txt', prompt)  # the changed files are named
         self.assertIn('files the change did not touch', prompt)
 
+    def test_a_re_check_asks_only_the_unmet_criteria_against_their_evidence_and_new_problems_are_follow_ups(self):
+        briefs = []
+
+        def inspect(prompt, workspace, out):
+            brief = json.loads(prompt[prompt.rindex('\n\n{') + 2:])
+            briefs.append((prompt, brief))
+            if len(briefs) == 1:  # first check: 'fast' is unmet
+                return json.dumps({'decision': 'reject', 'summary': 'one gap', 'criteria': [
+                    dict(c, met=c['criterion'] != 'fast', evidence='slow at app.py:1') for c in brief['acceptance']]})
+            return json.dumps({'decision': 'accept', 'summary': 'fixed', 'follow_ups': ['a new edge case in app.py:2'],
+                               'criteria': [dict(c, met=True, evidence='app.py:3') for c in brief['acceptance']]})
+        config = {'model': 'local-a', 'budget_file': str(self.root / 'budget.json')}
+        answers = [plan('alpha', acceptance=('answers', 'fast')), plan('beta')]
+        record = loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
+                          run_steps=FakeQueue(), client_for=lambda role, local: FakeFinal(), inspect=inspect,
+                          plan=lambda prompt, workspace, out: answers.pop(0))
+        self.assertEqual(record['status'], 'delivered')
+        prompt, brief = briefs[1]
+        self.assertEqual([c['criterion'] for c in brief['acceptance']], ['fast'])  # the met one is not asked again
+        self.assertEqual(brief['earlier'], [{'id': 'A2', 'evidence': 'slow at app.py:1'}])
+        self.assertIn('Do not hunt for further cases', prompt)
+        self.assertEqual([(c['id'], c['met']) for c in record['final']['criteria']], [('A1', True), ('A2', True)])
+        self.assertEqual(record['follow_ups'], ['a new edge case in app.py:2'])
+        import request
+        (self.root / 'run' / 'engine').mkdir(parents=True)
+        (self.root / 'run' / 'engine' / 'record.json').write_text((self.root / 'out' / 'record.json').read_text())
+        self.assertIn('a new edge case in app.py:2', request.pr_body('#1', self.root / 'run'))
+
     def test_revisions_go_on_while_each_final_check_finds_fewer_criteria_unmet(self):
         class Shrinking(FakeFinal):  # 3, 2, 1 criteria unmet, then none
             def request(self, path, body, timeout=0):

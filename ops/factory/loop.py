@@ -70,7 +70,16 @@ JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact suppli
 met, else "reject", "summary": two sentences for the owner}. One result for every supplied id. Criteria that need
 systems absent here (live data, a deployed address, a CI run) are met when the code that implements them is there:
 name what to check after merging in the evidence. A criterion no code could meet without information only the owner
-has (say so in the evidence) is not met."""
+has (say so in the evidence) is not met. Problems outside what the criteria ask go in an optional "follow_ups" list
+(one sentence each): they do not make a criterion unmet."""
+
+RECHECK = """
+
+This is a re-check. An earlier check of this request found the criteria below unmet, for the reasons in "earlier"; the
+change since then was made to fix them, and the other criteria were met and are not asked again. A criterion is now met
+when the failure its earlier evidence describes is fixed: reproduce that failure. Do not hunt for further cases of the
+same criterion: a new problem you find goes in "follow_ups" and does not make the criterion unmet (otherwise every check
+finds another edge case and the change never converges; control-plane#1 2026-12-14)."""
 
 
 def check_plan(answer, repo):
@@ -176,20 +185,33 @@ def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, 
                     inspect)
 
 
-def final_by_reading(inspect, text, criteria, work, base, out):
-    """The final check by a model that reads WORK (the integration clone) itself; one corrective retry."""
+def final_by_reading(inspect, text, criteria, work, base, out, earlier=None):
+    """The final check by a model that reads WORK (the integration clone) itself; one corrective retry. With EARLIER (the
+    previous check's results, some unmet) only the unmet criteria are asked again, against their earlier evidence; the met
+    ones carry over, so the bar does not move between checks."""
+    met_before = {c['id']: c for c in (earlier or []) if c.get('met')}
+    asked = [c for c in criteria if c['id'] not in met_before] if earlier else criteria
     changed = git(work, 'diff', '--stat', base, 'HEAD')[-6000:]
-    prompt = (FINAL_READ + '\n\n' + json.dumps({'request': text, 'acceptance': criteria, 'base': base,
-                                                 'changed_files': changed}, indent=1))
+    brief = {'request': text, 'acceptance': asked, 'base': base, 'changed_files': changed}
+    if earlier:
+        brief['earlier'] = [{'id': c['id'], 'evidence': c.get('evidence', '')} for c in earlier if not c.get('met')]
+    prompt = FINAL_READ + (RECHECK if earlier else '') + '\n\n' + json.dumps(brief, indent=1)
     problem = None
     for round_ in (1, 2):
         try:
             answer = atoms.parse_plan(inspect(prompt + (f'\n\nYour previous answer was not usable: {problem}.'
                                                         if problem else ''), work, Path(out) / f'call-{round_}'))
-            problem = engine.check_final(answer, criteria)
+            problem = engine.check_final(answer, asked)
+            follow = answer.get('follow_ups', [])
+            if not problem and not (isinstance(follow, list) and all(isinstance(f, str) for f in follow)):
+                problem = '"follow_ups" must be a list of strings'
         except ValueError as error:
             problem = str(error)
         if not problem:
+            if earlier:
+                ids = {c['id'] for c in asked}
+                answer['criteria'] = [next(a for a in answer['criteria'] if a['id'] == c['id']) if c['id'] in ids
+                                      else met_before[c['id']] for c in criteria]
             return answer
     raise engine.EngineError(f'final acceptance: no usable answer ({problem})')
 
@@ -244,8 +266,12 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
             final = record.data.get('final')
             if (not final or final.get('commit') != head) and inspect:
                 final = dict(final_by_reading(inspect, text, criteria, work, record.data['base'],
-                                              record.out / 'final' / head[:12]), commit=head)
+                                              record.out / 'final' / head[:12],
+                                              earlier=(final or {}).get('criteria')), commit=head)
                 record.save('final', final)
+                follow = list(dict.fromkeys(record.data.get('follow_ups', []) + final.get('follow_ups', [])))
+                if follow:
+                    record.save('follow_ups', follow)
             elif not final or final.get('commit') != head:
                 local = modes.role_config(config, registry, 'qa')
                 client = client_for('qa', local)

@@ -174,6 +174,8 @@ def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     final = record.get('final') or {}
     lines = [f'For {issue}. {final.get("summary", "")}'.strip(), '', '**What was asked:** ' + (record.get('intent') or {}).get('objective', ''), '',
              '**Checked against:**'] + [f'- {"✅" if c["met"] else "❌"} {c.get("criterion", "")}' for c in final.get('criteria', [])]
+    if record.get('follow_ups'):  # problems the final check noticed beyond the criteria (ops/factory/loop.py)
+        lines += ['', '**Noticed, not fixed here (follow-ups):**'] + [f'- {f}' for f in record['follow_ups']]
     lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate((record.get('plan') or {}).get('steps', []), 1)]
     if record.get('loop') == 'atoms':
         how = ('Built by the GFLO factory\'s atom loop: the hosted master planned each step as a failing test, the local '

@@ -95,6 +95,12 @@ and the result covers more acceptance criteria than the step-based run. Results 
 - The atom loop `ops/factory/loop.py` (2026-12-13): plan → atoms → a failed atom, a refused deploy manifest or unmet
   criteria back to the planner (2 revisions, up to 5 while the unmet criteria shrink; replacement atoms only) → final check by the qa slot. Selected by
   `"loop": "atoms"` in the factory config; the step engine stays until the loop has delivered (then it is retired).
+- A fixed bar between final checks (2026-12-14, agent decision): a re-check judges only the criteria found unmet, against
+  the failure the earlier check reported; met criteria carry over and new problems become follow-ups in the pull
+  request. Evidence: control-plane#1 run 1797211659 built 8 of 9 atoms first try, but its three final checks found
+  three different edge cases of one "never shows green" criterion (missing host-up data, a healthy sibling series, two
+  jobs per target) and the run never converged. Assumption: follow-ups are filed or fixed later; a reviewer hunting
+  freely each round is stricter but does not end.
 
 ## Not yet decided
 
