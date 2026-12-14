@@ -2,6 +2,7 @@
 """Skill exploration (unit 31): which parts of a skill's text change what, and can a rewrite do better.
 
   skillexplore.py new NAME --skill ARM --base EXPERIMENT [--n 12] [--k 3] [--generations 3] [--proposals 3]
+  skillexplore.py new NAME --scratch SKILL_NAME --base EXPERIMENT [--words 400] [...]   (a new skill from nothing)
   skillexplore.py propose --lab LAB --experiment NAME      (run by runner.sh inside a GPU lease)
   skillexplore.py units SKILL.md                            (print the units a skill splits into)
 
@@ -19,6 +20,9 @@ An exploration is an experiment of kind "explore" (LAB/experiments/NAME.json), d
              --generations rounds, stopping early when no proposal wins;
   confirm    the best text, if it is not the original, goes through a normal experiment NAME-confirm (search on all
              tasks reusing the base `none` runs, held-out, judge, promotion);
+  scratch    (--scratch) deps needs only `none`; there is nothing to take apart, so generation 1 is qwen4 writing
+             new skills (description and body) from the failed runs of `none`, screened against `none`; later
+             generations rewrite the best one as above, and the confirmation and promotion are the same;
   done       x['results'] holds the effect of every unit and proposal (shown on the lab view).
 Variant skills live in LAB/variants/<arm>/<skill>/SKILL.md (the original frontmatter, so the name and the description
 that decides whether the model opens it stay the same). Arm names: SKILL~-i2 (item 2 removed), SKILL~-s2.3 (sentence 3
@@ -142,11 +146,18 @@ def skill_dir(arm):
 
 
 def original(x):
+    if x.get('scratch'):  # written from nothing: the starting point is no skill at all
+        return ''
     return (skill_dir(x['skill']) / 'SKILL.md').read_text()
 
 
+def prefix(x):
+    """The arm names' stem: the skill explored, or the name of the skill written from scratch."""
+    return x.get('scratch') or x['skill']
+
+
 def write_variant(lab_dir, x, arm, text):
-    d = Path(lab_dir) / 'variants' / arm / skill_dir(x['skill']).name
+    d = Path(lab_dir) / 'variants' / arm / (x['scratch'] if x.get('scratch') else skill_dir(x['skill']).name)
     d.mkdir(parents=True, exist_ok=True)
     (d / 'SKILL.md').write_text(text)
     x.setdefault('variants', {})[arm] = text
@@ -261,6 +272,9 @@ def next_action(lab_dir, x):
         listing = Path(lab_dir) / 'lists' / f'{name}-screen.txt'
         listing.parent.mkdir(parents=True, exist_ok=True)
         listing.write_text(''.join(t + '\n' for t in x['screen']))
+        if x.get('scratch'):  # nothing to take apart: the model writes the first texts from the failures of `none`
+            x['parent'] = 'none'
+            return start_rewrite(lab_dir, x, 1)
         text = original(x)
         x['units'] = dict(units(text))
         queue(lab_dir, x, {f'{skill}~-{u}': without(text, u) for u, _ in units(text) if u.startswith('i')})
@@ -389,6 +403,33 @@ Failed runs:
 Answer with the new skill body only."""
 
 
+WRITER = """You write an instruction file ("skill") that a coding agent reads before it works on a task. The agent is the
+same model as you. Below are tasks where the agent, working without any skill, scored below full marks, with the checks
+it failed and the end of its final answer.
+
+Write a skill that would have prevented these failures on tasks like them. Rules:
+- General: about how to work, check and finish, not about these tasks; name no task, file, product or value from them.
+- First line exactly `description: ` and one sentence saying when an agent should open this skill (the agent sees only
+  this sentence when it decides). Then a blank line, then the body.
+- Body: at most {words} words of plain Markdown, a numbered list of short, concrete items an agent can act on. No
+  frontmatter, no title, no preamble, no closing remarks.
+
+Failed runs:
+{failures}
+
+Answer with the description line and the body only."""
+
+
+def written_description(answer):
+    """(description, body) from a WRITER answer; description None when the first line is not a usable one."""
+    text = re.sub(r'<think>.*?</think>', '', answer or '', flags=re.S).strip()
+    first, _, rest = text.partition('\n')
+    m = re.fullmatch(r'\**description:?\**:?\s*(.{20,400})', first.strip(), flags=re.I)
+    if not m:
+        return None, rest
+    return m.group(1).strip().strip('"'), rest
+
+
 def failures(lab_dir, x, arm, limit=6):
     """Up to limit failed screening runs of arm: the task's request start, the failed checks, the final answer end."""
     import labplan
@@ -406,7 +447,11 @@ def failures(lab_dir, x, arm, limit=6):
         if trial and (trial / 'agent' / 'trajectory.json').exists():
             steps = json.loads((trial / 'agent' / 'trajectory.json').read_text()).get('steps', [])
             final = str((steps[-1].get('message') if steps else '') or '')[-600:]
-        failed = [k for k, v in (r.get('dims') or {}).items() if not v]
+        failed = [k for k, v in (r.get('dims') or {}).items() if (v or 0) < 1]
+        said = trial / 'verifier' / 'verifier-output.txt' if trial else None
+        if said and said.exists():  # our own build checks name each failed check: what the agent got wrong exactly
+            failed = [line[5:].split(' - Error')[0][:160] for line in said.read_text(errors='replace').splitlines()
+                      if line.startswith('FAIL ')][:6] or failed
         request = ''
         suite = Path(base_of(lab_dir, x).get('suite') or Path(lab_dir) / 'suites' / 'skill2env-lite')
         task_dir = suite / r['task'].split('/')[-1]
@@ -441,16 +486,26 @@ def propose(lab_dir, x, ask):
     """Fill the current rewrite generation with up to x['proposals'] screened-to-be variants of the parent."""
     generation = int(x['stage'][len('rewrite'):])
     parent = x['parent']
-    front, body = frontmatter_and_body(text_of(lab_dir, x, parent))
-    current = len(body.split())
-    words = int(len(frontmatter_and_body(original(x))[1].split()) * 1.2)
-    prompt = PROPOSER.format(words=words, current=current, body=body.strip(), failures=failures(lab_dir, x, parent))
+    first = x.get('scratch') and parent == 'none'
+    if first:
+        front, body, words = None, '', x.get('words', 400)
+        prompt = WRITER.format(words=words, failures=failures(lab_dir, x, parent, limit=10))
+    else:
+        front, body = frontmatter_and_body(text_of(lab_dir, x, parent))
+        words = x.get('words') if x.get('scratch') else int(len(frontmatter_and_body(original(x))[1].split()) * 1.2)
+        prompt = PROPOSER.format(words=words, current=len(body.split()), body=body.strip(),
+                                 failures=failures(lab_dir, x, parent))
     variants, attempts = {}, 0
     while len(variants) < x['proposals'] and attempts < 2 * x['proposals']:
         attempts += 1
-        text = clean(ask(prompt), words)
-        if text and text not in variants.values():
-            variants[f'{x["skill"]}~r{generation}.{len(variants) + 1}'] = f'{front}\n\n{text}\n'
+        answer = ask(prompt)
+        head = front
+        if first:
+            description, answer = written_description(answer)
+            head = f'---\nname: {x["scratch"]}\ndescription: {description}\n---' if description else None
+        text = clean(answer, words)
+        if head and text and text not in variants.values():
+            variants[f'{prefix(x)}~r{generation}.{len(variants) + 1}'] = f'{head}\n\n{text}\n'
     x['proposer_attempts'] = x.get('proposer_attempts', 0) + attempts
     if variants:
         queue(lab_dir, x, variants)
@@ -462,11 +517,16 @@ def propose(lab_dir, x, ask):
     return list(variants)
 
 
-def new(lab_dir, name, skill, base, n=12, k=3, generations=3, proposals=3, priority=1):
+def new(lab_dir, name, skill, base, n=12, k=3, generations=3, proposals=3, priority=1, scratch=None, words=400):
     import labplan
-    skill_dir(skill)  # one skill, known arm
     x = {'name': name, 'kind': 'explore', 'skill': skill, 'base': base, 'n': n, 'k': k, 'generations': generations,
          'proposals': proposals, 'priority': priority, 'stage': 'deps'}
+    if scratch:  # write a new skill from the failures of `none`, then improve it like any other
+        if not re.fullmatch(r'[a-z][a-z0-9-]{2,40}', scratch):
+            raise ValueError('a skill name is lowercase letters, digits and dashes')
+        x.update(skill='none', scratch=scratch, words=words)
+    else:
+        skill_dir(skill)  # one skill, known arm
     lane = base_of(lab_dir, x).get('lane')
     if lane:
         x['lane'] = lane  # explored by the runner of the base experiment's lane
@@ -480,7 +540,9 @@ def main(argv=None):
     sub = p.add_subparsers(dest='command', required=True)
     n = sub.add_parser('new')
     n.add_argument('name')
-    n.add_argument('--skill', required=True)
+    n.add_argument('--skill', help='an arms.json arm with one skill, to take apart and rewrite')
+    n.add_argument('--scratch', metavar='SKILL_NAME', help='write a new skill of this name from the failures of none')
+    n.add_argument('--words', type=int, default=400, help='word limit of a skill written from scratch')
     n.add_argument('--base', required=True)
     n.add_argument('--n', type=int, default=12)
     n.add_argument('--k', type=int, default=3)
@@ -496,7 +558,10 @@ def main(argv=None):
     u.add_argument('skill_md')
     a = p.parse_args(argv)
     if a.command == 'new':
-        print(json.dumps(new(a.lab, a.name, a.skill, a.base, a.n, a.k, a.generations, a.proposals, a.priority)))
+        if bool(a.skill) == bool(a.scratch):
+            p.error('give --skill or --scratch')
+        print(json.dumps(new(a.lab, a.name, a.skill, a.base, a.n, a.k, a.generations, a.proposals, a.priority,
+                             a.scratch, a.words)))
     elif a.command == 'units':
         for unit, text in units(Path(a.skill_md).read_text()):
             print(f'{unit:6} {text}')

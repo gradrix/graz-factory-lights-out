@@ -186,3 +186,52 @@ class Cells(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Scratch(unittest.TestCase):
+    """A skill written from nothing: qwen4 reads the failures of `none`, writes description and body; the winner is
+    improved and confirmed like any explored skill."""
+
+    def setUp(self):
+        self.lab = Path(tempfile.mkdtemp())
+        tasks = [f'task_{n}' for n in range(16)]
+        (self.lab / 'lists').mkdir()
+        for split in ('search', 'heldout'):
+            (self.lab / 'lists' / f'base-{split}.txt').write_text('\n'.join(tasks) + '\n')
+        labplan.save(self.lab, {'name': 'base', 'arms': ['other'], 'n': 16, 'k': 3, 'stage': 'search', 'created': 1,
+                                'suite': '/suites/build', 'lane': 'build'})
+        explore.new(self.lab, 'sc', None, 'base', n=8, generations=2, proposals=2, scratch='work-check')
+        body = '1. ' + 'word ' * 25
+        self.answers = iter([f'description: Use when building or fixing any app or tool from a written request.\n\n{body}a',
+                             'no description line here\n' + body, f'description: Use for every build task given to you.\n\n{body}b',
+                             body + 'c', body + 'd'])
+        self.shift = {'none': -0.1, 'work-check~r1.1': 0.3, 'work-check~r1.2': 0.0, 'work-check~r2.1': 0.3,
+                      'work-check~r2.2': 0.1}
+
+    def test_written_from_the_failures_of_none_then_confirmed(self):
+        prompts = []
+        with mock.patch.dict(SHIFT, self.shift):
+            for _ in range(40):
+                a = labplan.next_overall(self.lab, lane='build')
+                if a['action'] == 'cell':
+                    fake_cell(a['out'], a['arm'], Path(a['tasks']).read_text().split())
+                elif a['action'] == 'propose':
+                    x = json.loads((self.lab / 'experiments' / 'sc.json').read_text())
+                    explore.propose(self.lab, x, lambda p: prompts.append(p) or next(self.answers, ''))
+                    labplan.save(self.lab, x)
+                elif a['action'] == 'idle':
+                    break
+        self.assertIn('working without any skill', prompts[0])
+        self.assertNotIn('working without any skill', prompts[-1])  # generation 2 rewrites the winner
+        text = (self.lab / 'variants' / 'work-check~r1.1' / 'work-check' / 'SKILL.md').read_text()
+        self.assertTrue(text.startswith('---\nname: work-check\ndescription: Use when building or fixing'))
+        self.assertTrue(text.rstrip().endswith('a'))
+        x = json.loads((self.lab / 'experiments' / 'sc.json').read_text())
+        self.assertEqual(x['parent'], 'work-check~r1.1')
+        self.assertEqual(x['stage'], 'confirm')
+        confirm = json.loads((self.lab / 'experiments' / 'sc-confirm.json').read_text())
+        self.assertEqual((confirm['arms'], confirm['suite'], confirm['lane']), (['work-check~r1.1'], '/suites/build', 'build'))
+
+    def test_a_scratch_name_is_a_plain_skill_name(self):
+        with self.assertRaises(ValueError):
+            explore.new(self.lab, 'bad', None, 'base', scratch='../x')
