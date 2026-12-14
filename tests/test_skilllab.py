@@ -146,3 +146,14 @@ class GpuQueueTimeouts(unittest.TestCase):
                          (lab.GPU_WAIT_TIMEOUT, None, False))
         slow = lab.row_of(Path(job) / 'task_2__slow', 'x', [{'ts': t0 + 100, 'gpu_wait_s': 30}])
         self.assertEqual((slow['exception'], slow['score']), ('AgentTimeoutError', 0.0))
+
+
+class CutOffWhileWaiting(unittest.TestCase):
+    def test_a_wait_the_run_never_saw_end_counts_to_the_runs_end(self):
+        job = tempfile.mkdtemp()
+        trial(job, 'task_1__cut', {'a': 0}, [], end='2026-12-14T00:30:00Z', exception={'exception_type': 'AgentTimeoutError'})
+        t0 = lab._time('2026-12-14T00:00:00Z')
+        calls = [{'id': 'a', 'ts': t0 + 50, 'status': 200, 'gpu_wait_s': 0},
+                 {'id': 'b', 'ts': t0 + 600, 'wait_open': True}]  # never finished: the run ended at 1800 s
+        row = lab.row_of(Path(job) / 'task_1__cut', 'x', calls)
+        self.assertEqual((row['gpu_wait_s'], row['model_calls'], row['exception']), (1200.0, 1, lab.GPU_WAIT_TIMEOUT))

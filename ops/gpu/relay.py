@@ -11,6 +11,13 @@ inherits GPU_LEASE_ID) between the container and the router:
 - after the response ends: `gpu_turn.step_aside()` (the agent now runs its tools on the CPU, so a stricter request
   takes the GPU at once; the next call's safe point waits for the turn back).
 
+A streamed call that waits for the GPU longer than HOLD_AFTER_S gets `200 text/event-stream` at once and an SSE
+comment line every KEEPALIVE_S until its turn: Pi's client gives up on a request after 5 minutes without response
+headers, so a wait behind factory or photo work ended runs with no answer or half their work (2026-12-14, one wait
+lasted an hour). An upstream error after that point arrives as an SSE `data: {"error": ...}` event. Such a wait is
+logged when it starts (`wait_open`, the call's `id`) and again with the call, so a run cut off while waiting still
+shows its wait.
+
 Callers must present the relay's own key (`--client-key-file`), never the router's: the container gets a key that only
 works while this relay runs. A streamed chat request without `stream_options` gets `include_usage`, so every call's
 tokens are known. Each call appends one JSON line to `--log`: path, model, status, prompt/completion tokens, seconds of
@@ -35,6 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from gflo import gpu_turn  # noqa: E402
 
 TIMEOUT_S = 1800  # one model call; a long reasoning turn on the rig takes minutes, not half an hour
+HOLD_AFTER_S = 10  # a streamed call still waiting for the GPU after this gets its response headers and keep-alives
+KEEPALIVE_S = 15  # an SSE comment line this often while it waits: clients ignore it, their request timers do not fire
 
 
 def usage_of(body, stream):
@@ -114,10 +123,14 @@ def handler_for(relay):
                 if stream and 'stream_options' not in request and self.path.endswith('/chat/completions'):
                     request['stream_options'] = {'include_usage': True}
                     body = json.dumps(request).encode()
-            with relay.turn:
-                waited = gpu_turn.safe_point()
+            call = os.urandom(6).hex()
+            held, gone, waited = self._wait_turn(stream and body is not None, call)
             start = time.monotonic()
             status, received = 502, b''
+            if gone:  # the client left while it waited: do not spend GPU time on an answer nobody reads
+                status = 499
+                self._done(body, call, model, stream, status, start, waited, received)
+                return
             try:
                 conn = http.client.HTTPConnection(relay.host, relay.port, timeout=TIMEOUT_S)
                 headers = {'Authorization': f'Bearer {relay.upstream_key}'}
@@ -126,11 +139,19 @@ def handler_for(relay):
                 conn.request(self.command, self.path, body=body, headers=headers)
                 upstream = conn.getresponse()
                 status = upstream.status
-                self.send_response(status)
-                for name in ('Content-Type', 'Cache-Control'):
-                    if upstream.getheader(name):
-                        self.send_header(name, upstream.getheader(name))
-                self.end_headers()
+                if held and status != 200:  # headers already sent: the error goes into the stream
+                    detail = upstream.read()[:2000].decode('utf-8', 'replace')
+                    self.wfile.write(b'data: ' + json.dumps({'error': {'message': f'upstream {status}: {detail}',
+                                                                       'code': status}}).encode() + b'\n\n')
+                    self.wfile.flush()
+                    conn.close()
+                    return
+                if not held:
+                    self.send_response(status)
+                    for name in ('Content-Type', 'Cache-Control'):
+                        if upstream.getheader(name):
+                            self.send_header(name, upstream.getheader(name))
+                    self.end_headers()
                 keep = []
                 while True:
                     chunk = upstream.read1(65536)
@@ -143,14 +164,59 @@ def handler_for(relay):
                 conn.close()
             except (OSError, http.client.HTTPException) as error:
                 if status == 502:
-                    self._refuse(502, f'upstream: {error}')
+                    if held:
+                        try:
+                            self.wfile.write(b'data: ' + json.dumps({'error': {'message': f'upstream: {error}'}}).encode()
+                                             + b'\n\n')
+                        except OSError:
+                            pass
+                    else:
+                        self._refuse(502, f'upstream: {error}')
             finally:
+                self._done(body, call, model, stream, status, start, waited, received)
+
+        def _done(self, body, call, model, stream, status, start, waited, received):
+            with relay.turn:
+                gpu_turn.step_aside()
+            if body is not None:
+                relay.record({'id': call, 'ts': round(time.time(), 3), 'path': self.path, 'model': model,
+                              'stream': stream, 'status': status, 'seconds': round(time.monotonic() - start, 3),
+                              'gpu_wait_s': round(waited, 3), **usage_of(received, stream)})
+
+        def _wait_turn(self, can_hold, call):
+            """Wait for the GPU turn. Returns (headers sent, client gone, seconds waited). A streamed call still
+            waiting after HOLD_AFTER_S gets its 200 and SSE keep-alives, so the client's request timer stops."""
+            began = time.monotonic()
+            result = {}
+
+            def turn():
                 with relay.turn:
-                    gpu_turn.step_aside()
-                if body is not None:
-                    relay.record({'ts': round(time.time(), 3), 'path': self.path, 'model': model, 'stream': stream,
-                                  'status': status, 'seconds': round(time.monotonic() - start, 3),
-                                  'gpu_wait_s': round(waited, 3), **usage_of(received, stream)})
+                    result['waited'] = gpu_turn.safe_point()
+            waiter = threading.Thread(target=turn, daemon=True)
+            waiter.start()
+            waiter.join(HOLD_AFTER_S if can_hold else None)
+            if not waiter.is_alive():
+                return False, False, result.get('waited', time.monotonic() - began)
+            relay.record({'id': call, 'ts': round(time.time() - (time.monotonic() - began), 3), 'path': self.path,
+                          'wait_open': True})
+            gone = False
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+                self.wfile.flush()
+            except OSError:
+                gone = True
+            while waiter.is_alive():
+                waiter.join(KEEPALIVE_S)
+                if waiter.is_alive() and not gone:
+                    try:
+                        self.wfile.write(b': waiting for the GPU\n\n')
+                        self.wfile.flush()
+                    except OSError:
+                        gone = True
+            return True, gone, result.get('waited', time.monotonic() - began)
     return Handler
 
 
