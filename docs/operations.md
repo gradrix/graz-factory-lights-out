@@ -321,7 +321,9 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   rig), the loop creates a private repository under the owner, named after the issue title or a "### Repository name"
   section: description marker `[gflo:REPO#N]` (a retry reuses that repository; a taken name without the marker is
   never touched, `NAME-2` ... `NAME-9` are tried), topic `gflo-factory`, the factory as write collaborator, the
-  factory labels and issue template, `main` protected (only the owner pushes or merges, one approval). Then the
+  factory labels and issue template, a CI workflow on the untrusted runner (`ops/controller/project-ci.yml`: pytest; the
+  merge waits for its "CI / test (pull_request)" check, which gflo#4's first pull request waited for in vain, 2026-12-14;
+  checked every round, so older project repositories get it too), `main` protected (only the owner pushes or merges, one approval). Then the
   change build runs there (`request.py --repo NEW --thread REPO#N`); the pull request links back to the issue and the
   outcome is posted in the original thread. A new repository starts as a Python project (other stacks: not yet).
 - Self-improvement (owner 2026-12-11: "factory has to be autonomous"): every finished build appends one line to the

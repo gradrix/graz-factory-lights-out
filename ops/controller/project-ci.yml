@@ -1,0 +1,28 @@
+# CI for a repository the GFLO factory made for a new project (ops/controller/issues.sh project()): the issue loop merges
+# a factory pull request only after "CI / test (pull_request)" passed. Untrusted runner, no secrets, no job token.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: untrusted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip pytest
+          if [ -f requirements.txt ]; then python -m pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ]; then python -m pip install .; fi
+
+      - name: Test
+        run: python -m pytest -q

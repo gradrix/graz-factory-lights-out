@@ -1,6 +1,7 @@
 """The issue loop (ops/controller/issues.sh) and the lab view it hands the factory (ops/controller/infra_snapshot.sh),
 run end to end against a fake Forgejo, ntfy and Prometheus (a stub curl) and a fake rig (a stub ssh). Decision 005
 "Owner experience": plain milestone comments, a phone ping only when done or when the owner is needed, one template."""
+import base64
 import json
 import time
 import os
@@ -319,8 +320,15 @@ class IssueLoop(unittest.TestCase):
         setup = {(c['method'], c['url'].split('/api/v1/')[1]) for c in calls}
         for call in [('PUT', 'repos/o/recipe-box-2/topics'), ('PUT', 'repos/o/recipe-box-2/collaborators/factory'),
                      ('POST', 'repos/o/recipe-box-2/contents/.forgejo/ISSUE_TEMPLATE/ask.yaml'),
-                     ('POST', 'repos/o/recipe-box-2/branch_protections'), ('POST', 'repos/o/recipe-box-2/labels')]:
+                     ('POST', 'repos/o/recipe-box-2/branch_protections'), ('POST', 'repos/o/recipe-box-2/labels'),
+                     ('POST', 'repos/o/recipe-box-2/contents/.forgejo/workflows/ci.yml')]:
             self.assertIn(call, setup)
+        ci = next(json.loads(c['data']) for c in calls if c['url'].endswith('/workflows/ci.yml') and c['method'] == 'POST')
+        workflow = base64.b64decode(ci['content']).decode()
+        self.assertEqual(ci['branch'], 'main')
+        self.assertIn('name: CI', workflow)  # the context the merge requires: "CI / test (pull_request)"
+        self.assertIn('  test:\n    runs-on: untrusted', workflow)
+        self.assertNotIn('secrets.', workflow)
         protection = next(json.loads(c['data']) for c in calls if c['url'].endswith('/branch_protections'))
         self.assertEqual((protection['push_whitelist_usernames'], protection['required_approvals']), (['o'], 1))
         self.assertFalse(any(c['method'] != 'GET' and '/repos/o/recipe-box/' in c['url'] + '/' for c in calls))
@@ -333,8 +341,13 @@ class IssueLoop(unittest.TestCase):
         self.routes['repos/o/recipe-box-2'] = {'description': made[0]['description']}
         self.routes['repos/o/lab/issues/8/comments'].append({'user': {'login': 'factory'}, 'body': '<!-- gflo:stuck -->\nfailed'})
         self.routes['repos/o/lab/issues/8/comments'].append({'user': {'login': 'o'}, 'body': 'retry'})
+        self.routes['repos/o/lab/issues/8/comments'].append({'user': {'login': 'factory'}, 'body': '<!-- gflo:building -->\nbuilding'})
+        self.routes['repos/o/recipe-box-2/contents/.forgejo/workflows/ci.yml'] = None  # made before CI was set up
         calls = self.run_loop()
         self.assertFalse(any(c['url'].endswith('/user/repos') for c in calls))
+        # a repository made before CI was part of the setup gets it on the next round, even after its build started
+        self.assertIn(('POST', 'repos/o/recipe-box-2/contents/.forgejo/workflows/ci.yml'),
+                      {(c['method'], c['url'].split('/api/v1/')[1]) for c in calls})
         self.assertIn('--repo o/recipe-box-2 --thread o/lab#8', [l for l in self.rig_log().splitlines() if 'request.py run' in l][-1])
 
     def test_the_building_note_says_who_merges(self):

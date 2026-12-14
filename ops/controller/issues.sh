@@ -229,6 +229,12 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
         enable_push_whitelist: true, push_whitelist_usernames: [$o], enable_merge_whitelist: true, merge_whitelist_usernames: [$o],
         required_approvals: 1}')" >/dev/null || { log "$repo#$n could not protect $target"; return 0; }
   fi
+  # CI: the loop merges only after "CI / test (pull_request)" passed, and a new repository had none (gflo#4 2026-12-14: its
+  # first pull request waited for a check that could never run). Checked every round, so a repository made before this
+  # gets it too; the owner's token commits it to main, and a factory change to it is guarded (trusted/paths).
+  api "$API/repos/$target/contents/.forgejo/workflows/ci.yml" >/dev/null 2>&1 ||
+    api -X POST "$API/repos/$target/contents/.forgejo/workflows/ci.yml" -d "$(jq -n --arg c "$(base64 -w0 "$GFLO/ops/controller/project-ci.yml")" \
+      '{content: $c, message: "CI: run the tests (factory project setup)", branch: "main"}')" >/dev/null || { log "$repo#$n could not add CI to $target"; return 0; }
   change "$repo" "$n" "$it" "$comments" "$title" "$link" "$target"
 }
 
