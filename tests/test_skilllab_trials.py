@@ -79,3 +79,46 @@ class Trials(unittest.TestCase):
         self.assertEqual(result['summary'][0]['errors'], 2)
         self.assertIsNone(result['summary'][1]['diff'])
         self.assertNotIn('secret', json.dumps(result))
+
+
+class Recovery(unittest.TestCase):
+    @patch.object(trials, '_leased')
+    def test_interrupted_job_preserves_result_and_retries_only_empty_queue_timeout(self, call):
+        from ops.skilllab.studio import Studio
+        request = dict(job(), status='running', restarts=2, repeats=1)
+        call.return_value = (dict(usage=dict(prompt_tokens=5, completion_tokens=2),
+                                  choices=[dict(message=dict(content='ABC'), finish_reason='stop')]), 1)
+        request['rows'] = trials.run(request, lambda _: None)['rows']
+        request['rows'][1].update(error='Model or scheduler rejected the request', wait_s=1800.647,
+                                  output='', seconds=0, tokens_in=0, tokens_out=0, score=None)
+        call.reset_mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'studio').mkdir()
+            (root/'studio/index.json').write_text(json.dumps(dict(jobs=[request])))
+            studio = Studio(root, models=[])
+            self.assertTrue(studio.step(trials.run))
+            result = studio.index['jobs'][0]
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(result['status'], 'done')
+        self.assertEqual(len(result['rows']), 2)
+        self.assertEqual(result['rows'][0], request['rows'][0])
+        self.assertEqual(result['rows'][1]['wait_s'], 1801.647)
+        self.assertEqual(result['rows'][1]['prior_error'], request['rows'][1]['error'])
+        self.assertEqual(result['rows'][1]['score'], 1)
+
+    @patch.object(trials.subprocess, 'run')
+    def test_lease_timeout_retries_once_but_other_failures_do_not(self, run):
+        request = dict(job(), arms={'none': ''}, repeats=1)
+        run.return_value.returncode = 75
+        run.return_value.stderr = b'no lease: abc: not granted within 1800 s'
+        updates = []
+        result = trials.run(request, updates.append)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn('timed out', result['rows'][0]['error'])
+        self.assertEqual(result['summary'][0]['runs'], 1)
+        trials.run(dict(request, rows=[updates[0]]), updates.append)
+        self.assertEqual(run.call_count, 2)
+        run.return_value.stderr = b'other failure'
+        trials.run(request, updates.append)
+        self.assertEqual(run.call_count, 3)

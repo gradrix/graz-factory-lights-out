@@ -693,3 +693,10 @@ controller. On the rig inspect `gpu-lease status`, `~/.local/state/gpu-lease/eve
 and the worker's own log. Low utilization cannot prove a deadlock or identify the GPU consumer. Never revoke
 a live lease based on silence alone. Skills Lab terminates only its own relay on shell exit after Harbor,
 allowing two seconds for TERM before KILL. Hosted calls and Harbor setup mark the lease idle for lending.
+
+Skills Studio keeps completed rows of interrupted local jobs, keyed by model, repeat, case and arm.
+Two restarts without progress are allowed. A confirmed local lease wait timeout gets one more turn at
+the back of the queue, up to 30 additional minutes. For interrupted older local jobs, a generic scheduler
+failure with at least 1,800 seconds waiting, zero execution time, no tokens and no output is treated as
+a probable queue timeout. The row retains prior_error and prior_wait_s. The retry counts toward total
+waiting time and consumes the retry allowance even if interrupted. Completed jobs are left alone.

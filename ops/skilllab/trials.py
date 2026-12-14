@@ -35,6 +35,8 @@ def _leased(payload, priority):
     child = subprocess.run(args, input=json.dumps(payload).encode(), capture_output=True,
                            env={k: v for k, v in os.environ.items() if k != 'SKILLS_GATEWAY_TOKEN'})
     elapsed = time.monotonic() - start
+    if child.returncode == 75 and b"not granted within 1800 s" in child.stderr:
+        return dict(error="queue_timeout"), elapsed
     if child.returncode:
         return dict(error=f'GPU job exited {child.returncode}'), elapsed
     result, duration = json.loads(child.stdout)
@@ -82,6 +84,8 @@ def _trial(model, arm, skill, case, repeat, limit, priority):
         row['wait_s'] = round(wait, 3)
         if result.get('error'):
             row['error'] = 'Model or scheduler rejected the request'
+            if not model.startswith("claude-") and result["error"] == "queue_timeout":
+                row["error"] = "GPU queue timed out before inference"
             return row
         usage = result['usage']
         if model.startswith('claude-'):
@@ -128,6 +132,20 @@ def _summary(rows):
     return summary
 
 
+def trial_key(row):
+    return row['model'], row['repeat'], row['case'], row['arm']
+
+
+def _retryable(row, legacy):
+    if row['model'].startswith('claude-') or 'prior_wait_s' in row:
+        return False
+    if row['error'] == 'GPU queue timed out before inference':
+        return True
+    # Older local rows collapsed a full lease timeout into a generic failure.
+    return (legacy and row["error"] == 'Model or scheduler rejected the request' and row['wait_s'] >= 1800
+            and not row['seconds'] and not row['tokens_in'] and not row['tokens_out'] and not row['output'])
+
+
 def run(job, progress):
     """Allocate equal output ceilings. Rotate order between repeats to reduce order effects."""
     models, arms, cases = job['models'], list(job['arms'].items()), job['cases']
@@ -138,13 +156,25 @@ def run(job, progress):
     if any(model.startswith('claude-') for model in models):
         _hosted_check(job)
     rows = []
+    saved = {trial_key(r): r for r in job.get("rows", [])}
     for model in models:
         for i in range(job['repeats']):
             for case in cases:
                 for arm, skill in (reversed(arms) if i % 2 else arms):
-                    row = _trial(model, arm, skill, case, i+1, limit, job['priority'])
+                    key = (model, i + 1, case["name"], arm)
+                    row = saved.get(key)
+                    if row is None:
+                        row = _trial(model, arm, skill, case, i+1, limit, job["priority"])
+                    if _retryable(row, legacy=key in saved):
+                        # Persist the retry before waiting. A restart cannot start another retry.
+                        pending = dict(row, prior_wait_s=row["wait_s"], prior_error=row["error"])
+                        progress(pending)
+                        row = _trial(model, arm, skill, case, i+1, limit, job["priority"])
+                        row.update(prior_wait_s=pending["prior_wait_s"], prior_error=pending["prior_error"])
+                        row["wait_s"] = round(row["wait_s"] + pending["prior_wait_s"], 3)
+                    if row is not saved.get(key):
+                        progress(row)
                     rows.append(row)
-                    progress(row)
     return dict(rows=rows, summary=_summary(rows))
 
 

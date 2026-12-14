@@ -76,9 +76,14 @@ class Studio:
         for job in self.index['jobs']:
             interrupted = job['status'] == 'failed' and str(job.get('error')).startswith('Interrupted by restart. ')
             if job['status'] == 'running' or interrupted:  # a deploy restarts the view: run the job again, twice at most
+                local = job.get("models") and all(not m.startswith("claude-") for m in job["models"])
+                saved = job.get("rows", []) if local else []
+                if len(saved) > job.get("checkpoint_rows", 0):
+                    job["restarts"] = 0  # limit consecutive restarts without progress
+                job["checkpoint_rows"] = len(saved)
                 job['restarts'] = job.get('restarts', 0) + 1
                 if job['restarts'] <= 2:
-                    job.update(status='queued', error=None, rows=[])
+                    job.update(status="queued", error=None, rows=saved)
                 else:
                     job.update(status='failed', error='Interrupted by restart three times. Review partial results before retrying.')
         if (Path.home()/'factory/ledger.jsonl').is_file():
@@ -229,7 +234,13 @@ class Studio:
 
         def progress(row):
             with self.lock:
-                job['rows'].append(row)
+                from .trials import trial_key
+                for i, existing in enumerate(job["rows"]):
+                    if trial_key(existing) == trial_key(row):
+                        job["rows"][i] = row
+                        break
+                else:
+                    job["rows"].append(row)
                 self.commit()
 
         try:
