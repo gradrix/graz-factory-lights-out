@@ -26,6 +26,8 @@ import lab  # noqa: E402
 
 SECTIONS = (('must_do', 'Must-do'), ('must_avoid', 'Must-avoid'), ('best_practice', 'Best-practice'))
 MAX_FILE = 200_000  # bytes of one produced file shown to the judge
+RETRY_LATER = 75  # exit code of a round in which every call failed (e.g. the account's usage limit): not a spent round
+hosted_launch = None  # gflo.hosted.launch, imported on first use
 
 
 def rubric_bullets(text):
@@ -102,14 +104,17 @@ def workspace(task_dir, trial_dir):
 
 
 def grade(job_dirs, suite, rows, out, model='codex:gpt-6.1-sol', limit=200, launch=None, seed=0):
+    global hosted_launch
     if launch is None:
-        from gflo.hosted import launch as hosted_launch
+        if hosted_launch is None:
+            from gflo.hosted import launch as imported
+            hosted_launch = imported
         launch = hosted_launch
     arm_of = {r['trial']: r for r in rows}
     done = {r['trial'] for r in lab._read_rows([out])} if Path(out).exists() else set()
     trials = [t for d in job_dirs for t in sorted(Path(d).iterdir()) if (t / 'result.json').exists()]
     random.Random(seed).shuffle(trials)  # arms interleaved: a drift of the judge does not hit one arm
-    calls = 0
+    calls = graded = 0
     for trial in trials:
         row = arm_of.get(trial.name)
         if trial.name in done or row is None or calls >= limit:
@@ -131,8 +136,10 @@ def grade(job_dirs, suite, rows, out, model='codex:gpt-6.1-sol', limit=200, laun
             shutil.rmtree(w.parent / f'{w.name}-out', ignore_errors=True)
         entry = {'trial': trial.name, 'task': row['task'], 'arm': row['arm'], 'model': model,
                  'judge': score(marks) if marks else None, 'marks': marks, 'error': None if marks else (meta.get('error') or 'unparsed')}
+        graded += entry['judge'] is not None
         with Path(out).open('a') as f:
             f.write(json.dumps(entry) + '\n')
+    grade.graded = graded
     return calls
 
 
@@ -158,7 +165,10 @@ def main(argv=None):
     c.add_argument('--base', default='none')
     a = p.parse_args(argv)
     if a.command == 'grade':
-        print(f'{grade(a.job_dirs, a.suite, lab._read_rows(a.rows), a.out, a.model, a.max)} judge calls')
+        calls = grade(a.job_dirs, a.suite, lab._read_rows(a.rows), a.out, a.model, a.max)
+        print(f'{calls} judge calls, {grade.graded} graded')
+        if calls and not grade.graded:
+            sys.exit(RETRY_LATER)
     else:
         print(json.dumps(compare(lab._read_rows([a.judged]), a.arm, a.base), indent=1))
 

@@ -35,6 +35,10 @@ while [ ! -e "$LAB/STOP" ]; do
       ( cd "$CODE" && GFLO_CODEX_AUTH=$auth PATH=$HOME/.local/share/gflo/codex/0.177.3/bin:$PATH \
           $PY/judge.py grade "${jobs[@]}" --suite "$LAB/suites/skill2env-lite" --rows "${rows[@]}" \
           --out "$(jq -r .out <<<"$action")" --max 150 ) >> "$LAB/runner.log" 2>&1
+      rc=$?
+      if [ "$rc" = 75 ]; then  # every call failed (usage limit, expired login): retry in an hour, round not spent
+        log "judge graded nothing; retry in 1 h"; sleep 3600; continue
+      fi
       date -Is >> "$(jq -r .rounds <<<"$action")"  # a round the judge really ran (labplan.py allows three)
       ;;
     promote)

@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,3 +100,23 @@ class Compare(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Exit(unittest.TestCase):
+    def test_a_round_where_every_call_failed_exits_75_so_the_runner_does_not_count_it(self):
+        root, job, rows = setup()
+        (root / 'rows.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        failing = lambda *a, **k: {'text': '', 'error': 'codex exit 1'}  # e.g. the account's usage limit
+        with unittest.mock.patch.object(judge, 'hosted_launch', failing, create=True):
+            with self.assertRaises(SystemExit) as stop:
+                judge.main(['grade', str(job), '--suite', str(root / 'suite'), '--rows', str(root / 'rows.jsonl'),
+                            '--out', str(root / 'j.jsonl')])
+        self.assertEqual(stop.exception.code, 75)
+
+    def test_a_round_with_a_graded_run_exits_normally(self):
+        root, job, rows = setup()
+        (root / 'rows.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        ok = lambda *a, **k: {'text': '{"must_do":[1,1],"must_avoid":[0],"best_practice":[1]}'}
+        with unittest.mock.patch.object(judge, 'hosted_launch', ok, create=True):
+            judge.main(['grade', str(job), '--suite', str(root / 'suite'), '--rows', str(root / 'rows.jsonl'),
+                        '--out', str(root / 'j.jsonl')])
