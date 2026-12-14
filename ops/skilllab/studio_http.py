@@ -31,11 +31,12 @@ class Endpoints:
         self.key = key.read_bytes().strip()
         if len(self.key) < 32:
             raise ValueError('Invalid Studio key')
+        if start:
+            threading.Thread(target=self.studio.worker, daemon=True).start()
+
     def session(self, expires):
         signature = hmac.new(self.key, ("studio:"+expires).encode(), hashlib.sha256).hexdigest()
         return expires+"."+signature
-        if start:
-            threading.Thread(target=self.studio.worker, daemon=True).start()
 
     def handle(self, h):
         def send(status, body, kind='application/json', **headers):

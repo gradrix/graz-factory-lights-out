@@ -55,3 +55,11 @@ class StudioTest(unittest.TestCase):
         h = Mock(command='GET', path='/studio/state', headers={'Cookie': 'studio='+endpoints.session('1')})
         endpoints.handle(h)
         h.send_response.assert_called_once_with(401)
+
+    def test_http_starts_worker(self):
+        from unittest.mock import patch
+        from ops.skilllab.studio_http import Endpoints
+        with patch('ops.skilllab.studio_http.threading.Thread') as thread:
+            endpoints = Endpoints(self.s.lab, lambda: {})
+            thread.assert_called_once_with(target=endpoints.studio.worker, daemon=True)
+            thread.return_value.start.assert_called_once()
