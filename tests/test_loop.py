@@ -183,6 +183,22 @@ class LoopTests(unittest.TestCase):
         (self.root / 'run' / 'engine' / 'record.json').write_text((self.root / 'out' / 'record.json').read_text())
         self.assertIn('a new edge case in app.py:2', request.pr_body('#1', self.root / 'run'))
 
+    def test_a_reading_check_gets_a_code_map_and_the_change_inside_git_so_nothing_is_committed(self):
+        (self.repo / 'app.py').write_text('import os\n\nclass Door:\n    def open(self):\n        return 1\n')
+        git(self.repo, 'commit', '-qam', 'door')
+        base = git(self.repo, 'rev-parse', 'HEAD~1')
+        text = loop.orient(self.repo, base)
+        self.assertIn('.git/gflo/change.diff', text)
+        self.assertIn('no git', text)
+        listing = (self.repo / '.git' / 'gflo' / 'map.txt').read_text()
+        self.assertIn('app.py (5 lines)', listing)
+        self.assertIn('  3: class Door:', listing)
+        self.assertIn('  4: def open(self):', listing)
+        self.assertIn('+class Door:', (self.repo / '.git' / 'gflo' / 'change.diff').read_text())
+        self.assertEqual(git(self.repo, 'status', '--porcelain'), '')  # nothing to commit or push
+        self.assertNotIn('change.diff', loop.orient(self.repo))  # a planner gets the map only
+        self.assertEqual(loop.orient(self.root), '')  # not a repository: nothing written, nothing said
+
     def test_the_latest_earlier_attempt_and_its_failure_survive_the_cut(self):
         old = [{'run': str(n), 'plan': ['x' * 300] * 8, 'outcome': 'rejected'} for n in range(1, 4)]
         latest = {'run': '4', 'plan': ['y' * 300] * 8, 'outcome': 'stopped',

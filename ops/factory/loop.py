@@ -12,6 +12,7 @@ verification, outcome). Trial 2026-12-13: 6 of 7 atoms accepted at the first att
 the same goal took 2 hours and stopped.
 """
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -64,7 +65,7 @@ implements them, naming what to check after merging. A criterion that depends on
 
 
 FINAL_READ = """You check a finished change against the request it was built for. The repository in your workspace is
-the result (read-only; git history shows the change since "base"; you may run its tests). Every atom's test and the
+the result (read-only; the change since "base" is described below; you may run its tests). Every atom's test and the
 whole suite passed. Read the code that meets each criterion, including files the change did not touch. Answer with one
 JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact supplied text, "met": true or false,
 "evidence": file and line, or why it is missing, at most two sentences}], "decision": "accept" when every criterion is
@@ -94,6 +95,44 @@ def check_plan(answer, repo):
     return None
 
 
+ORIENT = """
+
+Your sandbox has no git. Orientation files, outside the repository's history: .git/gflo/map.txt lists every tracked
+file with its line count and the line of each class and function{diff}. Start from them; read the line ranges you need
+(sed -n 'A,Bp' FILE), not whole large files; run single test files, not the whole suite (it passed). Aim to finish in
+about 15 commands: every command re-reads the whole conversation (2026-12-14: a final check took 44 commands and 2.5M
+tokens, partly writing its own git reader)."""
+MAP_LIMIT = 60000
+
+
+def orient(workspace, base=None):
+    """Write WORKSPACE/.git/gflo/map.txt (and change.diff since BASE) for a hosted model without git; the text that tells
+    it so. Inside .git, so never committed or pushed. Empty when WORKSPACE is not a git repository."""
+    workspace = Path(workspace)
+    if not (workspace / '.git').is_dir():
+        return ''
+    folder = workspace / '.git' / 'gflo'
+    folder.mkdir(exist_ok=True)
+    lines = []
+    for name in git(workspace, 'ls-files').splitlines():
+        path = workspace / name
+        try:
+            text = path.read_text(errors='replace') if path.stat().st_size < 2_000_000 else ''
+        except OSError:
+            continue
+        rows = text.splitlines()
+        lines.append(f'{name} ({len(rows)} lines)')
+        if name.endswith('.py'):
+            lines += [f'  {i}: {row.strip()[:120]}' for i, row in enumerate(rows, 1)
+                      if re.match(r'\s*(async def|def|class) ', row)]
+    (folder / 'map.txt').write_text('\n'.join(lines)[:MAP_LIMIT] + '\n')
+    diff = ''
+    if base:
+        (folder / 'change.diff').write_text(git(workspace, 'diff', base, 'HEAD') + '\n')
+        diff = '; .git/gflo/change.diff is the whole change since "base"'
+    return ORIENT.format(diff=diff)
+
+
 def hosted_planner(config, registry, environment_store=None, role='planner'):
     """PLAN(prompt, workspace, out) -> the master's last message, reading WORKSPACE read-only. With ENVIRONMENT_STORE the
     master runs in the project's prepared environment (the queue's), so it can run the tests its atoms extend; without,
@@ -112,6 +151,8 @@ def hosted_planner(config, registry, environment_store=None, role='planner'):
                                                                      project=Path(workspace)))
             except Exception as error:  # noqa: BLE001 - planning still works by reading the code
                 print(f'planner environment not prepared ({error}); planning in plain Python', file=sys.stderr)
+        if '.git/gflo/map.txt' not in prompt:
+            prompt += orient(workspace)
         return client.execute(prompt, workspace, out, timeout=PLAN_MINUTES * 60, readonly=True)['text']
     return plan
 
@@ -205,7 +246,7 @@ def final_by_reading(inspect, text, criteria, work, base, out, earlier=None):
     brief = {'request': text, 'acceptance': asked, 'base': base, 'changed_files': changed}
     if earlier:
         brief['earlier'] = [{'id': c['id'], 'evidence': c.get('evidence', '')} for c in earlier if not c.get('met')]
-    prompt = FINAL_READ + (RECHECK if earlier else '') + '\n\n' + json.dumps(brief, indent=1)
+    prompt = FINAL_READ + (RECHECK if earlier else '') + orient(work, base) + '\n\n' + json.dumps(brief, indent=1)
     problem = None
     for round_ in (1, 2):
         try:
