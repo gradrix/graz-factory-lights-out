@@ -10,7 +10,7 @@ dest=${1:?destination directory}
 mkdir -p "$dest"
 for t in "$HERE"/*/task.toml; do
   task=$(basename "$(dirname "$t")"); src=$HERE/$task
-  cp -r "$src" "$dest/$task"
+  cp -r "$src" "$dest/$task" && rm -rf "$dest/$task/calib"  # calibration variants stay out of a suite
   cp "$HERE/_shared/Dockerfile" "$dest/$task/environment/Dockerfile"
   cp "$HERE/_shared/test.sh" "$HERE/_shared/lib.mjs" "$dest/$task/tests/"
   chmod +x "$dest/$task/tests/test.sh" "$dest/$task/solution/solve.sh"
