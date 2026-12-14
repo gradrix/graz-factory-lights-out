@@ -97,7 +97,9 @@ def lease():
 
 def data():
     all_cells = cells()
-    return {'at': time.strftime('%Y-%m-%d %H:%M'), 'lease': lease(), 'experiments': experiments(all_cells),
+    replays = [report | {"name": path.parents[1].name, "run": path.parent.name} for path in sorted((LAB / "replays").glob("*/*/comparison.json"))
+               if (report := read_json(path, None))]
+    return {"replays": replays, 'at': time.strftime('%Y-%m-%d %H:%M'), 'lease': lease(), 'experiments': experiments(all_cells),
             'cells': [{k: v for k, v in c.items() if k != 'rows'} | {'rows': len(c['rows'])} for c in all_cells],
             'promotions': read_rows(LAB / 'promotions.jsonl'), 'explorations': explorations()}
 
@@ -225,7 +227,7 @@ def page(d):
 :root{{--bg:#fbfbfa;--fg:#1d1d1b;--muted:#6b6b66;--line:#e3e2de;--good:#1a7f4b;--bad:#b42318;--flat:#6b6b66;--ci:#2f5fb3;--noise:#ecebe7}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#161615;--fg:#ecebe7;--muted:#9a9993;--line:#2c2c2a;--good:#4cc38a;--bad:#f97066;--flat:#9a9993;--ci:#84adff;--noise:#262625}}}}
 body{{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}}
-main{{max-width:1080px;margin:0 auto;padding:28px 20px 60px}}
+main{{overflow-wrap:anywhere;max-width:1080px;margin:0 auto;padding:28px 20px 60px}}
 h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:17px;margin:32px 0 8px}} h3{{font-size:15px;margin:20px 0 6px}}
 p{{margin:4px 0 10px}} .muted{{color:var(--muted)}}
 table{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}
@@ -239,11 +241,27 @@ svg.bar{{width:200px;height:14px;display:block}} .scale{{display:flex;justify-co
 .status div span{{display:block;font-size:12px;color:var(--muted)}}
 @media (max-width:720px){{.hide-s{{display:none}}}}
 </style></head><body><main>
-<h1>Skills lab</h1>
-<p class="muted">Does a skill make the local model better at real tasks? Each arm runs the same tasks several times as the
-no-skill arm; a skill counts as helping only when its paired gain clears zero and the no-skill arm's own noise. Updated {e(d['at'])}.</p>
+<a href="/studio" style="float:right">Open Studio →</a><h1>Skills lab</h1>
+<p class="muted">Revision tests compare an edited skill with its original version. Other experiments compare each skill with no skill.
+A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
 <div class="status"><div><span>GPU</span>{holder}</div><div><span>Waiting</span>{waiting}</div>
 <div><span>Cells</span>{sum(c['done'] for c in d['cells'])} done, {sum(not c['done'] for c in d['cells'])} running or queued</div></div>"""]
+    for r in d.get('replays', []):
+        comparison = r['comparison']
+        metrics = comparison['metrics']
+        score = metrics['score']
+        parts.append(f'<h2>Revision test · {e(r["name"])}</h2><p>{e(r.get("run", r["model"]))} · '
+                     f'{len(r["tasks"])} tasks × {r["k"]} trials per revision · {e(comparison["verdict"])}</p>'
+                     f'<p>Mean score before → after · {score["base_mean"]:.3f} → {score["arm_mean"]:.3f} '
+                     f'(change {score["diff"]:+.3f}, 90% interval {score["low90"]:+.3f} to {score["high90"]:+.3f})</p>')
+        costs = [f'{metrics[key]["diff"]:+,.1f} {label}' for key, label in COST if metrics[key]]
+        if costs:
+            parts.append('<p>Change per task · ' + ' · '.join(costs) + '</p>')
+        parts.append('<details><summary>Verifier checks by task</summary>')
+        for task, checks in r['changes'].items():
+            parts.append(f'<p><b>{e(task)}</b> · ' + ' · '.join(
+                f'{e(key)} {value:+.3f}' for key, value in checks.items()) + '</p>')
+        parts.append('</details>')
     for x in d['experiments']:
         noise = x['noise']
         noise_text = (f'no-skill noise ±{noise["halfwidth"]:.3f} ({noise["tasks_that_vary"]:.0%} of tasks vary between runs)'
@@ -288,11 +306,20 @@ no-skill arm; a skill counts as helping only when its paired gain clears zero an
 
 
 def serve(bind, port):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from ops.skilllab.studio_http import Endpoints
+    studio = Endpoints(LAB, lease)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
+        def do_POST(self):
+            studio.handle(self)
+
         def do_GET(self):
+            if self.path.startswith("/studio"):
+                return studio.handle(self)
             path = self.path.split('?')[0]
             if path == '/health':
                 body, kind = b'ok\n', 'text/plain'

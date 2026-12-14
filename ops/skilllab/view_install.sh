@@ -10,7 +10,7 @@ BIND=${GFLO_SKILLS_BIND:-100.64.0.5}
 PORT=${GFLO_SKILLS_PORT:-18220}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 sha=$(git -C "$REPO" rev-parse --short HEAD)
-git -C "$REPO" archive HEAD ops/skilllab/view.py ops/skilllab/lab.py | ssh -o BatchMode=yes "$RIG" \
+git -C "$REPO" archive HEAD ops/skilllab ops/models/registry.json ops/factory/experience.py | ssh -o BatchMode=yes "$RIG" \
   "rm -rf ~/skills-lab/view-$sha && mkdir -p ~/skills-lab/view-$sha && tar -x -C ~/skills-lab/view-$sha && ln -sfn ~/skills-lab/view-$sha ~/skills-lab/view"
 start="systemd-run --user --unit gflo-skills --property=Restart=always --property=RestartSec=5 /usr/bin/python3 \$HOME/skills-lab/view/ops/skilllab/view.py serve --bind $BIND --port $PORT"
 ssh -o BatchMode=yes "$RIG" "systemctl --user stop gflo-skills 2>/dev/null; systemctl --user reset-failed gflo-skills 2>/dev/null; $start >/dev/null &&

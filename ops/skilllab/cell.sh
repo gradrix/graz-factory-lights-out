@@ -80,8 +80,16 @@ while read -r TASK; do
   [ -e "$out/done/$TASK" ] && continue
   rm -rf "$out/jobs/$TASK"  # an interrupted task starts again: no partial trials in the rows
   export TASK
-  "$GPU_LEASE_BIN" run --name "skills:$arm" --class "$(lease_class)" -- bash -c \
-    'mapfile -t skills < <(printf "%s" "$SKILLS" | grep .); mapfile -t extra < <(printf "%s" "$EXTRA" | grep .); inner'
+  if [ "${SKILLS_HOSTED:-0}" = 1 ]; then
+    : "${SKILLS_GATEWAY_TOKEN:?scoped token required}"
+    PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "anthropic/$model" \
+      --base-url "${SKILLS_GATEWAY:?gateway required}" --api-key-name SKILLS_GATEWAY_TOKEN \
+      --ak model_api=anthropic-messages --ak context_window=131072 --effort "$effort" --timeout-multiplier "$tmul" \
+      "${skills[@]}" "${extra[@]}" -o "$out/jobs/$TASK" >> "$out/harbor.log" 2>&1 </dev/null
+  else
+    "$GPU_LEASE_BIN" run --name "skills:$arm" --class "$(lease_class)" -- bash -c \
+      'mapfile -t skills < <(printf "%s" "$SKILLS" | grep .); mapfile -t extra < <(printf "%s" "$EXTRA" | grep .); inner' </dev/null
+  fi
   rc=$?
   [ "$rc" = 0 ] || break
   touch "$out/done/$TASK"

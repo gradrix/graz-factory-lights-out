@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skills Lab · GFLO</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f7;--panel:white;--fg:#142429;--dim:#516269;--line:#dce3e5;--accent:#006856;--tint:#d9f3ea;--bad:#b3322b}
+@media(prefers-color-scheme:dark){:root{--bg:#101819;--panel:#172223;--fg:#eef6f5;--dim:#abc1bf;--line:#354445;--accent:#7edfc2;--tint:#204139;--bad:#ffaaa2}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+aside{position:fixed;inset:0 auto 0 0;width:218px;background:#102829;color:#e7f8f2;padding:25px 14px;overflow:auto}
+strong{display:inline-block;white-space:nowrap;font-size:21px;letter-spacing:-.7px;padding:10px}
+strong span{color:#8ce4c3}
+nav{display:grid;margin:25px 0}
+a{color:var(--accent);text-decoration:none;font-weight:600}
+a:hover{text-decoration:underline}
+aside a{padding:10px 14px;color:#c4d6d5;font-weight:500;border-radius:8px;white-space:nowrap}
+nav a:nth-child(4),nav a:nth-child(9){margin-top:22px}
+nav a:hover,nav [aria-current=page]{background:#244944;color:#a0f4d6;text-decoration:none}
+main{margin-left:218px;padding:34px clamp(18px,4vw,70px);max-width:1390px}
+article header{margin-bottom:10px}
+header,.row,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+article,details{background:var(--panel);border:1px solid var(--line);border-radius:13px;margin:16px 0;padding:20px}
+article>:first-child{margin-top:0}
+article>:last-child{margin-bottom:0}
+.row{border-top:1px solid var(--line);padding:14px 0}
+.grid,.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:16px}
+.stats{grid-template-columns:repeat(4,1fr);margin:18px 0}
+.stats a{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px;font-weight:500;color:var(--dim)}
+.stats b{display:block;font-size:30px;color:var(--fg);font-variant-numeric:tabular-nums}
+h1,h2,h3{letter-spacing:-.035em;margin:.2em 0 .55em}
+h2{font-size:19px}
+small,p{color:var(--dim)}
+small{font-size:13px}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px;max-width:100%}
+button,summary{font-weight:600;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:disabled{opacity:.55;cursor:default}
+.primary{background:#006856;color:white;border-color:#006856}
+:focus-visible{outline:3px solid #639ced;outline-offset:3px}
+input:not([type=checkbox]),textarea,select{width:100%;margin-top:5px}
+label,fieldset{display:block;font-weight:500;margin:12px 0}
+fieldset{border:1px solid var(--line);border-radius:10px}
+fieldset label{display:inline-block;margin:4px 14px 4px 0;font-weight:400}
+input[type=checkbox]{accent-color:#008166}
+pre,textarea,code{font:14px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+textarea{resize:vertical}
+pre{background:var(--bg);padding:12px;border-radius:8px}
+.tag{color:var(--accent);background:var(--tint);padding:4px 10px;border-radius:5px;font-weight:600;font-size:13px}
+.bad{color:var(--bad)}
+.good{color:var(--accent)}
+.table{overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:12px 10px;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{font-size:13px;color:var(--dim)}
+meter{accent-color:var(--accent);display:block}
+#notice:not(:empty){position:fixed;z-index:2;bottom:15px;left:50%;transform:translateX(-50%);background:#102829;color:white;border-radius:8px;padding:12px 20px;width:max-content;max-width:95%;box-shadow:0 3px 14px #0003}
+@media(max-width:800px){aside{position:static;width:auto;padding:14px}nav{display:flex;overflow:auto;margin:10px 0 0}nav a{flex:none}nav a:nth-child(n){margin:0}main{margin:0;padding:18px}.stats{grid-template-columns:1fr 1fr;gap:8px}article,details{padding:14px}input,select,textarea{font-size:16px}h1{font-size:26px}}
+</style>
+<aside><strong><span>◈</span> Skills Lab</strong><a href="/">Benchmarks ↗</a><nav></nav></aside>
+<main><header><small>GFLO / Skills</small><button data-act="refresh">Refresh</button></header>
+<h1></h1><section>Loading workspace…</section></main>
+<div id="notice" role="status"></div>
+<script>
+'use strict'
+const pages=['Overview','Skill library','Discovery','Playground','Test suites','Experiments','Comparison','Inspector','Releases','Models']
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
+const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const val=id=>$('#'+id)?.value, checked=n=>all(`[name="${n}"]:checked`).map(x=>x.value)
+const btn=(a,t,i='',primary=false)=>`<button data-act="${a}" data-i="${esc(i)}" class="${primary?'primary':''}">${esc(t)}</button>`
+const option=(v,t,sel=false)=>`<option value="${esc(v)}" ${sel?'selected':''}>${esc(t)}</option>`
+const tag=t=>`<span class="tag">${esc(t)}</span>`
+const pct=n=>n==null?'—':(100*n).toFixed(1)+'%'
+const date=t=>t?new Date(typeof t==='number'?t*1000:t).toLocaleString():''
+const empty=()=>`<article><h2>Start with a skill</h2>${btn('new','Create skill','',true)} or <a href="#2">review discoveries</a></article>`
+let state,page,skill,jobId,draft,cases,suiteName='',suiteId,busy=false,timer,dirty=false
+function notice(msg){clearTimeout(timer);$('#notice').textContent=msg;timer=setTimeout(()=>$('#notice').textContent='',7000)}
+function current(){return state.skills.find(x=>x.name===skill)||state.skills[0]}
+function versions(){return [...(current()?.versions||[])].sort((a,b)=>a.at>b.at?-1:a.at<b.at?1:0)}
+function jobs(){return [...state.jobs].sort((a,b)=>a.at>b.at?-1:a.at<b.at?1:0)}
+function job(){return jobs().find(j=>j.id===jobId)||jobs()[0]}
+function gpu(){const l=state.lease||{}
+ return `<article><h2>GPU scheduler</h2>${tag(l.holder||'No reported holder')} ${esc(l.cls)} ${l.idle?'Idle':''} ${l.loan?'Borrowed':''}<p>Waiting · ${esc(l.waiting?.map(w=>w.name).join(', ')||'None')}</p></article>`}
+function activity(limit){
+ return `<article><header><h2>Recent experiments</h2>${btn('go','New experiment',5)}</header>`+
+ (jobs().slice(0,limit).map(j=>`<div class="row"><div><b>${esc(j.skill)}</b> ${tag(j.status)}<br><small>${esc(j.models.join(', '))} · ${j.rows?.length||0} trials · ${date(j.at)}</small>
+ ${j.error?`<div class="bad">${esc(j.error)}</div>`:''}</div>${btn('compare','Review',j.id)}</div>`).join('')||'<p>No experiments yet. Save a skill and freeze its test cases to compare revisions.</p>')+'</article>'}
+function harborPanel(){
+ return '<article><h2>Harbor agent runs</h2><p>Review verifier scores and tool sequences from the benchmark runner.</p>'+btn('harbor','Load benchmark trials')+'<div id="harbor"></div></article>'
+}
+async function harbor(){
+ const list=await (await fetch('/studio/harbor')).json()
+ $('#harbor').innerHTML=list.length?'<label>Trial<select id="harborTrial">'+list.map(x=>option(x.id,x.cell+' · '+x.trial+' · '+pct(x.score))).join('')+'</select></label><div id="trajectory"></div>':'No completed trials.'
+ if(list.length)await trajectory()
+}
+async function trajectory(){
+ const t=await (await fetch('/studio/harbor?trial='+encodeURIComponent(val('harborTrial')))).json()
+ $('#trajectory').innerHTML='<p>'+esc(t.turns)+' turns · '+esc(t.tools)+' calls · '+esc(t.error||'No recorded exception')+'</p>'+
+ Object.entries(t.dims||{}).map(([k,v])=>tag(k+' '+pct(v))).join(' ')+
+ (t.timeline||[]).map(s=>'<div class="row"><small>'+esc(s.step)+' · '+date(s.at)+'</small>'+esc(s.tools.join(', ')||'Response')+'</div>').join('')
+}
+function monitoring(){
+ const seen=new Set(),alerts=[]
+ for(const r of state.releases){
+ const k=JSON.stringify([r.model,r.skill])
+ if(seen.has(k))continue
+ seen.add(k)
+ for(const held of [true,false]){
+ const latest=jobs().find(j=>j.skill===r.skill&&j.suite&&j.heldout===held&&j.at>r.at&&j.summary.some(s=>s.model===r.model&&s.arm===r.version))
+ const s=latest?.summary.find(s=>s.model===r.model&&s.arm===r.version)
+ if(s&&(s.diff==null||s.diff<=0))alerts.push('<p class="bad">'+esc(r.skill)+' · '+esc(r.model)+' · '+(held?'Validation':'Search')+' gain lost or incomplete '+btn('compare','Review',latest.id)+'</p>')
+ }}
+ return alerts.join('')
+}
+function overview(){
+ const stats=[[1,state.skills.length,'Skills'],[2,state.discoveries.length,'Proposals'],[5,jobs().filter(j=>['running','queued'].includes(j.status)).length,'Active jobs'],[9,state.models.filter(m=>m.available).length,'Models available']]
+ return `<div class="stats">${stats.map(([i,n,s])=>`<a href="#${i}"><b>${n}</b>${s}</a>`).join('')}</div>
+ <div class="actions">${btn('new','+ Create skill','',true)} ${btn('go','Review discoveries',2)}</div>
+ ${monitoring()}${activity(6)}${job()?.summary?.length?summary(job()):''}${gpu()}`
+}
+function picker(){return `<label>Skill<select id="skill">${page===1&&draft?option('', 'Unsaved draft',true):''}${state.skills.map(s=>option(s.name,s.name,s===current()&&!(page===1&&draft))).join('')}</select></label>`}
+function library(){
+ const vs=versions(), text=draft?.text??vs[0]?.text??''
+ return `<header>${state.skills.length?picker():''}${btn('new','+ New skill')}</header>
+ <article><label>Skill name<input id="name" value="${esc(draft?.name??current()?.name)}" placeholder="release-review"></label>
+ <label>SKILL.md<textarea spellcheck="false" rows="15" id="text">${esc(text)}</textarea></label>
+ <div class="actions">${btn('save','Save revision','',true)} ${btn('generate','Generate tests')}<label>Import <input id="import" type="file" accept=".md,.txt"></label></div></article>`+
+ (draft||!vs.length?'':`<article><header><h2>Revision history</h2><div class="actions">${btn('go','Try in playground',3)} ${btn('go','Compare revisions',5)}</div></header>
+ ${vs.map((v,i)=>`<div class="row"><div><b>${esc(v.id)}</b> · ${date(v.at)}</div><div class="actions">${btn('diff','Diff with editor',i)}${btn('restore','Load',i)}${btn('download','Export',i)}</div></div>`).join('')}<div id="diff"></div></article>`)
+}
+function modelFields(local=false){
+ let first=true
+ return `<fieldset><legend>Models</legend>`+state.models.filter(m=>!local||!m.name.startsWith('claude-')).map(m=>{
+ const select=first&&m.available&&!m.name.startsWith('claude-'); if(select) first=false
+ return `<label><input type="checkbox" name="models" value="${esc(m.name)}" ${select?'checked':''} ${m.available?'':'disabled'}> ${esc(m.name)}${m.available?'':' (unavailable)'}</label>`
+ }).join('')+`</fieldset><label>Output token budget per ${local?"campaign":"job"}<input type="number" id="budget" value="32768" min="1"></label>`
+}
+function discovery(){
+ return `<p class="bad">${esc(state.scheduleError)}</p><article><header><h2>Automatic trials</h2><p>One local campaign per night, midnight to 08:00 Vilnius time. The budget is split across search and validation. When proposals run out, active releases are rechecked.</p>${tag(state.automation?'On':'Off')}</header>
+ ${state.automation?`<p>${esc(state.autoModels?.join(', '))} · ${esc(state.autoBudget)} tokens per campaign</p>`:modelFields(true)}${btn('automate',state.automation?'Pause automation':'Enable local trials')}</article>`+
+ (state.discoveries.map((d,i)=>`<article><h2>${esc(d.name)}</h2><p>${esc(d.evidence)}</p><details><summary>Proposed skill</summary><pre>${esc(d.text)}</pre></details><div class="actions">${btn('adopt','Open in editor',i,true)} ${btn('review','Review '+d.cases.length+' tests',i)}</div></article>`).join('')||'<p>No recurring issues detected in available runs.</p>')
+}
+function tests(){
+ const values=cases??[{name:'basic',kind:'positive',prompt:'',required:[],forbidden:[]}]
+ return `<article><h2>New snapshot</h2><p>Each required phrase must appear in the response. A forbidden phrase fails the case. Review generated checks before freezing.</p>
+ <label>Suite name<input id="suiteName" value="${esc(suiteName)}"></label>
+ <label>Cases · JSON array<textarea id="cases" rows="16" spellcheck="false">${esc(JSON.stringify(values,null,2))}</textarea></label>
+ <label><input type="checkbox" id="heldout"> Reserve for held-out validation</label>
+ ${btn('freeze','Freeze suite','',true)}</article><h2>Frozen suites</h2>`+
+ (state.suites.map((s,i)=>`<article><header><b>${esc(s.name)}</b>${tag(s.heldout?'Held out':'Search')}</header><small>${esc(s.id)}</small><details><summary>${s.cases.length} cases</summary><pre>${esc(JSON.stringify(s.cases,null,2))}</pre></details><div class="actions">${btn('copy','Copy and edit',i)} ${btn('use','Run experiment',i)}</div></article>`).join('')||'<p>No saved suites.</p>')
+}
+function experiment(){
+ const play=page===3
+ if(!state.skills.length)return empty()+activity()
+ return `<article>${picker()}<fieldset><legend>Revisions · no-skill baseline included</legend>
+ ${versions().map((v,i)=>`<label><input type="checkbox" name="versions" value="${esc(v.id)}" ${i?'':'checked'}> ${esc(v.id)}</label>`).join('')}</fieldset>
+ ${play?'<label>Prompt<textarea rows="6" id="prompt"></textarea></label>':
+ `<label>Frozen suite<select id="suite">${state.suites.map(s=>option(s.id,s.name+' · '+s.cases.length+' cases · '+(s.heldout?'held out':'search')+' · '+s.id,s.id===suiteId)).join('')}</select></label>
+ <a href="#4">Create a suite</a><div class="grid"><label>Repeats per case<input id="repeats" type="number" value="3" min="1"></label>
+ <label>Priority<select id="priority"><option>batch</option><option>factory</option></select></label></div>`}
+ ${modelFields()}<p id="estimate"></p>${btn(play?'play':'queue',play?'Try prompt':'Queue experiment','',true)}</article>${activity()}`
+}
+function estimate(){
+ if(!$('#estimate'))return
+ const count=(checked('versions').length+1)*checked('models').length*(page===3?1:(state.suites.find(x=>x.id===val('suite'))?.cases.length||0)*Number(val('repeats')))
+ $('#estimate').textContent=count?count+' calls · up to '+Math.min(2048,Math.floor(+val('budget')/count))+' output tokens each':'Choose a model and a test.'
+}
+function summary(j){
+ return `<article><h2>${esc(j.skill)} · ${tag(j.status)}</h2>
+ <small>${esc(j.id)} · ${j.suite?esc(j.suite)+(j.heldout?' (held out)':' (search)'):'Playground'} · ${esc(j.priority)} · ${esc(j.repeats)} repeats · ${esc(j.budget)} token budget</small>
+ <p class="bad">${esc(j.error)}</p>${j.summary?.length?`<div class="table"><table><thead><tr><th>Model / revision</th><th>Pass rate</th><th>vs none (pp)</th><th>Trials</th><th>Errors</th><th>Tokens in / out</th><th>Time (s)</th><th>Wait (s)</th></tr></thead><tbody>
+ ${j.summary.map(s=>`<tr><td>${esc(s.model)}<br>${esc(s.arm)}</td><td>${pct(s.score)}${s.score!=null?`<meter aria-label="Pass rate" value="${Number(s.score)}"></meter>`:''}</td>
+ <td class="${s.diff<0?'bad':'good'}">${s.diff==null||s.arm==='none'?'—':(s.diff>0?'+':'')+(100*s.diff).toFixed(1)}</td>
+ <td>${esc(s.runs)}</td><td>${esc(s.errors)}</td><td>${esc(s.tokens_in)} / ${esc(s.tokens_out)}</td><td>${esc(s.seconds)}</td><td>${esc(s.wait_s)}</td></tr>`).join('')}
+ </tbody></table></div><p>Differences are percentage points against the same model without a skill. Time and tokens are totals. Unscored prompts and incomplete responses have no pass rate.</p>`:'<p>Results appear after scoring.</p>'}
+ <div class="actions">${btn('inspect','Inspect '+(j.rows?.length||0)+' trials',j.id)} ${btn('publish','Review for release',j.id)}</div></article>`
+}
+function review(){
+ const j=job()
+ if(!j)return (page===7?harborPanel():"")+activity()
+ const pick=`<label>Experiment<select id="job">${jobs().map(x=>option(x.id,x.skill+' · '+(x.heldout?'held out':x.suite?'search':'playground')+' · '+date(x.at)+' · '+x.id,x===j)).join('')}</select></label>`
+ if(page===6)return pick+summary(j)
+ if(page===8)return releases(j,pick)
+ return harborPanel()+pick+`<label>Filter by case, revision or model<input type="search" id="filter"></label>
+ <label><input type="checkbox" id="failed"> Failures only</label>`+
+ ((j.rows||[]).map(r=>`<details class="trace" data-failed="${!!r.error||r.score===0}">
+ <summary>${esc(r.model)} · ${esc(r.arm)} · ${esc(r.case)} · #${esc(r.repeat)} <span class="${r.error||r.score===0?'bad':'good'}">${r.error?'Error':r.score==null?'Unscored':r.score?'Passed':'Failed'}</span></summary>
+ <p>${esc(r.kind)} · ${esc(r.tokens_in)} in · ${esc(r.tokens_out)} out · ${esc(r.seconds)}s · ${esc(r.wait_s)}s waiting</p>
+ <b>Prompt</b><pre>${esc(r.prompt)}</pre><b>Response</b><pre>${esc(r.output)}</pre>
+ <p class="bad">${esc(r.error)} ${r.missing?.length?'Missing '+esc(r.missing.join(', ')):''} ${r.violations?.length?'Forbidden '+esc(r.violations.join(', ')):''}</p></details>`).join('')||'<p>No recorded trials.</p>')
+}
+function releases(j,pick){
+ return `<article><h2>Private releases</h2><p>Approval saves SKILL.md for a single model. Require a gain on both search and held-out jobs with at least two repeats each. Choose the held-out job below.</p>${pick}
+ ${(j.summary||[]).map((s,i)=>s.diff>0?`<div class="row"><b>${esc(s.model)} · ${esc(s.arm)}</b>${btn('release','Approve',i)}</div>`:'').join('')||'<p>No gains in this job.</p>'}</article>
+ <h2>Release history</h2>`+(state.releases.map((r,i)=>`<article><header><div>${esc(r.skill)} · ${esc(r.model)} · ${esc(r.version)}<br><small>${date(r.at)}</small></div>${state.releases.find(x=>x.model===r.model&&x.skill===r.skill)===r?tag('Active'):btn('rollback','Restore release',i)}</header></article>`).join('')||'<p>No releases yet.</p>')
+}
+function models(){return gpu()+`<article><h2>Model routes</h2>${state.models.map(m=>`<div class="row"><div><b>${esc(m.name)}</b><br><small>${m.name.startsWith('claude-')?'Hosted · Claude gateway':'Local · GPU scheduler'}</small></div>${tag(m.available?'Configured':'Unavailable')}</div>`).join('')}<p>Each prompt trial uses one text response. Set a shared output budget in Experiments or Playground. Hosted input and output may incur fees.</p></article>`}
+function render(){
+ page=Number(location.hash.slice(1))||0
+ if(!pages[page])page=0
+ $('nav').innerHTML=pages.map((n,i)=>`<a href="#${i}" ${i===page?'aria-current="page"':''}>${n}</a>`).join('')
+ $('h1').textContent=pages[page]
+ $('section').innerHTML=[overview,library,discovery,experiment,tests,experiment,review,review,review,models][page]()
+ estimate()
+ dirty=false
+}
+function go(i){if(page===Number(i))render();else location.hash=i;window.scrollTo(0,0)}
+async function load(){
+ const response=await fetch('/studio/state',{cache:'no-store'})
+ if(!response.ok)throw Error('Could not load workspace. Check access and refresh.')
+ state=await response.json()
+ render()
+}
+async function post(action,data){
+ const response=await fetch('/studio/action',{method:'POST',headers:{'Content-Type':'application/json','X-Studio':'1'},body:JSON.stringify({action,...data})})
+ const result=await response.json()
+ if(!response.ok||result.error)throw Error(result.error||'Request failed')
+ return result
+}
+function showDiff(id){
+ const a=versions()[id].text.split('\n'),b=val('text').split('\n')
+ let start=0,end=0
+ while(start<a.length&&a[start]===b[start])start++
+ while(end<Math.min(a.length,b.length)-start&&a.at(-end-1)===b.at(-end-1))end++
+ const before=a.slice(start,a.length-end),after=b.slice(start,b.length-end)
+ $('#diff').innerHTML=before.length||after.length?`<h3>Changed block from line ${start+1}</h3><pre class="bad">${esc(before.map(x=>'− '+x).join('\n'))}</pre><pre class="good">${esc(after.map(x=>'+ '+x).join('\n'))}</pre>`:'No changes'
+ $('#diff').scrollIntoView()
+}
+async function action(a,i){
+ const d=state?.discoveries[i],s=state?.suites[i],v=state?versions()[i]:null
+ const inputs={models:checked('models'),budget:Number(val('budget'))}
+ switch(a){
+ case "harbor":return harbor()
+ case 'refresh':if(canLeave())return load();return
+ case 'go':return go(i)
+ case 'new':if(!canLeave())return;draft={name:'',text:'---\nname: \ndescription: \n---\n\n'};return go(1)
+ case 'adopt':draft=d;return go(1)
+ case 'review':case 'copy':cases=(d&&a==='review'?d:s).cases;suiteName=(a==='review'?d:s).name;return go(4)
+ case 'restore':if(!canLeave())return;$('#text').value=v.text;dirty=true;return
+ case 'diff':return showDiff(i)
+ case 'download':location.href='/studio/export?'+new URLSearchParams({skill:current().name,version:v.id});return
+ case 'generate':draft={text:val('text'),name:val('name')};cases=(await post(a,{text:val('text')})).cases;suiteName=val('name');return go(4)
+ case 'save':{
+ const name=val('name')
+ await post(a,{name,text:val('text')});skill=name;draft=null;break}
+ case 'freeze':await post(a,{name:val('suiteName'),cases:JSON.parse(val('cases')),heldout:$('#heldout').checked});cases=null;suiteName='';break
+ case 'use':suiteId=s.id;return go(5)
+ case 'automate':await post(a,{...inputs,enabled:!state.automation});break
+ case 'queue':case 'play':{
+ const params={...inputs,skill:current().name,versions:checked('versions')}
+ if(!params.versions.length||!inputs.models.length)throw Error('Select a revision and a model.')
+ if(inputs.models.some(m=>m.startsWith('claude-'))&&!confirm('Send the selected skill text and prompts to the hosted Claude gateway? Charges may apply.'))return
+ const result=await post(a,{...params,...(a==='play'?{prompt:val('prompt')}:{suite:val('suite'),repeats:+val('repeats'),priority:val('priority')})})
+ jobId=result.id||result.job?.id;await load();notice('Queued');return go(a==='play'?7:6)}
+ case 'inspect':case 'compare':case 'publish':jobId=i;return go({inspect:7,compare:6,publish:8}[a])
+ case 'release':case 'rollback':{
+ const r=a==='release'?job().summary[i]:state.releases[i]
+ const params=a==='release'?{skill:job().skill,version:r.arm,model:r.model,job:job().id}:{skill:r.skill,model:r.model,version:r.version}
+ if(!confirm(`Activate ${params.skill} ${params.version} for ${params.model}?`))return
+ await post(a,params);break}
+ }
+ await load();notice('Saved')
+}
+document.onclick=async e=>{
+ const b=e.target.closest('button')
+ if(!b||busy)return
+ busy=true;b.disabled=true
+ try{await action(b.dataset.act,b.dataset.i)}catch(err){notice(err.message)}
+ finally{busy=false;b.disabled=false}
+}
+document.oninput=()=>{
+ dirty=true;estimate()
+ if($('#filter'))all('.trace').forEach(t=>t.hidden=($('#failed').checked&&t.dataset.failed==='false')||!t.querySelector('summary').textContent.toLowerCase().includes(val('filter').toLowerCase()))
+}
+document.onchange=async e=>{
+ if(e.target.id==="harborTrial")return trajectory()
+ if(e.target.id==='import'&&e.target.files[0])$('#text').value=await e.target.files[0].text()
+ if(e.target.id==='skill'){if(!canLeave()||!val('skill')){e.target.value=draft?'':current().name;return}skill=val('skill');draft=null;render()}
+ if(e.target.id==='job'){jobId=val('job');render()}
+}
+function canLeave(){return !dirty||![1,4].includes(page)||confirm('Discard unsaved edits?')}
+window.onhashchange=()=>{
+ if(!state)return
+ if(page===1&&dirty)draft={text:val('text'),name:val('name')}
+ if(page===4&&!canLeave()){history.replaceState(null,'','#4');return}
+ render()
+}
+window.addEventListener('beforeunload',e=>{if(draft||dirty&&[1,4].includes(page)){e.preventDefault();e.returnValue=true}})
+load().catch(err=>$('section').textContent=err.message)
+setInterval(()=>{if(!busy&&!dirty&&([0,6,9].includes(page)||page===7&&!document.querySelector('details[open]')&&['running','queued'].includes(job()?.status))&&!document.hidden&&!document.querySelector('select:focus'))load().catch(e=>notice(e.message))},15000)
+</script></html>
