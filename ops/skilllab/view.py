@@ -13,8 +13,10 @@ import argparse
 import html
 import json
 import os
+import re
 import sys
 import time
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -141,7 +143,9 @@ def data():
                if (report := read_json(path, None))]
     return {"replays": replays, 'at': time.strftime('%Y-%m-%d %H:%M'), 'lease': lease(), 'experiments': experiments(all_cells),
             'cells': [{k: v for k, v in c.items() if k != 'rows'} | {'rows': len(c['rows'])} for c in all_cells],
-            'promotions': read_rows(LAB / 'promotions.jsonl'), 'explorations': explorations()}
+            'promotions': read_rows(LAB / 'promotions.jsonl'), 'explorations': explorations(),
+            'skills': __import__('skillpage').arms_index(all_cells),
+            'upstream': read_json(LAB / 'upstream' / 'state.json', None)}
 
 
 def e(value):
@@ -257,30 +261,32 @@ AXIS = 0.3  # the score-difference axis of the bars: -0.3 .. +0.3
 VERDICT_CLASS = {'helps': 'good', 'hurts': 'bad', 'no evidence': 'flat'}
 
 
+CSS = """:root{--bg:#fbfbfa;--fg:#1d1d1b;--muted:#6b6b66;--line:#e3e2de;--good:#1a7f4b;--bad:#b42318;--flat:#6b6b66;--ci:#2f5fb3;--noise:#ecebe7}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe7;--muted:#9a9993;--line:#2c2c2a;--good:#4cc38a;--bad:#f97066;--flat:#9a9993;--ci:#84adff;--noise:#262625}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{overflow-wrap:anywhere;max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:22px;margin:0 0 4px} h2{font-size:17px;margin:32px 0 8px} h3{font-size:15px;margin:20px 0 6px}
+p{margin:4px 0 10px} .muted{color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-weight:600;font-size:13px;color:var(--muted)} td.n{text-align:right}
+.good{color:var(--good);font-weight:600} .bad{color:var(--bad);font-weight:600} .flat{color:var(--flat)} td.nw{white-space:nowrap} td.sub{padding-left:1.6em;color:var(--muted)} pre{white-space:pre-wrap;font-size:13px;background:var(--line);padding:.8em;border-radius:6px} details{margin:.6em 0 1em} summary{cursor:pointer}
+svg.bar{width:200px;height:14px;display:block} .scale{display:flex;justify-content:space-between;width:200px;font-size:11px;font-weight:400}
+.wrap{overflow-x:auto} .noise{fill:var(--noise)} .zero{stroke:var(--muted);stroke-width:.6}
+.ci{stroke:var(--ci);stroke-width:2.5} .pt{fill:var(--ci)}
+.status{display:flex;gap:28px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.status div span{display:block;font-size:12px;color:var(--muted)}
+@media (max-width:720px){.hide-s{display:none}}
+"""
+
+
 def page(d):
     lease_ = d['lease']
     holder = (f'{e(lease_["holder"])} <span class="muted">({e(lease_["cls"])}{", idle" if lease_["idle"] else ""}'
               f'{", borrowed" if lease_["loan"] else ""})</span>') if lease_['holder'] else 'free'
     waiting = ', '.join(f'{e(w["name"])}{" (parked)" if w["parked"] else ""}' for w in lease_['waiting']) or 'nobody'
     parts = [f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Skills lab</title><style>
-:root{{--bg:#fbfbfa;--fg:#1d1d1b;--muted:#6b6b66;--line:#e3e2de;--good:#1a7f4b;--bad:#b42318;--flat:#6b6b66;--ci:#2f5fb3;--noise:#ecebe7}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#161615;--fg:#ecebe7;--muted:#9a9993;--line:#2c2c2a;--good:#4cc38a;--bad:#f97066;--flat:#9a9993;--ci:#84adff;--noise:#262625}}}}
-body{{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}}
-main{{overflow-wrap:anywhere;max-width:1080px;margin:0 auto;padding:28px 20px 60px}}
-h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:17px;margin:32px 0 8px}} h3{{font-size:15px;margin:20px 0 6px}}
-p{{margin:4px 0 10px}} .muted{{color:var(--muted)}}
-table{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}
-th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle}}
-th{{font-weight:600;font-size:13px;color:var(--muted)}} td.n{{text-align:right}}
-.good{{color:var(--good);font-weight:600}} .bad{{color:var(--bad);font-weight:600}} .flat{{color:var(--flat)}} td.nw{{white-space:nowrap}} td.sub{{padding-left:1.6em;color:var(--muted)}} pre{{white-space:pre-wrap;font-size:13px;background:var(--line);padding:.8em;border-radius:6px}} details{{margin:.6em 0 1em}} summary{{cursor:pointer}}
-svg.bar{{width:200px;height:14px;display:block}} .scale{{display:flex;justify-content:space-between;width:200px;font-size:11px;font-weight:400}}
-.wrap{{overflow-x:auto}} .noise{{fill:var(--noise)}} .zero{{stroke:var(--muted);stroke-width:.6}}
-.ci{{stroke:var(--ci);stroke-width:2.5}} .pt{{fill:var(--ci)}}
-.status{{display:flex;gap:28px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}}
-.status div span{{display:block;font-size:12px;color:var(--muted)}}
-@media (max-width:720px){{.hide-s{{display:none}}}}
-</style></head><body><main>
+<title>Skills lab</title><style>{CSS}</style></head><body><main>
 <p style="float:right;margin:0"><a href="{PLAY_URL}">Builds →</a> · <a href="/studio">Studio →</a></p><h1>Skills lab</h1>
 <p class="muted">Revision tests compare an edited skill with its original version. Other experiments compare each skill with no skill.
 A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
@@ -320,12 +326,43 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             cost = ''.join(f'<td class="n hide-s">{_num((m.get(key) or {}).get("diff"), 0 if key != "turns" else 1)}</td>'
                            for key, _ in COST)
             opened = '–' if a.get('skill_opened_share') is None else f'{a["skill_opened_share"]:.0%}'
-            parts.append(f'<tr><td>{e(a["arm"])}</td><td class="{VERDICT_CLASS.get(a["verdict"], "flat")}">{e(a["verdict"])}</td>'
+            parts.append(f'<tr><td><a href="/skill/{e(a["arm"])}">{e(a["arm"])}</a></td><td class="{VERDICT_CLASS.get(a["verdict"], "flat")}">{e(a["verdict"])}</td>'
                          f'<td>{interval_bar(score, noise)}</td><td class="n">{_num((score or {}).get("diff"))}</td>'
                          f'<td class="n">{opened}</td>{cost}</tr>')
         parts.append('</tbody></table></div>')
     for x in d.get('explorations', []):
         parts.append(exploration(x))
+    if d.get('skills'):
+        parts.append('<h2>Skills</h2><p class="muted">Open one for its text, the skills it hands work to, and every result '
+                     'against no skill and the other skills on the same tasks.</p><div class="wrap"><table><thead><tr>'
+                     '<th>Arm</th><th class="n">Skills</th><th class="n">Words</th><th class="n">Runs</th></tr></thead><tbody>')
+        for s in d['skills']:
+            parts.append(f'<tr><td><a href="/skill/{e(s["arm"])}">{e(s["arm"])}</a></td><td class="n">{s["skills"] or "–"}</td>'
+                         f'<td class="n">{s["words"]:,}</td><td class="n">{s["runs"]}</td></tr>')
+        parts.append('</tbody></table></div>')
+    up = d.get('upstream')
+    if up:
+        checked = time.strftime('%Y-%m-%d %H:%M', time.localtime(up.get('checked', 0)))
+        parts.append(f'<h2>Upstream</h2><p class="muted">Skill sources the lab watches, checked {e(checked)}. A change in a '
+                     'watched skill set is rerun on the build tasks beside the version before it and no skill.</p>'
+                     '<div class="wrap"><table><thead><tr><th>Source</th><th>Latest commit</th><th>State</th></tr></thead><tbody>')
+        for name, s in sorted((up.get('sources') or {}).items()):
+            state = f'error: {s["error"]}' if s.get('error') else 'read'
+            parts.append(f'<tr><td><a href="{e(s.get("url", ""))}">{e(name)}</a></td><td>{e((s.get("head") or "–")[:7])}</td>'
+                         f'<td class="muted">{e(state)}</td></tr>')
+        parts.append('</tbody></table></div>')
+        events = (up.get('events') or [])[-10:]
+        if events:
+            parts.append('<h3>Changes found</h3><div class="wrap"><table><thead><tr><th>When</th><th>Skill set</th>'
+                         '<th>New version</th><th>Compared with</th><th>Experiment</th></tr></thead><tbody>')
+            for ev in reversed(events):
+                when = time.strftime('%Y-%m-%d %H:%M', time.localtime(ev.get('at', 0)))
+                prev = ev.get('previous')
+                parts.append(f'<tr><td>{e(when)}</td><td>{e(ev.get("arm"))}</td>'
+                             f'<td><a href="/skill/{e(ev.get("variant"))}">{e(ev.get("variant"))}</a></td>'
+                             f'<td>{f"<a href=/skill/{e(prev)}>{e(prev)}</a>" if prev else "–"}</td>'
+                             f'<td>{e(ev.get("experiment") or "waits for the bench experiment")}</td></tr>')
+            parts.append('</tbody></table></div>')
     parts.append('<h2>Published skills</h2>')
     if d['promotions']:
         parts.append('<table><thead><tr><th>Skill</th><th>When</th><th>Held-out gain</th></tr></thead><tbody>' + ''.join(
@@ -369,6 +406,13 @@ def serve(bind, port):
                 body, kind = b'ok\n', 'text/plain'
             elif path == '/api.json':
                 body, kind = json.dumps(data(), indent=1).encode(), 'application/json'
+            elif path.startswith('/skill/'):
+                import skillpage
+                arm = unquote(path[len('/skill/'):])
+                if not re.fullmatch(r'[\w.+~-]{1,120}', arm):
+                    self.send_error(404)
+                    return
+                body, kind = skillpage.page(arm, cells(), LAB, CSS, PLAY_URL).encode(), 'text/html; charset=utf-8'
             elif path in ('/', '/benchmarks'):
                 body, kind = page(data()).encode(), 'text/html; charset=utf-8'
             else:

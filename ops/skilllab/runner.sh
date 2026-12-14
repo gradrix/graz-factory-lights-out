@@ -20,6 +20,8 @@ log() { echo "$(date '+%F %T')${LANE:+ [$LANE]} $*" >> "$LAB/runner.log"; }
 echo $$ > "$PID"
 log "runner start (code $(basename "$(readlink -f "$CODE")"))"
 while [ ! -e "$LAB/STOP" ]; do
+  # the build lane also watches the skill sources (upstream.json) and queues a rerun when a watched skill changed
+  [ "$LANE" = build ] && { $PY/upstream.py --lab "$LAB" check > /dev/null 2>> "$LAB/runner.log" || log "upstream check failed"; }
   action=$($PY/labplan.py --lab "$LAB" next --lane "$LANE" 2>>"$LAB/runner.log") || { log "plan failed"; sleep 300; continue; }
   kind=$(jq -r .action <<<"$action")
   case $kind in

@@ -42,7 +42,21 @@ def finished(d):
     if not ((Path(d) / 'rows.jsonl').exists() and log.exists()):
         return False
     lines = log.read_text().rstrip().splitlines()
-    return bool(lines) and lines[-1].startswith('cell ') and ' exit 0, ' in lines[-1]
+    if not (lines and lines[-1].startswith('cell ') and ' exit 0, ' in lines[-1]):
+        return False
+    # every listed task must be done: a task whose marker was removed (its runs were void) runs again
+    meta = lab_json(Path(d) / 'cell.json')
+    tasks = Path(meta.get('tasks') or '')
+    if (Path(d) / 'done').is_dir() and tasks.is_file():
+        return all((Path(d) / 'done' / t).exists() for t in tasks.read_text().split())
+    return True
+
+
+def lab_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def rows_of(lab_dir, exp, split, arms):

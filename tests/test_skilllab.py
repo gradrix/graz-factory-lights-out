@@ -69,6 +69,16 @@ class Rows(unittest.TestCase):
         row = lab.rows(job, 'none')[0]
         self.assertEqual((row['score'], row['passed'], row['exception']), (None, None, 'AgentTimeoutError'))
 
+    def test_a_run_that_never_got_a_model_answer_is_no_measurement(self):
+        job = tempfile.mkdtemp()
+        trial(job, 'task_3__a', {'a': 0.0}, [{'source': 'agent', 'tool_calls': []}])
+        p = Path(job) / 'task_3__a' / 'result.json'
+        r = json.loads(p.read_text())
+        r['agent_result']['n_input_tokens'] = 0
+        p.write_text(json.dumps(r))
+        row = lab.rows(job, 'none')[0]
+        self.assertEqual((row['score'], row['turns'], row['tokens_in'], row['exception']), (None, None, None, 'no model answer'))
+
 
 def rows_for(arm, effect, tasks=30, k=4, seed=1, noise=0.1):
     rng = random.Random(seed)

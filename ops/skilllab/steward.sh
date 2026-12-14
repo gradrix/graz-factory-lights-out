@@ -2,7 +2,7 @@
 # Skills-lab steward on acer (unit 31), run by the user timer gflo-skills (every 15 min):
 #   0. ships this checkout's commit (the deploy checkout ~/gflo-live holds only pushed commits) to the rig as
 #      ~/skills-lab/code-<sha> and points ~/skills-lab/code at it; the runner picks it up at its next action;
-#      the view is reinstalled when ops/skilllab/view.py or lab.py changed;
+#      the view is reinstalled when what it shows changed (view.py, lab.py, skillpage.py, play.py, arms.json, skill texts);
 #   1. keeps ops/skilllab/runner.sh alive on the rig, the main one and the build lane (unless ~/skills-lab/STOP exists);
 #   2. stages a fresh hosted login for the judge when the runner asks (LAB/state/needs-auth), with
 #      ops/controller/hosted_auth.sh (access token only, never the refresh capability);
@@ -25,7 +25,7 @@ deployed=$(rig 'basename "$(readlink ~/skills-lab/code)"' 2>/dev/null)
 if [ "$deployed" != "code-$sha" ]; then
   git -C "$REPO" archive HEAD | rig "mkdir -p ~/skills-lab/code-$sha && tar -x -C ~/skills-lab/code-$sha && ln -sfn ~/skills-lab/code-$sha ~/skills-lab/code" &&
     log "rig code $deployed -> code-$sha"
-  if [ -n "$(git -C "$REPO" diff --name-only "${deployed#code-}" HEAD -- ops/skilllab/view.py ops/skilllab/lab.py 2>/dev/null || echo changed)" ]; then
+  if [ -n "$(git -C "$REPO" diff --name-only "${deployed#code-}" HEAD -- ops/skilllab/view.py ops/skilllab/lab.py ops/skilllab/skillpage.py ops/skilllab/play.py ops/skilllab/arms.json ops/skilllab/skills ops/skills 2>/dev/null || echo changed)" ]; then
     "$REPO/ops/skilllab/view_install.sh" >> "$STATE/steward.log" 2>&1 && log "view reinstalled"
   fi
   rig 'ls -dt ~/skills-lab/code-* | tail -n +6 | xargs -r rm -rf'  # keep the last five

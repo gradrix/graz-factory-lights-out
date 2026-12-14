@@ -167,3 +167,19 @@ class Lanes(unittest.TestCase):
         self.assertEqual(main['experiment'], 'main1')
         self.assertNotIn('suite', main)
         self.assertEqual((build['experiment'], build['suite']), ('build1', str(suite)))
+
+
+class Finished(unittest.TestCase):
+    def test_a_cell_with_a_task_not_done_is_not_finished(self):
+        lab = Path(tempfile.mkdtemp())
+        tasks = lab / 'tasks.txt'
+        tasks.write_text('a\nb\n')
+        d = lab / 'cell'
+        (d / 'done').mkdir(parents=True)
+        d.joinpath('cell.json').write_text(json.dumps({'tasks': str(tasks)}))
+        d.joinpath('rows.jsonl').write_text('')
+        d.joinpath('harbor.log').write_text('cell x exit 0, 6 rows\n')
+        d.joinpath('done', 'a').write_text('')
+        self.assertFalse(plan.finished(d))  # b's runs were void and its marker removed: it runs again
+        d.joinpath('done', 'b').write_text('')
+        self.assertTrue(plan.finished(d))

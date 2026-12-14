@@ -102,7 +102,7 @@ def row_of(trial_dir, arm, calls=()):
     mine = [c for c in calls if start is not None and end is not None and start <= c.get('ts', 0) <= end + 5]
     waited = sum(c.get('gpu_wait_s') or 0 for c in mine)
     exception = result.get('exception_info')
-    return {
+    row = {
         'arm': arm, 'task': result.get('task_name'), 'trial': result.get('trial_name'),
         'score': round(statistics.fmean(values), 4) if values else None,
         'passed': (all(v >= 1.0 for v in values) if values else None),
@@ -116,6 +116,9 @@ def row_of(trial_dir, arm, calls=()):
         'exception': (exception or {}).get('exception_type') if isinstance(exception, dict) else (str(exception) if exception else None),
         'reward_valid': result.get('reward_valid'),
     }
+    if agent.get('n_input_tokens') == 0:  # the agent never got a model answer (relay down): no measurement
+        row.update({m: None for m in METRICS}, exception='no model answer', reward_valid=False)
+    return row
 
 
 def job_dirs(root):

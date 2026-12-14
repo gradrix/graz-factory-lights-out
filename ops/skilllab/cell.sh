@@ -56,10 +56,15 @@ lease_class() {  # factory class inside the night window, batch outside it
 
 inner() {
   export SKILLS_KEY; SKILLS_KEY=$(cat "$LAB/state/client-key")
+  # The previous task's relay can still be stopping (it notices its parent is gone within 5 s): wait for a free port.
+  # Without this the new relay failed to bind, the old one answered the check below and then exited, and the whole
+  # task ran without a model and scored 0 (2026-12-14: 13 of 110 runs).
+  for _ in $(seq 30); do curl -s -o /dev/null --max-time 2 "http://172.17.0.1:$port/" || break; sleep 1; done
   python3 "$CODE/ops/gpu/relay.py" --listen "172.17.0.1:$port" --client-key-file "$LAB/state/client-key" \
     --log "$out/calls.jsonl" >> "$out/relay.log" 2>&1 &
-  local relay=$!; trap 'kill $relay 2>/dev/null' EXIT
-  for _ in 1 2 3 4 5; do curl -s -o /dev/null "http://172.17.0.1:$port/" && break; sleep 1; done
+  local relay=$!; trap 'kill $relay 2>/dev/null; wait $relay 2>/dev/null' EXIT
+  for _ in $(seq 10); do curl -s -o /dev/null --max-time 2 "http://172.17.0.1:$port/" && break; sleep 1; done
+  sleep 1
   # our own relay must be the one answering: a leftover one on the port would take the calls (2026-12-14)
   kill -0 "$relay" 2>/dev/null || { echo "relay did not start (port $port taken?), see relay.log" >> "$out/harbor.log"; return 70; }
   PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "openai/$model" \
@@ -68,6 +73,14 @@ inner() {
     "${skills[@]}" "${extra[@]}" -o "$out/jobs/$TASK" >> "$out/harbor.log" 2>&1
   local rc=$?
   echo "harbor $TASK exit $rc" >> "$out/harbor.log"
+  if [ "$rc" = 0 ]; then  # a run that never got a model answer is no measurement: run the task again
+    local dead
+    dead=$(for r in "$out/jobs/$TASK"/*/*/result.json; do
+      [ -e "$(dirname "$r")/trial.log" ] && jq -r '.agent_result.n_input_tokens // 0' "$r"; done | grep -cx 0)
+    if [ "${dead:-0}" -gt 0 ]; then
+      echo "$TASK: $dead runs got no model answer; the task runs again" >> "$out/harbor.log"; rc=75
+    fi
+  fi
   return $rc
 }
 export -f inner; export CODE LAB out port model effort k suite tmul

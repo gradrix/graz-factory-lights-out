@@ -1,0 +1,14 @@
+{
+ "about": "Skill sources the lab watches (upstream.py, unit 31). When the text of a watched skill set changes upstream, the new version is snapshotted under ~/skills-lab/upstream/ and a regression experiment runs it on the build tasks next to the version before it and no skill. `pinned`: the arm in arms.json holding our copy, the baseline at first sight. `each`: every skills/<name>/ directory of the repo is its own arm (our own published skills).",
+ "every_s": 21600,
+ "bench": {"base": "build1", "lane": "build", "priority": 1},
+ "sources": [
+  {"name": "simonas-skills", "url": "https://github.com/simonasrazm/skills",
+   "watch": [{"arm": "sflo", "pinned": "sflo-new", "paths": ["skills/sflo-waydriver", "skills/s-waydriver", "skills/s-dev", "skills/s-qa", "skills/smart-shot"]}]},
+  {"name": "sflo-open", "url": "https://github.com/simonasrazm/sflo-open",
+   "watch": [{"arm": "sflo-open", "pinned": "sflo-open", "paths": ["skills/sflo-open", "skills/so-waydriver", "skills/so-dev", "skills/so-qa", "skills/smart-shot-open"]}]},
+  {"name": "matt-skills", "url": "https://github.com/mattpocock/skills",
+   "watch": [{"arm": "matt", "pinned": "matt", "paths": ["skills/engineering/tdd", "skills/engineering/code-review", "skills/engineering/research", "skills/engineering/to-tickets"]}]},
+  {"name": "own-skills", "url": "https://github.com/gradrix/skills", "each": "skills"}
+ ]
+}
