@@ -86,11 +86,21 @@ inner() {
         echo "$(date -Is) $(basename "$out") $TASK: 3 attempts without a model answer; runs paused 1 h, see $out/relay.log" > "$LAB/state/health-alert"
         rc=76
       fi
+    elif [ "$(python3 "$CODE/ops/skilllab/lab.py" rows "$out/jobs/$TASK" --arm "$arm" --calls "$out/calls.jsonl" |
+             jq -s '[.[] | select(.exception == "timed out waiting for the GPU")] | length')" -gt 0 ]; then
+      # a run that timed out while other GPU work went first measured the queue, not the skill: run the task again,
+      # up to 3 times (no health alert: the setup works); after that its runs stay out of the comparison
+      mkdir -p "$out/gpuwait"; echo "$(date -Is)" >> "$out/gpuwait/$TASK"
+      if [ "$(wc -l < "$out/gpuwait/$TASK")" -le 3 ]; then
+        echo "$TASK: a run timed out waiting for the GPU; the task runs again" >> "$out/harbor.log"; rc=75
+      else
+        echo "$TASK: runs timed out waiting for the GPU 4 times; kept, those runs are left out" >> "$out/harbor.log"
+      fi
     fi
   fi
   return $rc
 }
-export -f inner; export CODE LAB out port model effort k suite tmul
+export -f inner; export CODE LAB out port model effort k suite tmul arm
 # arrays do not cross `bash -c`: pass them as newline lists and rebuild them there
 export SKILLS EXTRA; SKILLS=$(printf '%s\n' "${skills[@]}"); EXTRA=$(printf '%s\n' "${extra[@]}")
 GPU_LEASE_BIN=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}

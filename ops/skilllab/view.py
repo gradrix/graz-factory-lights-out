@@ -146,9 +146,10 @@ def health(rows, d):
     timeout = sum(1 for r in rows if 'Timeout' in str(r.get('exception') or ''))
     unscored = sum(1 for r in rows if r.get('score') is None)
     no_reward = sum(1 for r in rows if r.get('score') is None and not r.get('exception'))
-    other = unscored - void - no_reward - sum(1 for r in rows if r.get('score') is None and 'Timeout' in str(r.get('exception') or ''))
+    gpu_wait = sum(1 for r in rows if r.get('exception') == 'timed out waiting for the GPU')
+    other = unscored - void - gpu_wait - no_reward - sum(1 for r in rows if r.get('score') is None and 'Timeout' in str(r.get('exception') or ''))
     reruns = sum(len(p.read_text().splitlines()) for p in (Path(d) / 'void').glob('*')) if (Path(d) / 'void').is_dir() else 0
-    return {'runs': len(rows), 'scored': len(rows) - unscored, 'void': void, 'timeout': timeout, 'no_reward': no_reward,
+    return {'runs': len(rows), 'scored': len(rows) - unscored, 'void': void, 'timeout': timeout, 'gpu_wait': gpu_wait, 'no_reward': no_reward,
             'other': max(other, 0), 'void_attempts': reruns, 'bad': bool(rows) and unscored / len(rows) > 0.1}
 
 
@@ -370,12 +371,12 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
                      f'{sum(c["health"]["scored"] for c in healthy)} of {sum(c["health"]["runs"] for c in healthy)} runs scored'
                      f'{f" · <span class=bad>{bad} cells with over 10% unscored</span>" if bad else ""}</summary>'
                      '<div class="wrap"><table><thead><tr><th>Cell</th><th class="n">Runs</th><th class="n">Scored</th>'
-                     '<th class="n">No model answer</th><th class="n">Timed out</th><th class="n">No reward</th>'
+                     '<th class="n">No model answer</th><th class="n">Timed out</th><th class="n" title="Timed out while other GPU work (factory, photos) went first: left out of the comparison and rerun">GPU queue</th><th class="n">No reward</th>'
                      '<th class="n">Other errors</th><th class="n" title="Task attempts thrown away and rerun because no run got a model answer">Void attempts</th></tr></thead><tbody>')
         for c in healthy:
             h = c['health']
             parts.append(f'<tr{" class=bad" if h["bad"] else ""}><td>{e(c["cell"])}</td><td class="n">{h["runs"]}</td>'
-                         f'<td class="n">{h["scored"]}</td><td class="n">{h["void"]}</td><td class="n">{h["timeout"]}</td>'
+                         f'<td class="n">{h["scored"]}</td><td class="n">{h["void"]}</td><td class="n">{h["timeout"]}</td><td class="n">{h.get("gpu_wait", 0)}</td>'
                          f'<td class="n">{h["no_reward"]}</td><td class="n">{h["other"]}</td><td class="n">{h["void_attempts"]}</td></tr>')
         parts.append('</tbody></table></div></details>')
     up = d.get('upstream')

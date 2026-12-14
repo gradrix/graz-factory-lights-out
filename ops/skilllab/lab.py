@@ -118,7 +118,19 @@ def row_of(trial_dir, arm, calls=()):
     }
     if agent.get('n_input_tokens') == 0:  # the agent never got a model answer (relay down): no measurement
         row.update({m: None for m in METRICS}, exception='no model answer', reward_valid=False)
+    elif row['exception'] == 'AgentTimeoutError' and gpu_wait_voids(waited, start, end):
+        # Harbor's time limit is wall-clock: time spent waiting while a stricter job (factory, photos) had the GPU
+        # counted against the agent, so this timeout says nothing about the skill (2026-12-14: 886 s of 1800 s)
+        row.update({m: None for m in METRICS}, exception=GPU_WAIT_TIMEOUT, reward_valid=False)
     return row
+
+
+GPU_WAIT_TIMEOUT = 'timed out waiting for the GPU'
+
+
+def gpu_wait_voids(waited, start, end):
+    """A timeout is the GPU queue's, not the agent's, when the run waited at least a minute and a tenth of its time."""
+    return start is not None and end is not None and waited >= max(60.0, 0.1 * (end - start))
 
 
 def job_dirs(root):

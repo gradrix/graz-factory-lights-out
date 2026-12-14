@@ -129,3 +129,20 @@ class Compare(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GpuQueueTimeouts(unittest.TestCase):
+    def test_a_timeout_spent_waiting_for_the_gpu_is_no_measurement_and_a_real_one_stays(self):
+        job = tempfile.mkdtemp()
+        timeout = {'exception_type': 'AgentTimeoutError'}
+        end = '2026-12-14T00:30:00Z'
+        trial(job, 'task_1__queued', {'a': 0}, [], end=end, exception=timeout)
+        trial(job, 'task_2__slow', {'a': 0}, [], end=end, exception=timeout)
+        t0 = lab._time('2026-12-14T00:00:00Z')
+        calls = [{'ts': t0 + 100, 'gpu_wait_s': 886}]  # only the first trial's window holds this call
+        mine = [c for c in calls]
+        queued = lab.row_of(Path(job) / 'task_1__queued', 'x', mine)
+        self.assertEqual((queued['exception'], queued['score'], queued['reward_valid']),
+                         (lab.GPU_WAIT_TIMEOUT, None, False))
+        slow = lab.row_of(Path(job) / 'task_2__slow', 'x', [{'ts': t0 + 100, 'gpu_wait_s': 30}])
+        self.assertEqual((slow['exception'], slow['score']), ('AgentTimeoutError', 0.0))
