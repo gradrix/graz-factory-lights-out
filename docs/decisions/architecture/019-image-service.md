@@ -94,8 +94,9 @@ Asked: "SeedVR2 and the other frontier things for the 5090, NSFW first, custom n
   Nothing is `pickle`-based, so a bad file cannot execute code on load. Not verified: any "uncensored" claim (the cards are the only source),
   licences (two cards say "unknown" or "other"; PornMaster's Civitai terms forbid selling). Fine for a private mesh-only service; revisit
   before anything is shared.
-- **Not added**: other Z-Image fine-tunes and GGUFs found on Hugging Face (lesliemore z-image-turbo-nsfw-v2, AtomicChat FLUX.2 klein
-  "uncensored" GGUFs, diroverflo klein 9B NSFW): unverified origin, and klein 9B is non-commercial; each is a registry entry plus a hash if
+- **Added later (2026-12-14)**: `zit-nsfw-v2` (tewea bf16; the lesliemore GGUF is only its Q8 conversion, so the original is used).
+- **Not added**: AtomicChat FLUX.2 klein
+  "uncensored" GGUFs (a base architecture the Flux2Klein pipeline may not load) and the klein 9B models (diroverflo NSFW LoRA, wikeeyang True V2: they need the gated non-commercial 9B base, not the 4B we run); each would be a registry entry plus a hash if
   wanted. Qwen LoRAs: no format check done against Qwen-Image-2.1.
 - Found while testing: the NSFW MASTER file failed to load until `alpha` tensors were folded (fixed in `Generator.lora_state`).
 

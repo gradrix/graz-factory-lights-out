@@ -383,6 +383,7 @@ when the target is more than 4x the source) or SeedVR2 (below, up to 5120 px). M
 | `z-image-turbo` | Z-Image-Turbo 6B | generate | Apache-2.0 | 1536x1024 in 47 s with the load (31 s of it) |
 | `z-image` | Z-Image 6B base (negative prompt, 30 steps CFG 4) | generate | Apache-2.0 | 768x1152 quality in 37 s with the load |
 | `flux2-klein-4b` | FLUX.2 klein 4B distilled | generate, edit | Apache-2.0 | 4 steps in 15 s with the load, edit 38 s |
+| `zit-nsfw-v2` | Z-Image-Turbo NSFW v2 (community fine-tune by tewea, bf16 source of the popular GGUFs; same loader as below, hash pinned) | generate | Apache-2.0 (card) | 9 steps CFG 0, 1024x1024 in about a minute with the load |
 | `beyond-reality-z` | BEYOND REALITY Z-Image 3.0 (community fine-tune of Z-Image-Turbo by Nurburgring; single-file transformer on the Turbo parts, hash pinned) | generate | Apache-2.0 (card) | 12 steps CFG 1, 1024x1024 in 67 s with the load |
 
 **Community LoRAs** (`presets.json` `loras`, per model, up to 3 per job, weight per job; page: Advanced; safetensors only, sha256 pinned and
