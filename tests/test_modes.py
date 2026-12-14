@@ -31,6 +31,20 @@ class Resolve(unittest.TestCase):
         self.assertEqual((slots['researcher'].model, slots['researcher'].reasoning), ('plain', 'low'))
         self.assertEqual(slots['coder'].model, 'qwen4-35b')
 
+    def test_a_factory_config_sets_a_role_s_reasoning_and_the_publisher_s_sampling(self):
+        # owner 2026-12-14: the coder at the model's highest effort with its recommended sampling, not greedy decoding;
+        # the benchmarks keep the registry's level and their own sampling
+        registry = {'models': {'qwen4-35b': {'reasoning': 'high', 'sampling': {
+            'temperature': 1, 'top_p': 0.95, 'top_k': 20, 'source': 'gguf'}}}}
+        config = {'mode': 'hybrid', 'model': 'qwen4-35b', 'sampling': 'recommended', 'role_reasoning': {'coder': 'xhigh'},
+                  'roles': {'planner': 'codex:gpt-6.1-sol'}}
+        coder = modes.role_config(config, registry, 'coder')
+        self.assertEqual((coder['reasoning'], coder['sampling']), ('xhigh', {'temperature': 1, 'top_p': 0.95, 'top_k': 20}))
+        self.assertNotIn('role_reasoning', coder)
+        self.assertEqual(modes.role_config(config, registry, 'researcher')['reasoning'], 'high')
+        self.assertNotIn('sampling', modes.role_config(config, registry, 'planner'))  # hosted: no local sampling
+        self.assertNotIn('sampling', modes.role_config({'model': 'qwen4-35b'}, registry, 'coder'))
+
     def test_hybrid_mode_takes_a_hosted_master(self):
         slots = modes.resolve({'mode': 'hybrid', 'model': 'qwen4-35b',
                                'roles': {'planner': 'codex:gpt-6.1-sol', 'intent': 'codex:gpt-6.1-sol'}}, REGISTRY)

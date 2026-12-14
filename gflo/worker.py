@@ -193,12 +193,15 @@ class ModelWorker:
                 return {'summary': '30-minute attempt budget exhausted', 'turns': turn - 1, 'limited': True}
             reasoning = self.config.get('reasoning', 'none')
             body = {'model': self.config['model'], 'messages': messages, 'tools': tools,
-                    'tool_choice': 'auto', 'temperature': 0, 'max_tokens': 4096 * 2 ** min(streak, 2),
+                    'tool_choice': 'auto', 'temperature': 0,
+                    'max_tokens': min(65536, self.config.get('max_tokens', 4096) * 2 ** min(streak, 2)),
                     'reasoning_effort': reasoning,
                     'chat_template_kwargs': {'enable_thinking': reasoning != 'none'}}
-            if reasoning != 'none':
-                # Keep room for a tool call or final answer inside the total cap.
-                body['thinking_budget_tokens'] = 1024
+            # thinking cap per reply: config `thinking_budget` (default 1024, the benchmarks' setting; null: no cap, the
+            # factory's coder since 2026-12-14, with `max_tokens` raised so the thinking leaves room for the tool call)
+            budget = self.config.get('thinking_budget', 1024)
+            if reasoning != 'none' and budget:
+                body['thinking_budget_tokens'] = budget
             # Never silently condense or discard instructions. Oversized requests fail visibly.
             record({'event': 'request', 'turn': turn, 'body': body})
             logging.info('Attempt %s, model turn %s/%s', attempt, turn, max_turns)

@@ -80,6 +80,15 @@ class WorkerTests(unittest.TestCase):
                     trace = [json.loads(line) for line in
                              (workspace.parent / 'attempts/1/trajectory.jsonl').read_text().splitlines()]
                     self.assertEqual(next(r['body'] for r in trace if r['event'] == 'request'), wire)
+                # the factory's coder (2026-12-14): no thinking cap, a larger reply limit
+                workspace = Path(directory) / 'uncapped' / 'workspace'
+                workspace.mkdir(parents=True)
+                ModelWorker({'endpoint': f'http://127.0.0.1:{server.server_port}', 'model': 'test', 'reasoning': 'xhigh',
+                             'thinking_budget': None, 'max_tokens': 32768}, FakeSandbox())(
+                    workspace, {'objective': 'Fix', 'max_turns': 1, 'checks': []}, None, 1)
+                wire = requests[-1]
+                self.assertNotIn('thinking_budget_tokens', wire)
+                self.assertEqual((wire['max_tokens'], wire['reasoning_effort']), (32768, 'xhigh'))
             finally:
                 server.shutdown()
                 thread.join()

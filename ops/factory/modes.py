@@ -54,7 +54,8 @@ def resolve(config, registry):
             raise ModeError(f'frontier-only requires hosted role {role}')
         if name not in registry['models']:
             raise ModeError(f'role {role}: unknown model {name!r}; registry has {", ".join(registry["models"])}')
-        level = registry['models'][name].get('reasoning', config.get('reasoning', 'medium'))
+        level = (config.get('role_reasoning') or {}).get(role) or \
+            registry['models'][name].get('reasoning', config.get('reasoning', 'medium'))
         slots[role] = Slot(role, 'local', name, level)
     return slots
 
@@ -62,7 +63,11 @@ def resolve(config, registry):
 def role_config(config, registry, role):
     slots = resolve(config, registry)
     slot = slots[role]
-    out = {k: v for k, v in config.items() if k not in ('mode', 'roles', 'review_model', 'review_reasoning')}
+    out = {k: v for k, v in config.items() if k not in ('mode', 'roles', 'review_model', 'review_reasoning', 'role_reasoning')}
+    if config.get('sampling') == 'recommended':  # the publisher's sampling for a local model, not greedy decoding
+        out.pop('sampling')
+        if slot.kind == 'local' and registry['models'][slot.model].get('sampling'):
+            out['sampling'] = {k: v for k, v in registry['models'][slot.model]['sampling'].items() if k != 'source'}
     if config.get('mode', 'local') != 'local':
         out['mode'] = config['mode']
     out.update(model=('codex:' if slot.kind == 'hosted' else '') + slot.model,
