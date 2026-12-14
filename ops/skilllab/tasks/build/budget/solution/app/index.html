@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Expenses</title>
+<style>body{font:15px system-ui;max-width:640px;margin:30px auto;padding:0 16px}li{display:flex;gap:10px;align-items:center;margin:4px 0}#error{color:#b42318;min-height:1.2em}</style></head>
+<body><h1>Expenses</h1>
+<form id="expense-form">
+  <input name="description" placeholder="Description"> <input name="amount" placeholder="Amount" inputmode="decimal">
+  <select name="category"><option>Food</option><option>Transport</option><option>Housing</option><option>Other</option></select>
+  <button type="submit">Add</button>
+</form>
+<p id="error" role="alert"></p>
+<label>Show <select id="filter"><option>All</option><option>Food</option><option>Transport</option><option>Housing</option><option>Other</option></select></label>
+<ul id="expenses"></ul>
+<p>Total: <b id="total">0.00</b></p><div id="by-category"></div>
+<script>
+const KEY = 'expenses';
+const CATS = ['Food', 'Transport', 'Housing', 'Other'];
+let list = JSON.parse(localStorage.getItem(KEY) || '[]');
+const money = cents => (cents / 100).toFixed(2);
+const $ = s => document.querySelector(s);
+function render() {
+  const f = $('#filter').value;
+  const shown = list.filter(e => f === 'All' || e.category === f);
+  const ul = $('#expenses'); ul.textContent = '';
+  for (const e of shown) {
+    const li = document.createElement('li');
+    const span = document.createElement('span'); span.textContent = `${e.description} · ${e.category} · ${money(e.cents)}`;
+    const del = document.createElement('button'); del.type = 'button'; del.textContent = 'Delete';
+    del.onclick = () => { list = list.filter(x => x.id !== e.id); save(); };
+    li.append(span, del); ul.append(li);
+  }
+  $('#total').textContent = money(shown.reduce((a, e) => a + e.cents, 0));
+  const by = $('#by-category'); by.textContent = '';
+  for (const c of CATS) {
+    const sum = shown.filter(e => e.category === c).reduce((a, e) => a + e.cents, 0);
+    if (shown.some(e => e.category === c)) { const d = document.createElement('div'); d.textContent = `${c}: ${money(sum)}`; by.append(d); }
+  }
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(list)); render(); }
+$('#filter').onchange = render;
+$('#expense-form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const form = ev.target, d = form.description.value.trim(), a = form.amount.value.trim();
+  let error = '';
+  if (!d) error = 'Enter a description.';
+  else if (!/^\d+(\.\d{1,2})?$/.test(a)) error = 'Enter an amount as a number with at most two decimals.';
+  else if (Math.round(Number(a) * 100) <= 0) error = 'The amount must be more than zero.';
+  $('#error').textContent = error;
+  if (error) return;
+  list.unshift({ id: Date.now() + Math.random(), description: d, category: form.category.value, cents: Math.round(Number(a) * 100) });
+  form.description.value = ''; form.amount.value = '';
+  save();
+});
+render();
+</script></body></html>

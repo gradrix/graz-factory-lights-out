@@ -7,20 +7,26 @@
 #            which mirrors to GitHub
 #   wait / idle / done: sleep
 # Stop: touch LAB/STOP (checked between actions). Log: LAB/runner.log. Started and kept alive by steward.sh.
+# Lanes: SKILLS_LANE=build runs only the experiments of lane build (pid file LAB/runner-build.pid), next to the main
+# runner (lane "", LAB/runner.pid); both take GPU leases per task, so their cells interleave instead of queueing.
 set -u
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
 LAB=${SKILLS_LAB:-$HOME/skills-lab}
 PY="python3 $CODE/ops/skilllab"
-log() { echo "$(date '+%F %T') $*" >> "$LAB/runner.log"; }
-echo $$ > "$LAB/runner.pid"
+LANE=${SKILLS_LANE:-}
+export SKILLS_RELAY_PORT=${SKILLS_RELAY_PORT:-$([ -n "$LANE" ] && echo 18101 || echo 18100)}  # one relay per lane
+PID=$LAB/runner${LANE:+-$LANE}.pid
+log() { echo "$(date '+%F %T')${LANE:+ [$LANE]} $*" >> "$LAB/runner.log"; }
+echo $$ > "$PID"
 log "runner start (code $(basename "$(readlink -f "$CODE")"))"
 while [ ! -e "$LAB/STOP" ]; do
-  action=$($PY/labplan.py --lab "$LAB" next 2>>"$LAB/runner.log") || { log "plan failed"; sleep 300; continue; }
+  action=$($PY/labplan.py --lab "$LAB" next --lane "$LANE" 2>>"$LAB/runner.log") || { log "plan failed"; sleep 300; continue; }
   kind=$(jq -r .action <<<"$action")
   case $kind in
     cell)
       log "cell $(jq -c '{split, arm, out}' <<<"$action")"
       skills=(); [ "$(jq -r '.skills // ""' <<<"$action")" ] && skills=(--skills "$(jq -r .skills <<<"$action")")
+      [ "$(jq -r '.suite // ""' <<<"$action")" ] && skills+=(--suite "$(jq -r .suite <<<"$action")")
       bash "$CODE/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
         --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" "${skills[@]}" >> "$LAB/runner.log" 2>&1 ||
         { log "cell stopped (exit $?); it resumes after a pause"; sleep 300; }
@@ -42,7 +48,7 @@ while [ ! -e "$LAB/STOP" ]; do
       mapfile -t jobs < <(jq -r '.jobs[]' <<<"$action")  # cells' jobs roots; judge.py finds the job directories
       mapfile -t rows < <(jq -r '.rows[]' <<<"$action")
       ( cd "$CODE" && GFLO_CODEX_AUTH=$auth PATH=$HOME/.local/share/gflo/codex/0.177.3/bin:$PATH \
-          $PY/judge.py grade "${jobs[@]}" --suite "$LAB/suites/skill2env-lite" --rows "${rows[@]}" \
+          $PY/judge.py grade "${jobs[@]}" --suite "$(jq -r .suite <<<"$action")" --rows "${rows[@]}" \
           --out "$(jq -r .out <<<"$action")" --max 150 ) >> "$LAB/runner.log" 2>&1
       rc=$?
       if [ "$rc" = 75 ]; then  # every call failed (usage limit, expired login): retry in an hour, round not spent

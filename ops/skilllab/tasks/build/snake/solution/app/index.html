@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Snake</title>
+<style>body{background:#101410;color:#eee;font:16px system-ui;text-align:center}canvas{background:#000;border:1px solid #333}</style></head>
+<body><p id="hud"></p><canvas id="c" width="400" height="400"></canvas><p>Arrow keys steer, R restart</p>
+<script type="module">
+import { createGame, step } from './logic.js';
+const ctx = document.getElementById('c').getContext('2d');
+let s = createGame({ seed: Date.now() % 100000 }), want;
+const K = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+addEventListener('keydown', e => { if (K[e.key]) { want = K[e.key]; e.preventDefault(); } if (e.key === 'r' || e.key === 'R') s = createGame({ seed: Date.now() % 100000 }); });
+function draw() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+  if (s.food) { ctx.fillStyle = '#f44'; ctx.fillRect(s.food[0] * 20, s.food[1] * 20, 19, 19); }
+  s.snake.forEach(([x, y], i) => { ctx.fillStyle = i ? '#3c3' : '#7f7'; ctx.fillRect(x * 20, y * 20, 19, 19); });
+  document.getElementById('hud').textContent = `Score ${s.score}` + (s.over ? ' · Game over — press R' : '');
+}
+setInterval(() => { s = step(s, want); want = undefined; draw(); }, 125);
+draw();
+</script></body></html>

@@ -1,0 +1,21 @@
+# Monitoring dashboards
+
+Apply when designing or materially changing operational monitoring dashboards. The operator can identify what needs attention, understand what changed, and reach the responsible instance or evidence. Data truth and useful presentation are separate acceptance conditions.
+
+An overview prioritizes the monitored population, consequential exceptions and meaningful trends. Fleet views support comparison before narrowing to an instance; detail retains scope, time range and a clear return path. Choose signals for the operational question: demand, failures, latency and resource pressure where measurable. A proxy retains its actual meaning; cache efficiency is not latency and process presence is not service usability.
+
+The initial view at the intended working size carries the primary operational information. For trend-monitoring tasks, useful charts and their identities are visible there; a screen of provenance, caveats or oversized status cards does not meet that outcome. Density is useful information per attention, not a panel quota. Readability, consequential unknowns and alert context remain visible. A compact status-only surface or narrow viewport may legitimately use a different hierarchy.
+
+Owners, runbooks, provenance and measurement limits stay accessible at the point of need. Keep critical gaps concise and visible; use descriptions or detail views for background. Do not repair hidden prose simply by expanding every panel, or pair every chart with a duplicate table by default. Tables, legends and drill-down paths earn their space by answering distinct questions or making necessary identities accessible.
+
+Keep dashboard sections expanded at all times, including collection details, ownership and diagnostics. Use non-collapsible headings and compact grids. Place extensive investigation on a linked detail dashboard. A fleet selector alone cannot replace a dedicated instance view when both are needed.
+
+Every actionable status needs a working route to its evidence. Selecting a firing alert should open that exact alert with its affected resource, current state, duration, history, rule meaning and next action. Preserve time range and identity across overview, detail and return. Test two simultaneous alerts from the same rule with different targets. Follow real rendered links, including table values, after provisioning. Opening the same summary again does not count.
+
+When setting up monitoring, inventory expected sources independently of returned samples. Distinguish stale evidence, failed collection and actual service failure. Separate supervisor, listener and destination health. Keep generation time distinct from copy and acquisition time. Break storage usage down into live data, installed software, staging and retained recovery copies before attributing growth. Verify scheduled collection in its actual execution context.
+
+Use relevant domain examples to establish the quality target. Record the observable strengths borrowed and check that adaptation preserves them under the actual metric schema and viewing conditions. A downloaded dashboard, pinned license or shared metric list establishes provenance, not visual equivalence or leadership. Claims of popularity require dated evidence; distinguish candidates studied from artifacts actually adopted.
+
+Acceptance includes a rendered normal-use comparison against the target: identify the affected member, interpret its trend or pressure, distinguish missing data from healthy zero, and reach relevant detail. Inspect the complete affected hierarchy after structural repair, not only the fixed label. Retain the candidate, viewport/state and observations in existing work evidence. Source geometry can flag risks but cannot prove rendered quality. Reuse unchanged source/security checks; no additional review stage is implied.
+
+Reference foundations: [Grafana dashboard best practices](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/best-practices/) for focused questions and general-to-specific hierarchy; [Google SRE monitoring](https://sre.google/sre-book/monitoring-distributed-systems/) for service signals and symptom-oriented monitoring. Select current workload-specific examples when they affect acceptance; these foundations do not establish which community dashboard leads a field.

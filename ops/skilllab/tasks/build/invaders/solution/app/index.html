@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Invaders</title>
+<style>body{background:#000;color:#eee;font:16px system-ui;text-align:center}canvas{background:#050510;border:1px solid #333}</style></head>
+<body><p id="hud"></p><canvas id="c" width="600" height="400"></canvas><p>← → move, Space fire, R restart</p>
+<script type="module">
+import { createGame, step } from './logic.js';
+const ctx = document.getElementById('c').getContext('2d');
+const keys = {};
+let s = createGame();
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'KeyR') s = createGame(); if (e.code === 'Space') e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+function draw() {
+  ctx.fillStyle = '#050510'; ctx.fillRect(0, 0, 600, 400);
+  ctx.fillStyle = '#6f6'; for (const v of s.invaders) if (v.alive) ctx.fillRect(v.x * 10, v.y * 10, 30, 20);
+  ctx.fillStyle = '#6cf'; ctx.fillRect((s.player.x - 1) * 10, 370, 30, 10);
+  ctx.fillStyle = '#fff'; if (s.bullet) ctx.fillRect(s.bullet.x * 10 + 4, s.bullet.y * 10, 2, 10);
+  ctx.fillStyle = '#f66'; for (const b of s.bombs) ctx.fillRect(b.x * 10 + 3, b.y * 10, 4, 10);
+  document.getElementById('hud').textContent = `Score ${s.score} · Lives ${s.lives} · Wave ${s.wave}` + (s.over ? ' · Game over — press R' : '');
+}
+setInterval(() => { s = step(s, { left: keys.ArrowLeft, right: keys.ArrowRight, fire: keys.Space }); draw(); }, 33);
+draw();
+</script></body></html>

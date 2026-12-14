@@ -23,6 +23,7 @@ import lab  # noqa: E402
 
 LAB = Path(os.environ.get('SKILLS_LAB', Path.home() / 'skills-lab'))
 LEASE = Path(os.environ.get('GPU_LEASE_DIR', Path.home() / '.local' / 'state' / 'gpu-lease'))
+PLAY_URL = os.environ.get('SKILLS_PLAY_URL', 'https://play.ts.vpn.lmgx.site/')
 COST = (('turns', 'turns'), ('tool_calls', 'tool calls'), ('tokens_in', 'tokens in'), ('tokens_out', 'tokens out'),
         ('agent_s', 'seconds'))
 
@@ -41,6 +42,38 @@ def read_rows(path):
         return []
 
 
+_LIVE = {}
+
+
+def live_rows(d, arm):
+    """Rows of a running cell's finished tasks (OUT/done/<task>), so results show while the cell runs; the cell
+    writes rows.jsonl only at its end. Cached until another task finishes."""
+    done = sorted(p.name for p in (d / 'done').glob('*')) if (d / 'done').is_dir() else []
+    key = (str(d), tuple(done))
+    if _LIVE.get(str(d), (None,))[0] != key:
+        calls = read_rows(d / 'calls.jsonl')
+        rows = []
+        for task in done:
+            for job in lab.job_dirs(d / 'jobs' / task):
+                try:
+                    rows += lab.rows(job, arm, calls)
+                except (OSError, ValueError, KeyError):
+                    continue
+        _LIVE[str(d)] = (key, rows)
+    return _LIVE[str(d)][1]
+
+
+def eta(started, tasks_done, tasks_total):
+    """Expected finish from the cell's own pace so far (None before its first task or when done)."""
+    try:
+        start = time.mktime(time.strptime(started[:19], '%Y-%m-%dT%H:%M:%S'))
+    except (TypeError, ValueError):
+        return None
+    if not tasks_done or not tasks_total or tasks_done >= tasks_total:
+        return None
+    return time.strftime('%a %H:%M', time.localtime(time.time() + (time.time() - start) / tasks_done * (tasks_total - tasks_done)))
+
+
 def cells(lab_dir=None):
     lab_dir = lab_dir or LAB
     out = []
@@ -51,10 +84,17 @@ def cells(lab_dir=None):
         log = (d / 'harbor.log').read_text(errors='replace') if (d / 'harbor.log').exists() else ''
         last = log.rstrip().splitlines()[-1] if log.strip() else ''
         done = last.startswith('cell ') and ' exit 0, ' in last
+        live = False
+        if not done and not rows:
+            rows, live = live_rows(d, meta.get('arm')), True
         trials = sum(1 for p in (d / 'jobs').rglob('result.json') if (p.parent / 'trial.log').exists())
+        tasks_total = len(Path(meta['tasks']).read_text().split()) if meta.get('tasks') and Path(meta['tasks']).exists() else None
+        tasks_done = len(list((d / 'done').glob('*'))) if (d / 'done').is_dir() else None
         out.append({'cell': d.name, 'arm': meta.get('arm'), 'tasks_file': meta.get('tasks'), 'k': meta.get('k'),
                     'model': meta.get('model'), 'code': meta.get('code'), 'started': meta.get('started'),
-                    'done': done, 'trials_done': trials, 'rows': rows})
+                    'done': done, 'trials_done': trials, 'rows': rows, 'live': live,
+                    'tasks_done': tasks_done, 'tasks_total': tasks_total,
+                    'eta': None if done else eta(meta.get('started'), tasks_done, tasks_total)})
     return out
 
 
@@ -72,7 +112,7 @@ def experiments(all_cells):
         out.append({'name': name, 'model': model, 'cells': [c['cell'] for c in group],
                     'tasks': len({r['task'] for r in rows}), 'trials': len(rows),
                     'base': next(({'trials': len(c['rows'])} for c in group if c['arm'] == 'none'), None),
-                    'noise': lab.noise_floor(rows, 'none'),
+                    'noise': lab.noise_floor(rows, 'none'), 'live': any(c.get('live') for c in group),
                     'arms': [lab.compare(rows, arm) for arm in arms]})
     return out
 
@@ -241,7 +281,7 @@ svg.bar{{width:200px;height:14px;display:block}} .scale{{display:flex;justify-co
 .status div span{{display:block;font-size:12px;color:var(--muted)}}
 @media (max-width:720px){{.hide-s{{display:none}}}}
 </style></head><body><main>
-<a href="/" style="float:right">Skills Lab →</a><h1>Skills lab</h1>
+<p style="float:right;margin:0"><a href="{PLAY_URL}">Builds →</a> · <a href="/studio">Studio →</a></p><h1>Skills lab</h1>
 <p class="muted">Revision tests compare an edited skill with its original version. Other experiments compare each skill with no skill.
 A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
 <div class="status"><div><span>GPU</span>{holder}</div><div><span>Waiting</span>{waiting}</div>
@@ -266,7 +306,7 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
         noise = x['noise']
         noise_text = (f'no-skill noise ±{noise["halfwidth"]:.3f} ({noise["tasks_that_vary"]:.0%} of tasks vary between runs)'
                       if noise else 'no-skill noise not measured yet (needs ≥2 runs per task)')
-        parts.append(f'<h2>{e(x["name"])}</h2><p class="muted">{e(x["model"])} · {x["tasks"]} tasks · {x["trials"]} runs · {noise_text}</p>')
+        parts.append(f'<h2>{e(x["name"])}</h2><p class="muted">{e(x["model"])} · {x["tasks"]} tasks · {x["trials"]} runs · {noise_text}' + (' · <b>partial</b>: includes the finished tasks of cells still running' if x.get('live') else '') + '</p>')
         if not x['arms']:
             parts.append('<p class="muted">Only the no-skill arm so far.</p>')
             continue
@@ -298,7 +338,8 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
     parts.append('<h2>Cells</h2><div class="wrap"><table><thead><tr><th>Cell</th><th>Arm</th><th class="n">Runs</th><th>State</th>'
                  '<th class="hide-s">Started</th></tr></thead><tbody>')
     for c in reversed(d['cells']):
-        state = 'done' if c['done'] else f'{c["trials_done"]} finished'
+        progress = f'{c["tasks_done"]}/{c["tasks_total"]} tasks, ' if c.get("tasks_total") else ''
+        state = 'done' if c['done'] else (f'{progress}{c["trials_done"]} runs' + (f' · done about {c["eta"]}' if c.get("eta") else ''))
         parts.append(f'<tr><td>{e(c["cell"])}</td><td>{e(c["arm"])}</td><td class="n">{c["rows"]}</td><td>{e(state)}</td>'
                      f'<td class="hide-s muted">{e((c["started"] or "")[:16].replace("T", " "))}</td></tr>')
     parts.append('</tbody></table></div></main></body></html>')
@@ -307,6 +348,9 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
 
 def serve(bind, port):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import threading
+    import play  # the builds gallery on its own port (its own origin: it serves model-written pages)
+    threading.Thread(target=play.serve, args=(bind, int(os.environ.get('SKILLS_PLAY_PORT', port + 1)), LAB), daemon=True).start()
     from ops.skilllab.studio_http import Endpoints
     studio = Endpoints(LAB, lease)
 
@@ -318,14 +362,14 @@ def serve(bind, port):
             studio.handle(self)
 
         def do_GET(self):
-            if self.path.split("?")[0] == "/" or self.path.startswith("/studio"):
+            if self.path.startswith("/studio"):
                 return studio.handle(self)
             path = self.path.split('?')[0]
             if path == '/health':
                 body, kind = b'ok\n', 'text/plain'
             elif path == '/api.json':
                 body, kind = json.dumps(data(), indent=1).encode(), 'application/json'
-            elif path == '/benchmarks':
+            elif path in ('/', '/benchmarks'):
                 body, kind = page(data()).encode(), 'text/html; charset=utf-8'
             else:
                 self.send_error(404)

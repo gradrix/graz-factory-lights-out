@@ -1,0 +1,5 @@
+invoice_id,customer,item,quantity,unit_price,tax_rate
+A-100,Northwind,Paper,3,4.99,21
+A-100,Northwind,Toner,1,59.90,21
+A-101,"Contoso, Ltd",Consulting,8,95,0
+A-102,Fabrikam,Cables,x,2.50,21

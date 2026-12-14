@@ -149,3 +149,21 @@ class Promote(unittest.TestCase):
         self.assertTrue(outcome['waydriver-lite']['promoted'], outcome)
         self.assertTrue((repo / 'skills' / 'waydriver-lite' / 'EVIDENCE.md').exists())
         self.assertEqual(json.loads((lab / 'promotions.jsonl').read_text())['skill'], 'waydriver-lite')
+
+
+class Lanes(unittest.TestCase):
+    def test_a_build_experiment_runs_its_own_suite_in_its_own_lane(self):
+        lab = Path(tempfile.mkdtemp())
+        suite = lab / 'suites' / 'build-lite-v1'
+        for task in ('snake', 'tetris'):
+            (suite / task).mkdir(parents=True)
+            (suite / task / 'task.toml').write_text(f'[task]\nname = "skilllab-build/{task}"\n')
+        plan.save(lab, {'name': 'main1', 'arms': ['a'], 'n': 16, 'k': 3, 'stage': 'search'})
+        x = plan.new(lab, 'build1', ['build-verify'], k=3, suite=str(suite), all_tasks=True, lane='build', priority=2)
+        self.assertEqual((x['n'], x['suite'], x['lane'], x['priority']), (2, str(suite), 'build', 2))
+        for split in ('search', 'heldout'):
+            self.assertEqual((lab / 'lists' / f'build1-{split}.txt').read_text(), 'snake\ntetris\n')
+        main, build = plan.next_overall(lab), plan.next_overall(lab, 'build')
+        self.assertEqual(main['experiment'], 'main1')
+        self.assertNotIn('suite', main)
+        self.assertEqual((build['experiment'], build['suite']), ('build1', str(suite)))

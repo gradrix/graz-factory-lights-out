@@ -3,7 +3,7 @@
 #   0. ships this checkout's commit (the deploy checkout ~/gflo-live holds only pushed commits) to the rig as
 #      ~/skills-lab/code-<sha> and points ~/skills-lab/code at it; the runner picks it up at its next action;
 #      the view is reinstalled when ops/skilllab/view.py or lab.py changed;
-#   1. keeps ops/skilllab/runner.sh alive on the rig (unless ~/skills-lab/STOP exists there);
+#   1. keeps ops/skilllab/runner.sh alive on the rig, the main one and the build lane (unless ~/skills-lab/STOP exists);
 #   2. stages a fresh hosted login for the judge when the runner asks (LAB/state/needs-auth), with
 #      ops/controller/hosted_auth.sh (access token only, never the refresh capability);
 #   3. pings the phone once per new published skill (promotions.jsonl), the factory's "done" rule.
@@ -30,8 +30,11 @@ if [ "$deployed" != "code-$sha" ]; then
   fi
   rig 'ls -dt ~/skills-lab/code-* | tail -n +6 | xargs -r rm -rf'  # keep the last five
 fi
-rig 'L=~/skills-lab; [ -e $L/STOP ] && exit 0; [ -s $L/runner.pid ] && kill -0 $(cat $L/runner.pid) 2>/dev/null && exit 0
-     setsid nohup bash $L/code/ops/skilllab/runner.sh >/dev/null 2>&1 < /dev/null & echo started' | grep -q started && log "runner started"
+for lane in "" build; do  # the main runner and the build lane (ops/skilllab/tasks/build experiments)
+  rig "L=~/skills-lab; P=\$L/runner${lane:+-$lane}.pid; [ -e \$L/STOP ] && exit 0; [ -s \$P ] && kill -0 \$(cat \$P) 2>/dev/null && exit 0
+       SKILLS_LANE=$lane setsid nohup bash \$L/code/ops/skilllab/runner.sh >/dev/null 2>&1 < /dev/null & echo started" | grep -q started &&
+    log "runner${lane:+ $lane} started"
+done
 
 if rig 'test -e ~/skills-lab/state/needs-auth'; then
   if MIN_TTL=3600 "$REPO/ops/controller/hosted_auth.sh" "$RIG" "/home/gradrix/skills-lab/state/hosted-auth.json" >> "$STATE/steward.log" 2>&1; then

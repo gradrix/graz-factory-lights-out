@@ -2,7 +2,12 @@
 """Skills-lab experiment planner (unit 31): decides the next action from the lab's state, nothing else.
 
   plan.py next [--lab ~/skills-lab]     print one JSON action: wait | cell | judge | promote | done
-  plan.py new NAME --arms A,B,... [--n 24] [--k 3]    start an experiment (search split first)
+  plan.py next --lane build              the same, for the experiments of one lane (a second runner works a lane)
+  plan.py new NAME --arms A,B,... [--n 24] [--k 3] [--suite DIR] [--all-tasks] [--lane L] [--priority P]
+                                        start an experiment (search split first); --suite: its own Harbor suite
+                                        (default LAB/suites/skill2env-lite-net); --all-tasks: every task of a small
+                                        suite in both splits, so held-out is a fresh replication on the same tasks
+                                        (it guards against chance, not against a skill fitted to the tasks)
 
 An experiment (LAB/experiments/NAME.json) goes through stages:
   search   every arm and `none` on N search tasks, K runs each;
@@ -79,6 +84,8 @@ def next_action(lab_dir, x):
             if not finished(d):
                 action = {'action': 'cell', 'experiment': name, 'split': stage, 'arm': arm, 'out': str(d),
                           'tasks': tasks_file(lab_dir, x, stage), 'n': x['n'], 'k': x['k']}
+                if x.get('suite'):
+                    action['suite'] = x['suite']
                 skills = (x.get('skills') or {}).get(arm.split('+')[0])
                 return dict(action, skills=skills) if skills else action
         rows = []
@@ -108,6 +115,7 @@ def next_action(lab_dir, x):
         attempts = len(rounds.read_text().splitlines()) if rounds.exists() else 0
         if have < expected and attempts < 3:
             return {'action': 'judge', 'experiment': name, 'arms': arms, 'out': str(judged), 'rounds': str(rounds),
+                    'suite': x.get('suite') or str(Path(lab_dir) / 'suites' / 'skill2env-lite'),
                     'jobs': [str(cell_dir(lab_dir, name, 'heldout', a) / 'jobs') for a in arms],
                     'rows': [str(cell_dir(lab_dir, name, 'heldout', a) / 'rows.jsonl') for a in arms]}
         x['stage'] = 'promote'
@@ -121,12 +129,12 @@ def next_action(lab_dir, x):
             'promotion': x.get('promotion', {})}
 
 
-def pending(lab_dir):
-    """Experiments not done: highest priority first, then oldest."""
+def pending(lab_dir, lane=''):
+    """Experiments of a lane not done: highest priority first, then oldest. Lane '' is the main runner's."""
     found = []
     for path in (Path(lab_dir) / 'experiments').glob('*.json'):
         x = json.loads(path.read_text())
-        if x['stage'] != 'done':
+        if x['stage'] != 'done' and x.get('lane', '') == (lane or ''):
             found.append((-x.get('priority', 0), x.get('created', path.stat().st_mtime), x['name'], x))
     return [x for *_, x in sorted(found, key=lambda f: f[:3])]
 
@@ -137,11 +145,11 @@ def current(lab_dir):
     return xs[0] if xs else None
 
 
-def next_overall(lab_dir):
+def next_overall(lab_dir, lane=''):
     """The first action of the highest-priority experiment that can act; a blocked one (waiting for another
     experiment's cells) lets the next one run."""
     blocked = []
-    for x in pending(lab_dir):
+    for x in pending(lab_dir, lane):
         action = next_action(lab_dir, x)
         save(lab_dir, x)
         if action['action'] == 'blocked':
@@ -153,15 +161,24 @@ def next_overall(lab_dir):
     return {'action': 'idle', 'blocked': blocked}
 
 
-def new(lab_dir, name, arms, n=24, k=3, suite=None):
+def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0):
     lab_dir = Path(lab_dir)
-    suite = suite or lab_dir / 'suites' / 'skill2env-lite'
+    own = suite is not None
+    suite = Path(suite) if own else lab_dir / 'suites' / 'skill2env-lite'
     tasks = lab.tasks_of(suite)
     (lab_dir / 'lists').mkdir(parents=True, exist_ok=True)
     for split in ('search', 'heldout'):
-        chosen = lab.pick(tasks, n, split, ['standard'], ['python'])
+        chosen = tasks if all_tasks else lab.pick(tasks, n, split, ['standard'], ['python'])
         (lab_dir / 'lists' / f'{name}-{split}.txt').write_text(''.join(t['dir'] + '\n' for t in chosen))
-    x = {'name': name, 'arms': list(arms), 'n': n, 'k': k, 'stage': 'search'}
+    x = {'name': name, 'arms': list(arms), 'n': len(tasks) if all_tasks else n, 'k': k, 'stage': 'search'}
+    if own:
+        x['suite'] = str(suite)
+    if all_tasks:
+        x['heldout_is_replication'] = True
+    if lane:
+        x['lane'] = lane
+    if priority:
+        x['priority'] = priority
     save(lab_dir, x)
     return x
 
@@ -197,12 +214,17 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--lab', default=str(LAB))
     sub = p.add_subparsers(dest='command', required=True)
-    sub.add_parser('next')
+    nx = sub.add_parser('next')
+    nx.add_argument('--lane', default='')
     n = sub.add_parser('new')
     n.add_argument('name')
     n.add_argument('--arms', required=True)
     n.add_argument('--n', type=int, default=24)
     n.add_argument('--k', type=int, default=3)
+    n.add_argument('--suite')
+    n.add_argument('--all-tasks', action='store_true')
+    n.add_argument('--lane', default='')
+    n.add_argument('--priority', type=int, default=0)
     pr = sub.add_parser('promote')
     pr.add_argument('arm')
     pr.add_argument('--repo', required=True)
@@ -218,9 +240,9 @@ def main(argv=None):
         save(a.lab, x)
         return
     if a.command == 'new':
-        print(json.dumps(new(a.lab, a.name, a.arms.split(','), a.n, a.k)))
+        print(json.dumps(new(a.lab, a.name, a.arms.split(','), a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority)))
         return
-    print(json.dumps(next_overall(a.lab)))
+    print(json.dumps(next_overall(a.lab, a.lane)))
 
 
 if __name__ == '__main__':
