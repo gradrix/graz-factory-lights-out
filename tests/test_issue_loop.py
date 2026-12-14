@@ -704,6 +704,21 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual((self.kinds(calls, 1), self.merges(calls)), (['stuck'], []))
         self.assertIn('did not run within an hour', self.posted(calls, 1)[0])
 
+    def test_an_atom_loop_build_verification_version_2_is_automerged(self):
+        import datetime
+        self.issue(1, 'Control plane', 'One window.', ['factory', 'app'])
+        self.run_loop()
+        self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9',
+                     'verification_version': 2}, record={'summary': 'Shown.'})
+        self.routes['repos/o/lab/topics'] = {'topics': ['gflo-factory', 'gflo-automerge']}
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.routes['repos/o/lab/pulls/9'] = {'merged': False, 'state': 'open', 'user': {'login': 'factory'},
+                                              'head': {'sha': 'abc'}, 'title': '#1: Control plane', 'created_at': now}
+        self.routes['repos/o/lab/commits/abc/status'] = passing_checks()
+        calls = self.run_loop()
+        self.assertTrue(any(c['url'].endswith('/repos/o/lab/pulls/9/merge') for c in calls))
+        self.assertNotIn('predates', ' '.join(self.posted(calls, 1)))
+
     def test_a_legacy_build_without_current_verification_is_never_automerged(self):
         self.lab_change()
         self.change({'phase': 'done', 'outcome': 'delivered', 'pr': 'https://git.example/o/lab/pulls/9',

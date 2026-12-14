@@ -277,7 +277,7 @@ finish() {  # REPO N TITLE LINK PR RUNDIR: merge a factory pull request on its o
   # repository carries the topic gflo-automerge and the pull request's checks passed, then deploy it when it has deploy.json;
   # prints merged | live URL | deploy-failed | waiting | ci-failed | review
   local repo=$1 n=$2 pr=$5 dir=$6 target idx info head state count age accepted=${7:-} since required context
-  [ "${8:-0}" = 1 ] || { echo 'review this build predates mandatory final verification; rebuild with the current engine'; return 0; }
+  [ "${8:-0}" -ge 1 ] 2>/dev/null || { echo 'review this build predates mandatory final verification; rebuild with the current engine'; return 0; }
   target=$(sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pulls/[0-9]+$#\1#' <<<"$pr"); idx=${pr##*/}
   [[ $target =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $idx =~ ^[0-9]+$ ]] || { echo review; return 0; }
   local topics mode result=$LABAPPLY_RESULTS/${target/\//-}-$idx check out rc=0 sha
