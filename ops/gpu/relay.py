@@ -246,6 +246,9 @@ def main(argv=None):
     relay = Relay(args.upstream, Path(args.upstream_key_file).read_text().strip(),
                   Path(args.client_key_file).read_text().strip(), args.log)
     server = serve(args.listen, relay)
+    # the cell builds the task container and installs the agent before the first call: CPU and network work, so the
+    # GPU goes to a stricter request at once instead of waiting through an image pull (minutes for SWE images)
+    gpu_turn.step_aside()
     print(f'relay listening on {args.listen}', flush=True)
     threading.Thread(target=watch_parent, args=(server.shutdown, os.getppid()), daemon=True).start()
     server.serve_forever()

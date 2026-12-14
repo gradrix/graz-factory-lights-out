@@ -210,3 +210,19 @@ class HeldWhileWaiting(unittest.TestCase):
         out = json.loads(self.post({'model': 'm', 'messages': []}))
         self.assertEqual(out['choices'][0]['message']['content'], 'ok')
         self.assertNotIn('wait_open', self.log.read_text())
+
+
+class StartsAside(unittest.TestCase):
+    def test_the_relay_gives_the_gpu_way_before_its_first_call(self):
+        tmp = Path(tempfile.mkdtemp())
+        for name in ('up', 'client'):
+            (tmp / name).write_text('k')
+        order = []
+        server = mock.Mock()
+        server.serve_forever.side_effect = lambda: order.append('serve')
+        with mock.patch.object(gpu_turn, 'step_aside', side_effect=lambda: order.append('aside')), \
+                mock.patch.object(relay, 'serve', return_value=server), \
+                mock.patch.object(relay, 'watch_parent'):
+            relay.main(['--listen', '127.0.0.1:0', '--upstream-key-file', str(tmp / 'up'),
+                        '--client-key-file', str(tmp / 'client'), '--log', str(tmp / 'calls.jsonl')])
+        self.assertEqual(order, ['aside', 'serve'])
