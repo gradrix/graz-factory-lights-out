@@ -151,7 +151,11 @@ while read -r TASK; do
     base=$(awk 'toupper($1) == "FROM" {print $2; exit}' "$suite/$TASK/environment/Dockerfile" 2>/dev/null)
     case "$base" in
       ""|mcr.microsoft.com/playwright*) ;;  # our build tasks share one base image: keep it
-      *) docker rmi "$base" > /dev/null 2>&1 && echo "$TASK: removed base image $base (${free} GB free)" >> "$out/harbor.log" ;;
+      *) docker rmi "$base" > /dev/null 2>&1 && echo "$TASK: removed base image $base (${free} GB free)" >> "$out/harbor.log"
+         # Harbor builds the task image with BuildKit, which keeps its own copy of the base layers: rmi alone frees
+         # nothing (measured 2026-12-14: ~2.5 GB kept per SWE task, 89 GB after one day). The default prune drops
+         # only cache no image or running build uses, so the factory's image-service cache stays.
+         docker builder prune -f > /dev/null 2>&1 ;;
     esac
   fi
   rm -f "$out/void/$TASK" "$LAB/state/health-alert"  # a task with model answers again: the setup works
