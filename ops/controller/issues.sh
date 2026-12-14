@@ -68,7 +68,11 @@ record_release() {  # TARGET RUN COMMIT CHECKS: facts from the trusted delivery 
     ssh -o BatchMode=yes "$RIG" "mkdir -p $RIG_HOME/factory && cat >> $RIG_HOME/factory/ledger.jsonl" ||
     log "$1 could not retain successful delivery evidence" >&2
 }
-label_id() { api "$API/repos/$1/labels?limit=50" | jq -r --arg n "$2" '.[] | select(.name == $n) | .id'; }
+# one id even when a name was created twice (countdown got 26 of each label, 2026-12-14: the setup ran every round)
+label_id() { api "$API/repos/$1/labels?limit=100" | jq -r --arg n "$2" 'first(.[] | select(.name == $n) | .id) // empty'; }
+ensure_label() {  # REPO NAME COLOR: create the label only when the repository has none of that name
+  [ -n "$(label_id "$1" "$2")" ] || api -X POST "$API/repos/$1/labels" -d "$(jq -n --arg n "$2" --arg c "#$3" '{name: $n, color: $c}')" >/dev/null 2>&1 || true
+}
 add_label() { as_bot -X POST "$API/repos/$1/issues/$2/labels" -d "{\"labels\":[$(label_id "$1" "$3")]}" >/dev/null || log "$1#$2 could not add label $3"; }
 drop_label() { as_bot -X DELETE "$API/repos/$1/issues/$2/labels/$(label_id "$1" "$3")" >/dev/null 2>&1 || true; }
 comment() {  # REPO N KIND TEXT: a factory comment with its machine marker
@@ -218,9 +222,7 @@ project() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: a new project gets its own
   if ! jq -e '[.[].kind] | index("building")' <<<"$comments" >/dev/null; then
     api -X PUT "$API/repos/$target/topics" -d '{"topics":["gflo-factory","gflo-automerge"]}' >/dev/null &&
     api -X PUT "$API/repos/$target/collaborators/$BOT" -d '{"permission":"write"}' >/dev/null || { log "$repo#$n could not set up $target"; return 0; }
-    for l in "${PROJECT_LABELS[@]}"; do
-      api -X POST "$API/repos/$target/labels" -d "{\"name\":\"${l%:*}\",\"color\":\"#${l#*:}\"}" >/dev/null 2>&1 || true
-    done
+    for l in "${PROJECT_LABELS[@]}"; do ensure_label "$target" "${l%:*}" "${l#*:}"; done
     api "$API/repos/$target/contents/.forgejo/ISSUE_TEMPLATE/ask.yaml" >/dev/null 2>&1 ||
       api -X POST "$API/repos/$target/contents/.forgejo/ISSUE_TEMPLATE/ask.yaml" -d "$(jq -n --arg c "$(base64 -w0 "$GFLO/.forgejo/ISSUE_TEMPLATE/ask.yaml")" \
         '{content: $c, message: "Ask the factory: issue template", branch: "main"}')" >/dev/null || { log "$repo#$n could not add the template to $target"; return 0; }
@@ -523,7 +525,7 @@ propose_next() {  # REPO (where the app lives) FROM (the issue it was built for,
   local repo=$1 n=$2 dir=$3 rows row title risk open built ids body made number mode
   rows=$(rig "jq -c '.proposals // [] | .[]' $dir/explore/explore.json" 2>/dev/null) || return 0
   [ -n "$rows" ] || return 0
-  api -X POST "$API/repos/$repo/labels" -d '{"name":"factory-proposed","color":"#8957e5"}' >/dev/null 2>&1 || true
+  ensure_label "$repo" factory-proposed 8957e5
   open=$(api "$API/repos/$repo/issues?state=open&type=issues&labels=factory-proposed&limit=50" | jq length 2>/dev/null) || open=0
   mkdir -p "$(dirname "$PROPOSALS")"; touch "$PROPOSALS"
   while IFS= read -r row; do

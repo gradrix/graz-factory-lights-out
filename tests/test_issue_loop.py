@@ -162,7 +162,7 @@ class IssueLoop(unittest.TestCase):
                                                              'mode': 'lab', 'seconds': 40}) + '\n')
         self.routes = {
             'repos/search': {'data': [{'full_name': 'o/lab'}]},
-            'repos/o/lab/labels?limit=50': [{'name': n, 'id': i} for i, n in
+            'repos/o/lab/labels?limit=100': [{'name': n, 'id': i} for i, n in
                                             enumerate(['factory', 'question', 'change', 'app', 'working', 'stuck'], 1)],
             'repos/o/lab/archive': '',
             'repos/o/lab/topics': {'topics': ['gflo-factory']},
@@ -309,7 +309,7 @@ class IssueLoop(unittest.TestCase):
 
     def test_a_new_project_gets_its_own_protected_repository_and_is_built_there(self):
         self.routes['api/v1/user'] = {'login': 'o'}
-        self.routes['repos/o/lab/labels?limit=50'].append({'name': 'project', 'id': 7})
+        self.routes['repos/o/lab/labels?limit=100'].append({'name': 'project', 'id': 7})
         self.issue(8, 'Recipe Box!', '### What do you need?\n\nA new app or project (its own repository)\n\n### Your request\n\nRecipes.', ['factory'])
         self.routes['repos/o/recipe-box'] = {'description': 'my own repository'}  # taken, not the factory's: left alone
         self.routes['repos/o/recipe-box-2'] = None
@@ -350,6 +350,19 @@ class IssueLoop(unittest.TestCase):
         self.assertIn(('POST', 'repos/o/recipe-box-2/contents/.forgejo/workflows/ci.yml'),
                       {(c['method'], c['url'].split('/api/v1/')[1]) for c in calls})
         self.assertIn('--repo o/recipe-box-2 --thread o/lab#8', [l for l in self.rig_log().splitlines() if 'request.py run' in l][-1])
+
+    def test_labels_are_made_once_and_a_doubled_name_still_labels_with_one_id(self):
+        # countdown got 26 of each label (2026-12-14): the project setup posted them every round until its build began,
+        # and a doubled name made the label request invalid ([43\n242])
+        self.routes['api/v1/user'] = {'login': 'o'}
+        self.routes['repos/o/lab/labels?limit=100'] += [{'name': 'project', 'id': 7}, {'name': 'project', 'id': 70}]
+        self.issue(8, 'Recipe Box', '### What do you need?\n\nA new app or project (its own repository)\n\n### Your request\n\nRecipes.', ['factory'])
+        self.routes['repos/o/recipe-box'] = None
+        self.routes['repos/o/recipe-box/labels?limit=100'] = [{'name': l.split(':')[0], 'id': 100 + i} for i, l in enumerate(
+            ['factory', 'change', 'question', 'app', 'project', 'working', 'stuck', 'web', 'self-improvement'])]
+        calls = self.run_loop()
+        self.assertIn([7], self.label_posts(calls, 8))
+        self.assertFalse([c for c in calls if c['method'] == 'POST' and c['url'].endswith('/recipe-box/labels')])
 
     def test_the_building_note_says_who_merges(self):
         self.issue(7, 'Add a dashboard', '### What do you need?\n\nSomething changed or built\n\n### Your request\n\nA page.', ['factory'])
@@ -483,7 +496,7 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.closes(calls, 1), [])
 
     def test_a_working_app_s_proposals_are_filed_and_only_one_low_risk_one_a_day_is_built_on_its_own(self):
-        self.routes['repos/o/lab/labels?limit=50'].append({'name': 'factory-proposed', 'id': 9})
+        self.routes['repos/o/lab/labels?limit=100'].append({'name': 'factory-proposed', 'id': 9})
         rows = [{'title': 'Restart a service from its row', 'why': 'w', 'criteria': ['A restart button'], 'risk': 'medium', 'risk_reason': 'acts'},
                 {'title': 'Show when each host was last seen', 'why': 'Hosts have no times (https://lab/)', 'criteria': ['Each row shows a time'],
                  'risk': 'low', 'risk_reason': 'display only'},
