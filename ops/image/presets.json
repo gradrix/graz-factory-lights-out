@@ -75,6 +75,32 @@
     }
    }
   },
+  "zit-nsfw-v2": {
+   "label": "Z-Image-Turbo NSFW v2 (community fine-tune)",
+   "family": "zimage",
+   "modes": [
+    "generate"
+   ],
+   "max_pixels": 4200000,
+   "license": "Apache-2.0 (as stated on its card)",
+   "filter": "community NSFW fine-tune of Z-Image-Turbo by tewea (bf16, the source of the popular GGUF conversions); not independently verified",
+   "repo": "tewea/z_image_turbo_bf16_nsfw",
+   "dir": "zit-nsfw-v2",
+   "transformer_file": "z_image_turbo_bf16_nsfw_v2.safetensors",
+   "base": "z-image-turbo",
+   "patterns": [
+    "z_image_turbo_bf16_nsfw_v2.safetensors"
+   ],
+   "default_preset": "fast",
+   "negative": "",
+   "presets": {
+    "fast": {
+     "label": "Turbo (9 steps)",
+     "steps": 9,
+     "cfg": 0.0
+    }
+   }
+  },
   "beyond-reality-z": {
    "label": "BEYOND REALITY Z-Image 3.0 (community fine-tune)",
    "family": "zimage",
