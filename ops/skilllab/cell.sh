@@ -15,7 +15,9 @@
 set -u
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
 LAB=${SKILLS_LAB:-$HOME/skills-lab}
-arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite-net model=qwen4-35b effort=high
+# model: qwen4-35b-nvfp4 is qwen4 in vLLM (ops/models/vllm_serve.sh, since 2026-12-15); qwen4-35b was the llama.cpp
+# router's GGUF build (UD-Q4_K_XL), a different quantization, so its results stay apart under its own name.
+arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite-net model=qwen4-35b-nvfp4 effort=high
 # Pi gets the model's whole context as its window and as the cap of one reply (llama.cpp: one slot, n_ctx 262144, no
 # n_predict cap). With Pi's default 16384-token reply cap 1 run in 6 ended mid-thought with nothing written (2026-12-15);
 # its window was 131072, half the model's. Pi is pinned: Harbor installs @latest per trial otherwise.

@@ -49,7 +49,9 @@ KEEPALIVE_S = 15  # an SSE comment line this often while it waits: clients ignor
 # with three ~100k prompts). So a call waits here until the calls in flight leave room for it: its size is estimated
 # from the request body (BYTES_PER_TOKEN, low, so the estimate errs high) plus GEN_RESERVE tokens for its reply. A
 # call alone always goes, so one trial can still use the whole context.
-KV_BUDGET = int(os.environ.get('RELAY_KV_BUDGET', 262144))
+# Off (0) since the move to vLLM (2026-12-15): vLLM queues a request it has no room for ("waiting, capacity") and
+# preempts instead of failing (measured: 3 and 4 x 100k at once all answered). Set 262144 to serve from llama.cpp again.
+KV_BUDGET = int(os.environ.get('RELAY_KV_BUDGET', 0))
 BYTES_PER_TOKEN = 3
 GEN_RESERVE = 16384
 
@@ -95,7 +97,7 @@ class Relay:
 
     def admit(self, tokens):
         """Wait until the calls in flight leave room for TOKENS in the KV pool; returns the seconds waited."""
-        if not tokens:  # no prompt (a model list): nothing to hold in the pool
+        if not tokens or KV_BUDGET <= 0:  # no prompt (a model list), or the server queues by itself
             return 0.0
         began = time.monotonic()
         with self.room:
@@ -105,7 +107,7 @@ class Relay:
         return time.monotonic() - began
 
     def release(self, tokens):
-        if not tokens:
+        if not tokens or KV_BUDGET <= 0:
             return
         with self.room:
             self.reserved -= tokens

@@ -150,6 +150,10 @@ class KvRoom(RelayTest):
         entries = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual(sorted(e['kv_wait_s'] > 0.3 for e in entries), [False, True])
 
+    def test_the_room_check_is_off_by_default(self):
+        self.assertEqual(relay.KV_BUDGET, 0)
+        self.assertEqual(relay.Relay('http://127.0.0.1:1', 'ROUTER', 'CLIENT', self.log).admit(10 ** 9), 0.0)
+
     def test_a_call_alone_always_goes_however_large(self):
         with mock.patch.object(relay, 'KV_BUDGET', 1000):
             self.post({'model': 'm', 'messages': ['x' * 30000]})

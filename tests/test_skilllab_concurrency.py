@@ -32,8 +32,10 @@ class Decide(unittest.TestCase):
         samples(self.out, [(4, 1)] * 3 + [(3, 0)] * 17)  # waiting for a slot in 15% of samples
         self.assertEqual(concurrency.decide(self.out, 3)[0], 1)
         concurrency.save(self.out, {'n': 3, 'history': []})
-        samples(self.out, [(3, 0)] * 20)  # never idle, 3 generating
-        self.assertEqual(concurrency.decide(self.out, 3)[0], 2)
+        samples(self.out, [(3, 0)] * 20)  # never idle, 3 generating: vLLM still scales there (default BUSY_DOWN 6)
+        self.assertEqual(concurrency.decide(self.out, 3)[0], 3)
+        with mock.patch.object(concurrency, 'BUSY_DOWN', 2.5):  # llama.cpp saturated near 2.5 streams
+            self.assertEqual(concurrency.decide(self.out, 3)[0], 2)
 
     def test_a_busy_but_not_saturated_gpu_or_too_few_samples_keep_the_count(self):
         samples(self.out, [(0, 0)] * 2 + [(2, 0)] * 18)  # idle 10%, 1.8 generating
@@ -65,3 +67,14 @@ class Watch(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ParseLoad(unittest.TestCase):
+    def test_llama_cpp_and_vllm_metrics_both_give_generating_and_waiting(self):
+        llama = 'llamacpp:requests_processing 2\nllamacpp:requests_deferred 1\n'
+        vllm = ('# HELP x\nvllm:num_requests_running{engine="0",model_name="qwen4-35b-nvfp4"} 3.0\n'
+                'vllm:num_requests_waiting{engine="0",model_name="qwen4-35b-nvfp4"} 2.0\n'
+                'vllm:num_requests_waiting_by_reason{engine="0",reason="capacity"} 2.0\n')
+        self.assertEqual(concurrency.parse_load(llama), (2.0, 1.0))
+        self.assertEqual(concurrency.parse_load(vllm), (3.0, 2.0))
+        self.assertIsNone(concurrency.parse_load('other 1\n'))

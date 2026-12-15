@@ -11,7 +11,8 @@ fill those gaps. It does not add generation capacity: on 4 parallel streams tota
 251 tok/s while each stream fell from 217 to 87 (parallel_bench.py), so past the gaps more trials only slow each other.
 
 The signal is the server's own load, read every 2 s from /metrics?model=M&autoload=false (autoload=false never loads
-a model): `requests_processing` (requests generating) and `requests_deferred` (requests waiting for a free slot).
+a model): requests generating and requests waiting, `llamacpp:requests_processing` and `requests_deferred` from the
+llama.cpp router, `vllm:num_requests_running` and `vllm:num_requests_waiting` from vLLM (since 2026-12-15).
 After each task: idle (no request) in over IDLE_UP of the samples, one more trial; requests waiting for a slot in over
 FULL_DOWN of them, or never idle with BUSY_DOWN or more generating on average, one fewer. The count stays between 1
 and min(K, SKILLS_MAX_PARALLEL, default 3). The load is the whole server's, factory included: a busy factory keeps the
@@ -32,7 +33,10 @@ START = 2
 IDLE_UP = 0.25
 FULL_DOWN = 0.10
 IDLE_SATURATED = 0.05
-BUSY_DOWN = 2.5
+# Never idle with this many generating on average: the GPU itself is the limit. llama.cpp saturated near 2.5 streams
+# (2026-12-15: 173/205/221/251 tok/s for 1-4); vLLM still gained 46% from 3 to 4 (536 -> 784), so the step down
+# comes from requests waiting (FULL_DOWN), not from the stream count.
+BUSY_DOWN = float(os.environ.get('SKILLS_BUSY_DOWN', 6))
 MIN_SAMPLES = 10
 EVERY_S = 2.0
 
@@ -67,14 +71,24 @@ def read_load(model):
             text = resp.read().decode()
     except (OSError, ValueError):
         return None
+    return parse_load(text)
+
+
+NAMES = {'llamacpp:requests_processing': 'processing', 'llamacpp:requests_deferred': 'deferred',
+         'vllm:num_requests_running': 'processing', 'vllm:num_requests_waiting': 'deferred'}
+
+
+def parse_load(text):
+    """(generating, waiting) from a llama.cpp or vLLM /metrics page, or None without the generating count."""
     found = {}
     for line in text.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[0] in ('llamacpp:requests_processing', 'llamacpp:requests_deferred'):
-            found[parts[0].split(':')[1]] = float(parts[1])
-    if 'requests_processing' not in found:
+        name = parts[0].split('{')[0] if len(parts) == 2 else ''
+        if name in NAMES:
+            found[NAMES[name]] = found.get(NAMES[name], 0.0) + float(parts[1])
+    if 'processing' not in found:
         return None
-    return found['requests_processing'], found.get('requests_deferred', 0.0)
+    return found['processing'], found.get('deferred', 0.0)
 
 
 def watch(out, model, read=read_load, stop=None):
