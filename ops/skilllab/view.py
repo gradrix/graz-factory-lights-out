@@ -8,6 +8,7 @@ Reads ~/skills-lab: every cell (runs/<cell>/cell.json, rows.jsonl, harbor.log) g
 for each experiment the verdict of every arm against `none` (lab.compare), with the score interval drawn against the
 no-skill arm's noise floor and the cost measures beside it; the GPU lease; promotions (promotions.jsonl). Rows hold no
 task text or model output, so nothing private is shown beyond task names of a public suite.
+/live and /trial/<cell>/<trial> (transcript.py) show Pi's conversations in trials, keys redacted.
 """
 import argparse
 import html
@@ -304,7 +305,7 @@ def page(d):
     waiting = ', '.join(f'{e(w["name"])}{" (parked)" if w["parked"] else ""}' for w in lease_['waiting']) or 'nobody'
     parts = [f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Skills lab</title><style>{CSS}</style></head><body><main>
-<p style="float:right;margin:0"><a href="{PLAY_URL}">Builds →</a> · <a href="/studio">Studio →</a></p><h1>Skills lab</h1>
+<p style="float:right;margin:0"><a href="/live">Live trials →</a> · <a href="{PLAY_URL}">Builds →</a> · <a href="/studio">Studio →</a></p><h1>Skills lab</h1>
 <p class="muted">Revision tests compare an edited skill with its original version. Other experiments compare each skill with no skill.
 A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
 <div class="status"><div><span>GPU</span>{holder}</div><div><span>Waiting</span>{waiting}</div>
@@ -469,6 +470,17 @@ def serve(bind, port):
                     self.send_error(404)
                     return
                 body, kind = skillpage.page(arm, cells(), LAB, CSS, PLAY_URL).encode(), 'text/html; charset=utf-8'
+            elif path == '/live':
+                import transcript
+                body, kind = transcript.live_page(LAB, CSS).encode(), 'text/html; charset=utf-8'
+            elif path.startswith('/trial/') and path.count('/') == 3:
+                import transcript
+                cell, trial = (unquote(x) for x in path[len('/trial/'):].split('/'))
+                found = transcript.trial_page(LAB, cell, trial, CSS)
+                if found is None:
+                    self.send_error(404)
+                    return
+                body, kind = found.encode(), 'text/html; charset=utf-8'
             elif path in ('/', '/benchmarks'):
                 body, kind = page(data()).encode(), 'text/html; charset=utf-8'
             else:
