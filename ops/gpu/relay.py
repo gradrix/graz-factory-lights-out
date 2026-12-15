@@ -44,6 +44,14 @@ from gflo import gpu_turn  # noqa: E402
 TIMEOUT_S = 1800  # one model call; a long reasoning turn on the rig takes minutes, not half an hour
 HOLD_AFTER_S = 10  # a streamed call still waiting for the GPU after this gets its response headers and keep-alives
 KEEPALIVE_S = 15  # an SSE comment line this often while it waits: clients ignore it, their request timers do not fire
+# Room in the model's KV pool (2026-12-15). qwen4-35b runs 4 slots sharing one 262144-token pool; when the requests
+# in flight need more than the pool, the server fails every one of them ("Context size has been exceeded", measured
+# with three ~100k prompts). So a call waits here until the calls in flight leave room for it: its size is estimated
+# from the request body (BYTES_PER_TOKEN, low, so the estimate errs high) plus GEN_RESERVE tokens for its reply. A
+# call alone always goes, so one trial can still use the whole context.
+KV_BUDGET = int(os.environ.get('RELAY_KV_BUDGET', 262144))
+BYTES_PER_TOKEN = 3
+GEN_RESERVE = 16384
 
 
 def usage_of(body, stream):
@@ -81,7 +89,27 @@ class Relay:
         # Calls on the GPU now. Parallel trials of one cell share this relay (2026-12-15): the lease is marked idle only
         # when the last of them ends, never while another call still generates.
         self.in_flight = 0
+        self.room = threading.Condition()
+        self.reserved = 0  # estimated KV tokens of the calls admitted and not yet done
         self.write = threading.Lock()
+
+    def admit(self, tokens):
+        """Wait until the calls in flight leave room for TOKENS in the KV pool; returns the seconds waited."""
+        if not tokens:  # no prompt (a model list): nothing to hold in the pool
+            return 0.0
+        began = time.monotonic()
+        with self.room:
+            while self.reserved and self.reserved + tokens > KV_BUDGET:
+                self.room.wait()
+            self.reserved += tokens
+        return time.monotonic() - began
+
+    def release(self, tokens):
+        if not tokens:
+            return
+        with self.room:
+            self.reserved -= tokens
+            self.room.notify_all()
 
     def record(self, entry):
         with self.write, self.log.open('a') as out:
@@ -127,6 +155,8 @@ def handler_for(relay):
                     request['stream_options'] = {'include_usage': True}
                     body = json.dumps(request).encode()
             call = os.urandom(6).hex()
+            self.kv_tokens = len(body) // BYTES_PER_TOKEN + GEN_RESERVE if body else 0
+            self.kv_waited = 0.0
             held, gone, waited = self._wait_turn(stream and body is not None, call)
             with relay.turn:
                 relay.in_flight += 1
@@ -181,6 +211,7 @@ def handler_for(relay):
                 self._done(body, call, model, stream, status, start, waited, received)
 
         def _done(self, body, call, model, stream, status, start, waited, received):
+            relay.release(self.kv_tokens)
             with relay.turn:
                 relay.in_flight -= 1
                 if relay.in_flight == 0:
@@ -188,7 +219,8 @@ def handler_for(relay):
             if body is not None:
                 relay.record({'id': call, 'ts': round(time.time(), 3), 'path': self.path, 'model': model,
                               'stream': stream, 'status': status, 'seconds': round(time.monotonic() - start, 3),
-                              'gpu_wait_s': round(waited, 3), **usage_of(received, stream)})
+                              'gpu_wait_s': round(waited, 3), 'kv_wait_s': round(self.kv_waited, 3),
+                              **usage_of(received, stream)})
 
         def _wait_turn(self, can_hold, call):
             """Wait for the GPU turn. Returns (headers sent, client gone, seconds waited). A streamed call still
@@ -199,6 +231,9 @@ def handler_for(relay):
             def turn():
                 with relay.turn:
                     result['waited'] = gpu_turn.safe_point()
+                # room in the KV pool: counted with the GPU wait (it is not the agent's own time either)
+                self.kv_waited = relay.admit(self.kv_tokens)
+                result['waited'] += self.kv_waited
             waiter = threading.Thread(target=turn, daemon=True)
             waiter.start()
             waiter.join(HOLD_AFTER_S if can_hold else None)

@@ -136,6 +136,26 @@ class ParallelCalls(RelayTest):
         self.assertEqual(self.calls[-1], 'aside')
 
 
+class KvRoom(RelayTest):
+    def test_a_call_waits_for_room_in_the_kv_pool_and_goes_when_a_call_ends(self):
+        with mock.patch.object(relay, 'KV_BUDGET', 40000), mock.patch.object(relay, 'GEN_RESERVE', 10000):
+            big = 'x' * 45000  # ~15000 tokens + 10000 reply: 25000 each, two do not fit in 40000
+            first = threading.Thread(target=self.post, args=({'model': 'm', 'messages': [big], 'delay': 0.8},))
+            first.start()
+            time.sleep(0.2)
+            began = time.monotonic()
+            self.post({'model': 'm', 'messages': [big]})
+            self.assertGreater(time.monotonic() - began, 0.4)  # it waited for the first call to end
+            first.join()
+        entries = [json.loads(x) for x in self.log.read_text().splitlines()]
+        self.assertEqual(sorted(e['kv_wait_s'] > 0.3 for e in entries), [False, True])
+
+    def test_a_call_alone_always_goes_however_large(self):
+        with mock.patch.object(relay, 'KV_BUDGET', 1000):
+            self.post({'model': 'm', 'messages': ['x' * 30000]})
+        self.assertEqual(json.loads(self.log.read_text().splitlines()[0])['kv_wait_s'], 0.0)
+
+
 class UsageOf(unittest.TestCase):
     def test_no_usage_gives_empty_counts(self):
         self.assertEqual(relay.usage_of(b'not json', False), {'prompt_tokens': None, 'completion_tokens': None})
