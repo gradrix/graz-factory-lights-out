@@ -36,6 +36,7 @@ class Upstream(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         Upstream.seen.append({'auth': self.headers.get('Authorization'), 'body': body})
+        time.sleep(body.get('delay', 0))
         self.send_response(200)
         if body.get('stream'):
             self.send_header('Content-Type', 'text/event-stream')
@@ -121,6 +122,18 @@ class RelayTest(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(self.calls, ['safe', 'aside'])
         self.assertEqual(self.records()[0]['status'], 502)
+
+
+class ParallelCalls(RelayTest):
+    def test_the_gpu_is_marked_idle_only_when_the_last_parallel_call_ends(self):
+        slow = threading.Thread(target=self.post, args=({'model': 'm', 'messages': [], 'delay': 0.8},))
+        slow.start()
+        time.sleep(0.2)
+        self.post({'model': 'm', 'messages': []})  # ends while the slow call still runs
+        self.assertNotIn('aside', self.calls)
+        slow.join()
+        self.assertEqual(self.calls.count('aside'), 1)
+        self.assertEqual(self.calls[-1], 'aside')
 
 
 class UsageOf(unittest.TestCase):

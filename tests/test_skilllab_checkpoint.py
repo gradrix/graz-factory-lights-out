@@ -43,6 +43,15 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual(keys(found), ['failing'])
         self.assertIn('4 of 8', found[0]['text'])
 
+    def test_model_calls_failing_at_the_server_are_reported(self):
+        lab, d = lab_with_cell([{'task': 'a', 'score': 1.0}] * 8)
+        now = time.time()
+        d.joinpath('calls.jsonl').write_text(''.join(json.dumps({'ts': now, 'status': st}) + '\n'
+                                                     for st in [200] * 30 + [499] * 3 + [500] * 2))
+        self.assertEqual(keys(checkpoint.problems(lab, running=[str(d)], free_gb=500)), ['calls'])
+        d.joinpath('calls.jsonl').write_text(''.join(json.dumps({'ts': now, 'status': 200}) + '\n' for _ in range(30)))
+        self.assertEqual(keys(checkpoint.problems(lab, running=[str(d)], free_gb=500)), [])
+
     def test_many_runs_ending_on_a_reply_cut_are_reported(self):
         rows = [{'task': 'a', 'score': 1.0}] * 5 + [{'task': 'b', 'score': 0.0, 'ended_on_cut': True}] * 3
         lab, d = lab_with_cell(rows)

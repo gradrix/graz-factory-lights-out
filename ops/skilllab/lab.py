@@ -87,6 +87,21 @@ def skill_opened(steps):
     return False
 
 
+def _union(spans):
+    """Total length of the union of (start, end) spans."""
+    total, reach = 0.0, None
+    for a, b in sorted(spans):
+        if b <= a:
+            continue
+        if reach is None or a > reach:
+            total += b - a
+            reach = b
+        elif b > reach:
+            total += b - reach
+            reach = b
+    return total
+
+
 def row_of(trial_dir, arm, calls=()):
     trial = Path(trial_dir)
     result = json.loads((trial / 'result.json').read_text())
@@ -101,10 +116,15 @@ def row_of(trial_dir, arm, calls=()):
         steps = json.loads(trajectory.read_text()).get('steps') or []
     inside = [c for c in calls if start is not None and end is not None and start <= c.get('ts', 0) <= end + 5]
     mine = [c for c in inside if not c.get('wait_open')]
-    waited = sum(c.get('gpu_wait_s') or 0 for c in mine if c.get('status') != 499)
+    # Time the GPU was not ours while this run went: the union of the waits of the calls in its window. Parallel trials
+    # of a cell share one relay (2026-12-15), so their calls interleave and wait together: a sum would count one wait
+    # once per trial. Run one at a time, the waits never overlap and the union is their sum.
+    spans = [(c['ts'] - (c.get('seconds') or 0) - c['gpu_wait_s'], c['ts'] - (c.get('seconds') or 0))
+             for c in mine if c.get('gpu_wait_s') and c.get('status') != 499]
     # a wait the run never saw end (the run was cut off while it waited): from its start to the run's end
     finished = {c.get('id') for c in calls if not c.get('wait_open')}
-    waited += sum(end - c['ts'] for c in inside if c.get('wait_open') and c.get('id') not in finished)
+    spans += [(c['ts'], end) for c in inside if c.get('wait_open') and c.get('id') not in finished]
+    waited = _union(spans)
     exception = result.get('exception_info')
     row = {
         'arm': arm, 'task': result.get('task_name'), 'trial': result.get('trial_name'),
@@ -116,7 +136,9 @@ def row_of(trial_dir, arm, calls=()):
         'tokens_in': agent.get('n_input_tokens'), 'tokens_out': agent.get('n_output_tokens'),
         'tokens_cached': agent.get('n_cache_tokens'),
         'agent_s': round(end - start - waited, 1) if start is not None and end is not None else None,
-        'gpu_wait_s': round(waited, 1), 'model_calls': len(mine), 'skill_opened': skill_opened(steps),
+        'gpu_wait_s': round(waited, 1),
+        # model replies from the run's own trajectory: the relay's log mixes the calls of parallel trials
+        'model_calls': sum(1 for s in steps if s.get('source') == 'agent') if steps else len(mine), 'skill_opened': skill_opened(steps),
         'exception': (exception or {}).get('exception_type') if isinstance(exception, dict) else (str(exception) if exception else None),
         'reward_valid': result.get('reward_valid'),
         'ended_on_cut': ended_on_cut(trial),

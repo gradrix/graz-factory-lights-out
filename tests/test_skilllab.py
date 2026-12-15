@@ -170,6 +170,21 @@ class EndedOnCut(unittest.TestCase):
         self.assertIsNone(lab.row_of(Path(job) / 'task_3__nolog', 'x')['ended_on_cut'])
 
 
+class ParallelTrials(unittest.TestCase):
+    def test_waits_shared_by_parallel_trials_count_once_and_model_calls_come_from_the_trajectory(self):
+        job = tempfile.mkdtemp()
+        trial(job, 'task_1__a', {'a': 0}, [{'source': 'agent'}, {'source': 'user'}, {'source': 'agent'}],
+              end='2026-12-14T00:30:00Z', exception={'exception_type': 'AgentTimeoutError'})
+        t0 = lab._time('2026-12-14T00:00:00Z')
+        # two trials' calls waited through the same 600 s (another lane had the GPU), then ran 10 s each
+        calls = [{'id': 'x', 'ts': t0 + 710, 'seconds': 10, 'gpu_wait_s': 600, 'status': 200},
+                 {'id': 'y', 'ts': t0 + 711, 'seconds': 11, 'gpu_wait_s': 600, 'status': 200},
+                 {'id': 'z', 'ts': t0 + 900, 'seconds': 5, 'gpu_wait_s': 0, 'status': 200}]
+        row = lab.row_of(Path(job) / 'task_1__a', 'x', calls)
+        self.assertEqual((row['gpu_wait_s'], row['model_calls']), (600.0, 2))
+        self.assertEqual(row['exception'], lab.GPU_WAIT_TIMEOUT)  # 600 s of 1800 s: still a queue timeout
+
+
 class CutOffWhileWaiting(unittest.TestCase):
     def test_a_wait_the_run_never_saw_end_counts_to_the_runs_end(self):
         job = tempfile.mkdtemp()

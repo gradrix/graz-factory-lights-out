@@ -78,6 +78,9 @@ class Relay:
         self.host, self.port = parts.hostname, parts.port or 80
         self.upstream_key, self.client_key, self.log = upstream_key, client_key, Path(log)
         self.turn = threading.Lock()  # gpu_turn keeps process-wide state; calls take turns through it
+        # Calls on the GPU now. Parallel trials of one cell share this relay (2026-12-15): the lease is marked idle only
+        # when the last of them ends, never while another call still generates.
+        self.in_flight = 0
         self.write = threading.Lock()
 
     def record(self, entry):
@@ -125,6 +128,8 @@ def handler_for(relay):
                     body = json.dumps(request).encode()
             call = os.urandom(6).hex()
             held, gone, waited = self._wait_turn(stream and body is not None, call)
+            with relay.turn:
+                relay.in_flight += 1
             start = time.monotonic()
             status, received = 502, b''
             if gone:  # the client left while it waited: do not spend GPU time on an answer nobody reads
@@ -177,7 +182,9 @@ def handler_for(relay):
 
         def _done(self, body, call, model, stream, status, start, waited, received):
             with relay.turn:
-                gpu_turn.step_aside()
+                relay.in_flight -= 1
+                if relay.in_flight == 0:
+                    gpu_turn.step_aside()
             if body is not None:
                 relay.record({'id': call, 'ts': round(time.time(), 3), 'path': self.path, 'model': model,
                               'stream': stream, 'status': status, 'seconds': round(time.monotonic() - start, 3),

@@ -20,6 +20,13 @@ arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite-net model=qwen4-35b effort
 # n_predict cap). With Pi's default 16384-token reply cap 1 run in 6 ended mid-thought with nothing written (2026-12-15);
 # its window was 131072, half the model's. Pi is pinned: Harbor installs @latest per trial otherwise.
 ctx=${SKILLS_CONTEXT:-262144} piv=${SKILLS_PI_VERSION:-1.10.0} tmul=1.0 skilldir=
+# Pi prepared once (pi_cache.sh) and mounted read-only into each fresh trial container (pi_agent.CachedPi links it
+# instead of downloading nvm, Node and Pi: ~25 s a run). Missing copy: Harbor's own install, as before.
+picache=$LAB/agent-cache/pi-$piv agent=pi mounts='[]'
+if [ -s "$picache/VERSION" ]; then
+  agent=ops.skilllab.pi_agent:CachedPi
+  mounts=$(printf '[{"type":"bind","source":"%s","target":"/opt/skilllab-pi","read_only":true}]' "$picache")
+fi
 while [ $# -gt 0 ]; do
   case $1 in
     --arm) arm=$2 ;; --tasks) tasks=$2 ;; --out) out=$2 ;; --k) k=$2 ;; --suite) suite=$2 ;; --skills) skilldir=$2 ;;
@@ -92,12 +99,20 @@ inner() {
   if [[ -n ${GPU_LEASE_ID:-} ]]; then
     "${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}" checkpoint --no-wait || return 75
   fi
-  PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "openai/$model" \
+  # The task's runs go in parallel, as many as concurrency.py says from the model server's load during the last task
+  # (more while the GPU sat idle during tool runs, fewer when requests queued for a slot); it samples while Harbor runs.
+  local par watcher
+  par=$(python3 "$CODE/ops/skilllab/concurrency.py" next "$out" --k "$k" 2>/dev/null || echo 1)
+  python3 "$CODE/ops/skilllab/concurrency.py" watch "$out" --model "$model" 2>/dev/null &
+  watcher=$!
+  echo "harbor $TASK parallel $par" >> "$out/harbor.log"
+  PYTHONPATH=$CODE PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n "$par" -k "$k" -a "$agent" --mounts "$mounts" -m "openai/$model" \
     --base-url "http://172.17.0.1:$port/v1" --api-key-name SKILLS_KEY --ak model_api=openai-completions \
     --ak context_window="$ctx" --ak max_output_tokens="$ctx" --ak version="$piv" --effort "$effort" --timeout-multiplier "$tmul" \
     "${skills[@]}" "${extra[@]}" -o "$out/jobs/$TASK" >> "$out/harbor.log" 2>&1
   local rc=$?
-  echo "harbor $TASK exit $rc" >> "$out/harbor.log"
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  echo "harbor $TASK exit $rc; next parallel $(python3 "$CODE/ops/skilllab/concurrency.py" decide "$out" --k "$k" 2>/dev/null)" >> "$out/harbor.log"
   if [ "$rc" = 0 ]; then  # a run that never got a model answer is no measurement: run the task again
     local dead
     dead=$(for r in "$out/jobs/$TASK"/*/*/result.json; do
@@ -125,7 +140,7 @@ inner() {
   fi
   return $rc
 }
-export -f inner; export CODE LAB out port model effort k suite tmul arm ctx piv
+export -f inner; export CODE LAB out port model effort k suite tmul arm ctx piv agent mounts
 # arrays do not cross `bash -c`: pass them as newline lists and rebuild them there
 export SKILLS EXTRA; SKILLS=$(printf '%s\n' "${skills[@]}"); EXTRA=$(printf '%s\n' "${extra[@]}")
 export GPU_LEASE_BIN=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}
@@ -137,7 +152,7 @@ while read -r TASK; do
   export TASK
   if [ "${SKILLS_HOSTED:-0}" = 1 ]; then
     : "${SKILLS_GATEWAY_TOKEN:?scoped token required}"
-    PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "anthropic/$model" \
+    PYTHONPATH=$CODE PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a "$agent" --mounts "$mounts" -m "anthropic/$model" \
       --base-url "${SKILLS_GATEWAY:?gateway required}" --api-key-name SKILLS_GATEWAY_TOKEN \
       --ak model_api=anthropic-messages --ak context_window="$ctx" --ak max_output_tokens="$ctx" --ak version="$piv" --effort "$effort" --timeout-multiplier "$tmul" \
       "${skills[@]}" "${extra[@]}" -o "$out/jobs/$TASK" >> "$out/harbor.log" 2>&1 </dev/null

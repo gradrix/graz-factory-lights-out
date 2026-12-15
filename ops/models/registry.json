@@ -28,8 +28,11 @@
     "lazy-mode": "on",
     "override-tensor": "per_layer_token_embd=CPU",
     "spec-type": "draft-mtp",
-    "spec-draft-n-max": 2
+    "spec-draft-n-max": 2,
+    "parallel": 4,
+    "kv-unified": true
    },
+   "args_note": "parallel 4 with kv-unified (2026-12-15): four slots share the one 262144-token KV pool, so any request can still use the whole context; idle slots move to the RAM prompt cache. 8 slots ran out of VRAM at load. Measured (ops/skilllab/parallel_bench.py): 1/2/3/4 parallel streams 173/205/221/251 tok/s in total, 217/136/107/87 tok/s each: parallel calls fill the GPU idle time between agent turns more than they add capacity.",
    "sizes": [
     24719106144,
     11520258240

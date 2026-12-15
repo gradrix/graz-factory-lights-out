@@ -50,6 +50,24 @@ def problems(lab_dir=None, running=None, free_gb=None, now=None):
         if now - changed > 24 * 3600:
             continue
         rows = c['rows']
+        # Model calls the server refused or broke off (not 200; 499 = the client left while it waited). Parallel trials
+        # share the model's 4 slots and one 262144-token KV pool (2026-12-15): a full pool would show here first.
+        calls = []
+        try:
+            with (d / 'calls.jsonl').open() as f:
+                for line in f:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if 'status' in entry and entry.get('ts', 0) > now - 6 * 3600:
+                        calls.append(entry['status'])
+        except OSError:
+            pass
+        failed = sum(1 for st in calls if st not in (200, 499))
+        if len(calls) >= 20 and failed / len(calls) > 0.02:
+            found.append({'key': f'calls:{c["cell"]}', 'text': f'{c["cell"]}: {failed} of {len(calls)} model calls in 6 h '
+                                                              f'failed at the server (slots or KV pool full? see relay.log)'})
         cut = sum(1 for r in rows if r.get('ended_on_cut'))
         if len(rows) >= 6 and cut / len(rows) > 0.1:
             found.append({'key': f'cut:{c["cell"]}', 'text': f'{c["cell"]}: {cut} of {len(rows)} runs ended on a reply cut at '
