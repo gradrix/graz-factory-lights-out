@@ -25,6 +25,32 @@ def commit(repo, name, message):
 
 
 class Replay(unittest.TestCase):
+    def test_skill_pairs(self):
+        from ops.factory.skillbench import benchmark
+        out = self.root/'out'
+        out.mkdir()
+        (out/'atoms.json').write_text(json.dumps(replay.pick(self.root/'changes')))
+        coder = out/'config.json'
+        coder.write_text(json.dumps(dict(model='qwen4', sampling={})))
+        skill = out/'waydriver'
+        skill.mkdir()
+        (skill/'SKILL.md').write_text('Verify')
+        order = []
+
+        def queue(spec, queue_out, config, state, store):
+            order.append('skill_file' in json.loads(config.read_text()))
+            queue_out.mkdir()
+            step = json.loads(spec.read_text())['steps'][0]['id']
+            (queue_out/'queue.json').write_text(json.dumps({'done': {step: {'status':'accepted'}}}))
+        result = benchmark(out, coder, skill, 2, queue)
+        self.assertEqual(order, [False, True, True, False, True, False, False, True])
+        self.assertEqual(result['score']['tasks'], 2)
+        benchmark(out, coder, skill, 2, queue)
+        self.assertEqual(len(order), 8)
+        (skill/'SKILL.md').write_text('Changed')
+        with self.assertRaises(ValueError):
+            benchmark(out, coder, skill, 2, queue)
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         engine = self.root / 'changes' / 'o-app-1' / '100' / 'engine'

@@ -718,3 +718,58 @@ the back of the queue, up to 30 additional minutes. For interrupted older local 
 failure with at least 1,800 seconds waiting, zero execution time, no tokens and no output is treated as
 a probable queue timeout. The row retains prior_error and prior_wait_s. The retry counts toward total
 waiting time and consumes the retry allowance even if interrupted. Completed jobs are left alone.
+
+### Workbench evaluation
+
+The Skills home groups the Studio catalog, Pi trials and Factory coder reports. The previous report stays at
+`/benchmarks`. A Studio version identifies text. A Pi or Factory revision fingerprints the complete skill
+directory or ordered bundle, including supporting files. Matching names alone cannot establish equivalence.
+Legacy runs have no fingerprint. Keep generated builds on their separate origin.
+
+For component screening use `labplan.py new NAME --arms sflo --ablate` with the usual suite and model arguments.
+This schedules the bundle, individual components and leave-one-out controls. These research experiments stop
+before hosted judging or publication. Compare a component's omission with the full bundle on the same tasks.
+A reference to SKILL.md does not prove a successful read.
+
+For an explicitly authorized local coder comparison on the rig, use a fresh private output directory per
+candidate, split and configuration. Use a local model config without hosted reviewers. Run from the GFLO tree.
+
+```sh
+out="$HOME/skills-lab/factory/$EXPERIMENT"
+python3 ops/factory/replay.py pick "$CHANGES" "$out" --limit 40
+gpu-lease run --name skills:coder --class batch -- \
+  python3 -m ops.factory.skillbench "$out" "$CODER_JSON" ops/skilllab/skills/waydriver-lite --repeats 3
+```
+
+Resume only the second command. The runs alternate baseline and skill by atom and repetition. Acceptance here
+means the Factory accepted the atom. It does not measure a complete delivery. Only factory-report.json is read
+by the Workbench. Keep configurations, clones and trajectories private. Use separate, unseen changes for
+confirmation. A task may have several related atoms, so corroborate gains across independent changes.
+
+The efficiency screen requires at least 20 tasks, repeated complete observations, the lower bounds of both
+90% paired intervals within two percentage points of parity or better, a negative upper bound for total token
+change and fewer total tokens per success. Input and output have equal weight. This is a screening heuristic.
+A promising result requires independent validation before adoption.
+
+### Comparing local roles and complete requests
+
+Under the same batch lease as the coder replay, run
+`python3 -m ops.factory.rolepairs ROLE ITEMS LOCAL_CONFIG SKILL_DIR OUT --repeats 3`.
+Use a fresh private OUT beneath ~/skills-lab/factory. The config must use local roles throughout.
+QA accepts a qa_items directory and reports correct-patch and defective-patch accuracy separately.
+Researcher uses the research builder's items.json directory and scores correct answers. Planner uses the
+plan builder's directory and scores file F1. These are isolated role probes using the existing role harness.
+Use the lower-case role names qa, researcher, planner or delivery.
+
+For delivery, ITEMS is a private JSON object keyed by request ID. Each value carries an absolute local repo
+path in repo, a full commit ID in commit and request text in request. Both arms run the Factory engine in
+fresh clones with no origin. Only the coder receives the candidate. A delivery requires a verification
+receipt. The report counts repair rounds and requests for owner input. It does not publish changes.
+Operator interruptions and service failures need investigation before interpreting stopped runs.
+Resume using identical inputs. Use independent requests from different changes for confirmation.
+
+The planner prioritizes held-out confirmation over search at equal operator priority. Set paused to true in
+an experiment to keep its artifacts and defer further actions. Setting screen.reserve to the requested heldout
+count reserves unseen tasks from the remaining pool before any more screening. Reserved comparisons end
+without hosted judging or publication. A run with fewer than three distinct tasks is a pilot.
+Studio release history describes Studio only. Factory adoption remains a separate operator decision.

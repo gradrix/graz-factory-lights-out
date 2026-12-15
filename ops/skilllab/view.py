@@ -305,7 +305,7 @@ def page(d):
     waiting = ', '.join(f'{e(w["name"])}{" (parked)" if w["parked"] else ""}' for w in lease_['waiting']) or 'nobody'
     parts = [f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Skills lab</title><style>{CSS}</style></head><body><main>
-<p style="float:right;margin:0"><a href="/live">Live trials →</a> · <a href="{PLAY_URL}">Builds →</a> · <a href="/studio">Studio →</a></p><h1>Skills lab</h1>
+<p style="float:right;margin:0"><a href="/live">Live trials →</a> · <a href="{PLAY_URL}">Builds →</a> · <a href="/studio">Studio →</a></p><a href="/">Workbench</a><h1>Skills lab</h1>
 <p class="muted">Revision tests compare an edited skill with its original version. Other experiments compare each skill with no skill.
 A gain must exceed the variation in repeated baseline runs to count as an improvement. Updated {e(d["at"])}.</p>
 <div class="status"><div><span>GPU</span>{holder}</div><div><span>Waiting</span>{waiting}</div>
@@ -481,7 +481,12 @@ def serve(bind, port):
                     self.send_error(404)
                     return
                 body, kind = found.encode(), 'text/html; charset=utf-8'
-            elif path in ('/', '/benchmarks'):
+            elif path == '/':
+                body, kind = Path(__file__).with_name('workbench.html').read_bytes(), 'text/html; charset=utf-8'
+            elif path == '/workbench.json':
+                import workbench
+                body, kind = json.dumps(workbench.snapshot(sys.modules[__name__])).encode(), 'application/json'
+            elif path == '/benchmarks':
                 body, kind = page(data()).encode(), 'text/html; charset=utf-8'
             else:
                 self.send_error(404)

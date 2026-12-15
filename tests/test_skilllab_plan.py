@@ -253,6 +253,23 @@ class ScreenChain(unittest.TestCase):
         plan.save(lab_dir, x)
         return x, a
 
+    def test_short_reserve_stops_without_a_judge_path(self):
+        for size in (4,5):
+            lab = self.lab([f"t{i}" for i in range(size)], reserve=2)
+            x, _ = self.finish(lab, "scr", solved=set())
+            self.assertEqual(x["screen_result"].get("stopped"),"insufficient unseen tasks")
+            self.assertFalse((lab/"experiments/skills1.json").exists())
+
+    def test_unfiltered_confirmation_never_enters_screening(self):
+        lab = self.lab([f"t{i}" for i in range(15)], reserve=2)
+        x, _ = self.finish(lab, "scr", solved={"t1","t2"})
+        reserved = set(x["screen"]["reserved"])
+        self.assertEqual(len(reserved),2)
+        self.assertFalse(reserved.intersection((lab/"lists/scr-2-search.txt").read_text().split()))
+        self.finish(lab, "scr-2", solved=set())
+        self.assertEqual(set((lab/"lists/skills1-heldout.txt").read_text().split()),reserved)
+        self.assertTrue(json.loads((lab/"experiments/skills1.json").read_text())["research_only"])
+
     def test_too_few_headroom_tasks_queue_the_next_batch_of_the_pool(self):
         pool = [f't{i}' for i in range(12)]
         lab_dir = self.lab(pool)

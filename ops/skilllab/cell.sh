@@ -43,8 +43,7 @@ if [ -n "$skilldir" ]; then
   dirs=$(for d in "$skilldir"/*/; do [ -f "$d/SKILL.md" ] && echo "${d%/}"; done)
   [ -n "$dirs" ] || { echo "no skill under $skilldir" >&2; exit 2; }
 else
-  dirs=$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["arms"]; print("\n".join(a[sys.argv[2]]))' \
-    "$CODE/ops/skilllab/arms.json" "$base") || { echo "unknown arm $base (ops/skilllab/arms.json)" >&2; exit 2; }
+  dirs=$(python3 "$CODE/ops/skilllab/components.py" "$base") || { echo "unknown arm $base" >&2; exit 2; }
   dirs=$(for d in $dirs; do echo "$CODE/ops/$d"; done)
 fi
 skills=()
@@ -56,6 +55,11 @@ extra=()
 [ "$arm" != "$base" ] && extra=(--extra-instruction "Before you start, read every skill offered to you and follow the ones that apply to this task.")
 mkdir -p "$out/done" "$LAB/state"; chmod 700 "$LAB/state"
 [ -s "$LAB/state/client-key" ] || (umask 077; head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$LAB/state/client-key")
+# Fingerprint new cells before work and at completion. Legacy resumes stay explicitly unverified.
+check_inputs() {
+  python3 "$CODE/ops/skilllab/evidence.py" "$out" "$tasks" "$suite" "$model" "$effort" "$ctx" "$piv" "$tmul" "$k" "$(readlink -f "$CODE")" "$arm" $dirs
+}
+if [ -f "$out/inputs.json" ] || [ ! -s "$out/cell.json" ]; then check_inputs || exit 1; fi
 port=${SKILLS_RELAY_PORT:-18100}
 [ -s "$out/cell.json" ] || printf '{"arm":"%s","skills":"%s","tasks":"%s","k":%s,"model":"%s","effort":"%s","code":"%s","started":"%s"}\n' \
   "$arm" "$(echo $dirs | sed "s#$HOME/##g")" "$tasks" "$k" "$model" "$effort" "$(basename "$(readlink -f "$CODE")")" "$(date -Is)" > "$out/cell.json"
@@ -181,6 +185,7 @@ while read -r TASK; do
   fi
   rm -f "$out/void/$TASK" "$LAB/state/health-alert"  # a task with model answers again: the setup works
 done < "$tasks"
+if [ -f "$out/inputs.json" ]; then check_inputs || exit 1; fi
 python3 "$CODE/ops/skilllab/lab.py" rows "$out/jobs" --arm "$arm" --calls "$out/calls.jsonl" > "$out/rows.jsonl"
 if [ "$rc" = 0 ]; then
   echo "cell $arm exit 0, $(wc -l < "$out/rows.jsonl") rows" | tee -a "$out/harbor.log"

@@ -42,6 +42,9 @@ def skill_dirs(arm, lab_dir, cells=()):
         arms = json.loads(ARMS.read_text())['arms']
     except (OSError, ValueError, KeyError):
         arms = {}
+    if base not in arms and ("-only-" in base or "-without-" in base):
+        from ops.skilllab.components import registry
+        arms = registry()
     if base in arms:
         return [OPS / d for d in arms[base]]
     variant = Path(lab_dir) / 'variants' / base

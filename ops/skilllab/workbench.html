@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GFLO · Workbench</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#17233a;font:15px/1.55 system-ui}
+main,nav{max-width:1160px;margin:auto;padding:20px}header{background:#132239;color:white}
+nav,.line,section{display:flex;align-items:center;gap:16px;flex-wrap:wrap}nav a{color:#d8e6ff}
+a{color:#1753a1;text-decoration:none}a:hover{text-decoration:underline}b,strong{font-weight:650}
+nav b{margin-right:auto;letter-spacing:1px}h1{font-size:30px;margin:12px 0}h2{font-size:19px;margin:24px 0 12px}
+article,aside,select,input{background:white;border:1px solid #dbe1ea;border-radius:10px;padding:15px;min-width:0}
+article{margin:9px 0;overflow-wrap:anywhere}aside{flex:1;min-width:180px}aside strong{overflow-wrap:anywhere;display:block;font-size:21px}
+small,label,aside{color:#50627a}strong{color:#132239}input,select{font:inherit;padding:8px;max-width:100%}
+.line{justify-content:space-between;gap:8px}summary{cursor:pointer}details{margin-top:12px}
+progress{accent-color:#147d73;max-width:100%}span{background:#e5f3f1;color:#075b54;border-radius:6px;padding:3px 8px}
+.pair{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px;border-top:1px solid #eee;padding:8px 0}
+@media(max-width:600px){main,nav{padding:14px}nav{gap:12px}nav b{width:100%}aside{min-width:135px}section{gap:8px}label{max-width:100%}}
+</style>
+<header><nav><b>GFLO / Workbench</b><a href="#skills">Skills</a><a href="/studio">Studio</a><a href="/benchmarks">Bench</a><a href="/live">Live</a><a href="#factory">Factory</a><a id="builds">Builds ↗</a></nav></header>
+<main><div class="line"><h1>Skill performance</h1><button onclick="location.reload()">Refresh snapshot</button></div>
+<section id="status">Reading experiments…</section>
+<details><summary>Queue and GPU waits</summary><div id="queue"></div></details><h2 id="skills">Evidence by skill</h2>
+<section><label>Skill <select id="skill"></select></label><label>Model <select id="model"></select></label><label>Role <select id="role"></select></label><label>Suite <select id="suite"></select></label></section>
+<div id="results"></div><h2 id="factory">Factory · isolated comparisons</h2><a href="https://factory.ts.vpn.lmgx.site/">Open delivery timeline ↗</a>
+<div id="reports"></div><h2>Studio releases</h2><div id="releases"></div></main>
+<script>
+const $=id=>document.getElementById(id), q=encodeURIComponent
+const esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const pp=x=>(100*x).toFixed(1), suite=c=>c.cell.slice(0,-c.arm.length-1)
+function metrics(c){
+ const m=c.score
+ return m?'<p>Baseline '+pp(m.base_mean)+'% → skill '+pp(m.arm_mean)+'% · '+pp(m.diff)+' pp · 90% interval '+pp(m.low90)+' to '+pp(m.high90)+' pp · '+m.tasks+' tasks'+
+ (c.passed?' · Full passes '+pp(c.passed.base_mean)+'% → '+pp(c.passed.arm_mean)+'%':'')+
+ (c.tokens_per_success?' · Tokens per success (baseline → skill) '+c.tokens_per_success.map(x=>x?Math.round(x).toLocaleString():'—').join(' → '):'')+'</p>':''
+}
+function pairs(c){
+ if(!c.pairs)return ''
+ const links=(cell,rows)=>rows.map(([t,s],i)=>t?'<a title="Repeat '+(i+1)+'" href="/trial/'+q(cell)+'/'+q(t)+'">'+(s==null?'N/A':pp(s)+'%')+'</a>'+(Object.hasOwn(c.builds||{},t)?' <a href="'+esc(c.builds[t])+'">Build ↗</a>':''):'—').join(' ')
+ return '<details><summary>Compare trials</summary><div class="pair"><b>Task</b><b>Baseline</b><b>Skill</b></div>'+
+ Object.entries(c.pairs).map(([name,p])=>'<div class="pair"><div>'+esc(name)+'</div><div>'+links(c.control,p.none)+'</div><div>'+links(c.cell,p.skill)+'</div></div>').join('')+'</details>'
+}
+function show(d){
+ $('builds').href=d.play
+ const open=d.cells.filter(c=>!c.done)
+ $('queue').innerHTML=d.lease.waiting.map(w=>'<p>'+esc(w.name)+' · '+esc(w.cls)+(w.parked?' · parked':' · waiting')+'</p>').join('')+
+ d.queue.map(x=>'<div>'+esc(x.name)+' · '+esc(x.lane||'main')+' · '+esc(x.paused?'paused':x.stage)+' · priority '+esc(x.priority??0)+'</div>').join('')
+ $('status').innerHTML=[['GPU holder',d.lease.holder||'No holder recorded'],['Waiting for GPU',d.lease.waiting.length],['Unfinished cells',open.length],['Skills & bundles',d.catalog.length]].map(([k,v])=>'<aside>'+k+'<strong>'+esc(v)+'</strong></aside>').join('')
+ const params=new URLSearchParams(location.search)
+ for(const [id,values] of Object.entries({skill:d.catalog,model:[...d.cells,...d.factory].map(c=>c.model),role:['Pi','coder','qa','researcher','planner','delivery'],suite:[...d.cells.map(suite),...d.factory.map(r=>r.run)]})){
+   $(id).add(new Option('All',''))
+   for(const v of new Set(values.filter(Boolean)))$(id).add(new Option(v,v,false,params.get(id)===v))
+   $(id).onchange=render
+ }
+ function render(){
+  const role=$('role').value,s=$('skill').value,m=$('model').value,u=$('suite').value
+  history.replaceState(null,'','?'+new URLSearchParams({skill:s,model:m,suite:u,role})+location.hash)
+  const cells=d.cells.filter(c=>(!role||role==='Pi')&&(!s||c.arm===s)&&(!m||m===c.model)&&(!u||suite(c)===u))
+  $('results').innerHTML=(s?'<p><a href="/skill/'+q(s)+'">Skill details</a> · '+(Object.hasOwn(d.studio,s)?'<a href="/studio?skill='+q(s)+'#1">Edit Studio revision '+esc(d.studio[s])+'</a>':'No Studio draft')+'</p>':'')+
+  '<h2>Pi · offered skills</h2>'+(cells.map(c=>`<article><div class="line"><b><a href="/skill/${q(c.arm)}">${esc(c.arm)}</a> · ${esc(suite(c))}</b><span>${esc(c.finding||(!c.done?'Unfinished':c.arm==='none'?'Baseline':c.matched?'Pending':'Unverified inputs'))}</span></div>
+  <small>${esc(c.model)} · ${esc(c.code)} · ${esc(c.revision?.slice(0,12)||'Legacy run')} · ${esc(c.started)}</small>
+  <div class="line">${c.tasks_done??'—'} / ${c.tasks_total??'—'} tasks · ${c.trials} trials · ${c.referenced} skill references · ${c.health.timeout} timeouts · ${c.health.gpu_wait} GPU timeouts
+  ${c.tasks_total?'<progress value="'+Number(c.tasks_done)+'" max="'+Number(c.tasks_total)+'"></progress>':''}</div>${metrics(c)}${pairs(c)}</article>`).join('')||'<p>No matching Pi runs.</p>')
+  $('reports').innerHTML=d.factory.filter(r=>(!s||s===r.skill)&&(!m||m===r.model)&&(!role||role===r.role)&&(!u||u===r.run)).map(r=>
+   `<article><div class="line"><b>${esc(r.skill)} · ${esc(r.role)}</b><span>${esc(r.finding)}</span></div>
+   <small>${esc(r.run)} · ${esc(r.model)} · ${esc(r.revision.slice(0,12))} · ${Number(r.tasks)} task${r.tasks===1?'':'s'} × ${Number(r.repeats)} repeats per arm</small>
+   ${r.completed!=null?'<p>'+Number(r.completed)+' / '+(2*r.tasks*r.repeats)+' measurements recorded</p>':''}
+   ${metrics(r)}
+   ${Object.entries(r.by_label||{}).map(([k,v])=>esc(k)+': '+(v?pp(v.diff)+' pp':'missing')).join(' · ')}
+   ${Object.entries(r.delivery||{}).map(([k,v])=>esc(k)+': '+Number(v.repairs)+' repairs, '+Number(v.interventions)+' interventions').join(' · ')}
+   </article>`).join('')||'<p>No matching Factory replay. Pi scores alone cannot establish Factory performance.</p>'
+  const seen=new Set()
+  $('releases').innerHTML=d.releases.filter(r=>{
+    const key=JSON.stringify([r.model,r.skill])
+    if(seen.has(key)||(s&&s!==r.skill)||(m&&m!==r.model))return false
+    seen.add(key);return true
+  }).map(r=>'<article>'+esc(r.skill)+' · '+esc(r.model)+' · '+esc(r.version)+' · '+(d.studio[r.skill]===r.version?'Current draft released':'Draft changed since release')+'</article>').join('')||'<p>No matching Studio releases.</p>'
+
+ }
+ render()
+}
+fetch('/workbench.json',{cache:'no-store'}).then(r=>r.json()).then(show).catch(()=>{$('status').textContent='Snapshot unavailable. Refresh to retry.'})
+</script></html>

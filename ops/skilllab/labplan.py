@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab  # noqa: E402
+import evidence
 
 LAB = Path(os.environ.get('SKILLS_LAB', Path.home() / 'skills-lab'))
 
@@ -108,6 +109,22 @@ def next_action(lab_dir, x):
         for arm in arms:
             rows += lab._read_rows([cell_of(lab_dir, x, stage, arm) / 'rows.jsonl'])
         results = {arm: lab.compare(rows, arm) for arm in arms if arm != 'none'}
+        # Old experiments retain their historical semantics. Never mix signed and legacy evidence for promotion.
+        inputs = {a: lab_json(cell_of(lab_dir, x, stage, a) / 'inputs.json') for a in arms}
+        if any(inputs.values()) or x.get('requires_fingerprint'):
+            for arm, result in results.items():
+                meta = inputs[arm]
+                finding = evidence.assess(rows, arm, x['k'], meta.get('names'))
+                result['evidence'] = finding
+                result['revision'] = meta.get('revision')
+                if (not meta.get('protocol') or meta['protocol'] != inputs['none'].get('protocol')
+                        or finding['finding'] in ('Regression', 'Incomplete', 'Pilot only')):
+                    result['verdict'] = 'incompatible or incomplete'
+                elif stage == 'heldout':
+                    search = x['results']['search'][arm]
+                    if (search.get('revision') != result['revision'] or
+                            set(meta['names']) & set(lab_json(cell_of(lab_dir, x, 'search', arm) / 'inputs.json').get('names', []))):
+                        result['verdict'] = 'replication only'
         x.setdefault('results', {})[stage] = results
         if stage == 'search' and x.get('screen'):
             x['screen_result'] = screen_step(lab_dir, x)
@@ -116,15 +133,17 @@ def next_action(lab_dir, x):
         if stage == 'search':
             forced = [arm + '+forced' for arm, r in results.items()
                       if not arm.endswith('+forced') and arm + '+forced' not in x['arms']
+                      and r['verdict'] != 'incompatible or incomplete'
                       and (r['metrics']['score'] or {}).get('diff', 0) > 0 and (r.get('skill_opened_share') or 0) < 0.5]
             if forced:
                 x['arms'] += forced
                 return next_action(lab_dir, x)
             x['winners'] = [arm for arm, r in results.items() if r['verdict'] == 'helps']
+            x['winners'] += [a for a, r in results.items() if r['verdict'] == 'no evidence' and r.get('evidence', {}).get('finding') == 'Efficiency candidate']
             x['stage'] = 'heldout' if x['winners'] else 'done'
         else:
             x['confirmed'] = [arm for arm, r in results.items() if r['verdict'] == 'helps']
-            x['stage'] = 'judge' if x['confirmed'] else 'done'
+            x['stage'] = 'judge' if x['confirmed'] and not x.get('research_only') else 'done'
         return next_action(lab_dir, x)
     if stage == 'judge':
         judged = Path(lab_dir) / 'runs' / f'{name}-judge.jsonl'
@@ -163,6 +182,13 @@ def headroom(rows):
     return sorted(short & seen)
 
 
+def reserve_holdout(pool, count, seed):
+    """Choose from tasks with no observed outcomes before selecting another screen batch."""
+    unique = list(dict.fromkeys(pool))
+    reserved = sorted(unique, key=lambda t: evidence.digest([seed, t]))[:count]
+    return [t for t in unique if t not in reserved], reserved
+
+
 def screen_step(lab_dir, x):
     """A no-skill screen batch is finished (x['screen'] set). Pool every batch so far; with enough headroom tasks
     (or the pool or the cap used up) queue the skill experiment x['screen']['then'] on them, split by a salted hash
@@ -181,15 +207,27 @@ def screen_step(lab_dir, x):
     want = s.get('search', 24) + s.get('heldout', 16)
     pool = [t for t in Path(s['pool']).read_text().split() if t not in screened] if s.get('pool') else []
     root = s.get('root', names[0])
+    if 'reserved' not in s:
+        pool, fresh = reserve_holdout(pool, s.get('reserve', 0), root)
+        s['reserved'] = fresh
+    else:
+        fresh = s['reserved']
+        pool = [t for t in pool if t not in fresh]
+    reserve = s.get('reserve', 0)
+    if reserve and (reserve != s.get('heldout', 16) or len(set(fresh)) != reserve or len(fresh) != reserve):
+        return {'headroom': len(found), 'screened': len(screened), 'stopped': 'insufficient unseen tasks'}
+    if set(fresh) & screened:
+        raise ValueError('Reserved tasks were already screened')
+    want -= min(len(fresh), s.get('heldout', 16))
     if len(found) < want and pool and len(screened) < s.get('max', 200):
-        batch = pool[:s.get('batch', 40)]
+        batch = pool[:min(s.get('batch', 40), s.get('max', 200)-len(screened))]
         name = f'{root}-{len(names) + 1}'
         listing = lab_dir / 'lists' / f'{name}-search.txt'
         listing.parent.mkdir(parents=True, exist_ok=True)
         listing.write_text(''.join(t + '\n' for t in batch))
         y = {'name': name, 'arms': [], 'n': len(batch), 'k': x['k'], 'stage': 'search', 'lists': {'search': str(listing)},
              'screen': dict(s, chain=names, root=root), 'note': f'no-skill screen batch {len(names) + 1} ({len(found)} headroom tasks of {want} so far)'}
-        y.update({k: x[k] for k in ('suite', 'lane', 'priority', 'model') if x.get(k)})
+        y.update({k: x[k] for k in ('suite', 'lane', 'priority', 'model', 'research_only') if x.get(k)})
         save(lab_dir, y)
         return {'headroom': len(found), 'screened': len(screened), 'next': name}
     then = dict(s.get('then') or {})
@@ -198,13 +236,15 @@ def screen_step(lab_dir, x):
     order = sorted(found, key=lambda t: hashlib.sha256(f'{root}:{t}'.encode()).hexdigest())
     n_search = min(s.get('search', 24), round(len(order) * s.get('search', 24) / want))
     lists = {}
-    for split, chosen in (('search', order[:n_search]), ('heldout', order[n_search:n_search + s.get('heldout', 16)])):
+    for split, chosen in (('search', order[:n_search]), ('heldout', (fresh + order[n_search:])[:s.get('heldout', 16)])):
         f = lab_dir / 'lists' / f'{then["name"]}-{split}.txt'
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(''.join(t + '\n' for t in chosen))
         lists[split] = str(f)
     y = {'name': then['name'], 'arms': list(then.get('arms', [])), 'n': n_search, 'k': then.get('k', 3), 'stage': 'search',
          'lists': lists, 'from_screen': names, 'note': f'{len(found)} headroom tasks from {len(screened)} screened'}
+    if reserve or x.get('research_only'):
+        y.update(unfiltered_holdout=fresh, research_only=True)
     y.update({k: x[k] for k in ('suite', 'lane', 'model') if x.get(k)})
     if then.get('priority'):
         y['priority'] = then['priority']
@@ -222,9 +262,9 @@ def pending(lab_dir, lane=''):
     found = []
     for path in (Path(lab_dir) / 'experiments').glob('*.json'):
         x = json.loads(path.read_text())
-        if x['stage'] != 'done' and x.get('lane', '') == (lane or ''):
-            found.append((-x.get('priority', 0), x.get('created', path.stat().st_mtime), x['name'], x))
-    return [x for *_, x in sorted(found, key=lambda f: f[:3])]
+        if not x.get('paused') and x['stage'] != 'done' and x.get('lane', '') == (lane or ''):
+            found.append((-x.get('priority', 0), 0 if x['stage'] == 'heldout' else 1, x.get('created', path.stat().st_mtime), x['name'], x))
+    return [x for *_, x in sorted(found, key=lambda f: f[:-1])]
 
 
 def current(lab_dir):
@@ -249,7 +289,7 @@ def next_overall(lab_dir, lane=''):
     return {'action': 'idle', 'blocked': blocked}
 
 
-def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0, model=None):
+def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0, model=None, research_only=False):
     lab_dir = Path(lab_dir)
     own = suite is not None
     suite = Path(suite) if own else lab_dir / 'suites' / 'skill2env-lite'
@@ -263,6 +303,9 @@ def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', pr
             chosen = tasks if all_tasks else lab.pick(tasks, n, split, ['standard'], ['python'])
         (lab_dir / 'lists' / f'{name}-{split}.txt').write_text(''.join(t['dir'] + '\n' for t in chosen))
     x = {'name': name, 'arms': list(arms), 'n': sum((t.get('split') or 'search') == 'search' for t in tasks) if declared else len(tasks) if all_tasks else n, 'k': k, 'stage': 'search'}
+    x['requires_fingerprint'] = True
+    if research_only:
+        x['research_only'] = True
     if own:
         x['suite'] = str(suite)
     if all_tasks and not declared:
@@ -275,6 +318,17 @@ def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', pr
         x['model'] = model  # the router model the agent uses (default qwen4-35b, cell.sh)
     save(lab_dir, x)
     return x
+
+
+def publication_block(x, arm, sources):
+    if x.get('research_only') or x.get('heldout_is_replication'):
+        return 'Independent confirmation required'
+    if len(sources) != 1:
+        return 'A bundle result cannot promote individual components'
+    revisions = [x['results'][stage][arm].get('revision') for stage in ('search','heldout')]
+    if (any(revisions) or x.get('requires_fingerprint')) and revisions != [evidence.digest([evidence.tree(sources[0])])]*2:
+        return 'The source does not match both evaluated revisions'
+    return None
 
 
 def do_promote(lab_dir, x, arm, repo, terms=(), push=False, code=''):
@@ -292,7 +346,12 @@ def do_promote(lab_dir, x, arm, repo, terms=(), push=False, code=''):
     else:
         dirs = json.loads((Path(__file__).resolve().parent / 'arms.json').read_text())['arms'][arm.split('+')[0]]
     outcomes = {}
-    for d in dirs:  # an arm of several skills promotes each of them on the arm's evidence
+    blocked = publication_block(x, arm, [ops/d for d in dirs])
+    if blocked:
+        outcomes[arm] = {'promoted':False, 'notes':[blocked]}
+        x.setdefault('promotion', {})[arm] = outcomes
+        return outcomes
+    for d in dirs:
         ok, notes = promote.promote(ops / d, x['results']['search'][arm], x['results']['heldout'][arm], j, repo,
                                     terms, source=d, code=code, push=push)
         outcomes[Path(d).name] = {'promoted': ok, 'notes': notes}
@@ -313,6 +372,7 @@ def main(argv=None):
     n = sub.add_parser('new')
     n.add_argument('name')
     n.add_argument('--arms', required=True)
+    n.add_argument('--ablate', action='store_true', help='include individual and leave-one-out controls, no publication')
     n.add_argument('--n', type=int, default=24)
     n.add_argument('--k', type=int, default=3)
     n.add_argument('--suite')
@@ -335,7 +395,11 @@ def main(argv=None):
         save(a.lab, x)
         return
     if a.command == 'new':
-        print(json.dumps(new(a.lab, a.name, a.arms.split(','), a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority, a.model)))
+        arms = a.arms.split(',')
+        if a.ablate:
+            from components import registry, variants
+            arms = list(dict.fromkeys(v for a0 in arms for v in variants(a0, registry()[a0])))
+        print(json.dumps(new(a.lab, a.name, arms, a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority, a.model, a.ablate)))
         return
     print(json.dumps(next_overall(a.lab, a.lane)))
 

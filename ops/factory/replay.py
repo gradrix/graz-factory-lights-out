@@ -54,16 +54,22 @@ def pick(changes, limit=30):
 def coder_tokens(state):
     """Completion and prompt tokens of every coder call under STATE (the queue's runs)."""
     prompt = completion = calls = 0
+    complete = True
     for trajectory in Path(state).glob('*/attempts/*/trajectory.jsonl'):
         for line in trajectory.read_text(errors='replace').splitlines():
             row = json.loads(line)
             if row.get('event') == 'response':
                 usage = (row.get('body') or {}).get('usage') or {}
+                valid = all(type(usage.get(k)) is int and usage[k] >= 0 for k in ('prompt_tokens','completion_tokens'))
+                if not valid:
+                    complete = False
+                    calls += 1
+                    continue
                 prompt, completion, calls = prompt + usage.get('prompt_tokens', 0), completion + usage.get('completion_tokens', 0), calls + 1
-    return {'calls': calls, 'prompt_tokens': prompt, 'completion_tokens': completion}
+    return {'usage_complete': complete and calls > 0, 'calls': calls, 'prompt_tokens': prompt, 'completion_tokens': completion}
 
 
-def run(out, arm, coder, seed=None, environment_store=None, run_queue=None):
+def run(out, arm, coder, seed=None, environment_store=None, run_queue=None, only=None):
     out, atoms = Path(out), json.loads((Path(out) / 'atoms.json').read_text())
     config = json.loads(Path(coder).read_text())
     if seed is not None and isinstance(config.get('sampling'), dict):
@@ -74,7 +80,7 @@ def run(out, arm, coder, seed=None, environment_store=None, run_queue=None):
     results = folder / 'results.jsonl'
     seen = {json.loads(line)['key'] for line in results.read_text().splitlines()} if results.exists() else set()
     for i, item in enumerate(atoms):
-        if item['key'] in seen:
+        if item["key"] in seen or (only is not None and i != only):
             continue
         work = folder / f'{i:03d}'
         repo = work / 'repo'
