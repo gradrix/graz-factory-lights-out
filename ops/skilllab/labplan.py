@@ -109,6 +109,10 @@ def next_action(lab_dir, x):
             rows += lab._read_rows([cell_of(lab_dir, x, stage, arm) / 'rows.jsonl'])
         results = {arm: lab.compare(rows, arm) for arm in arms if arm != 'none'}
         x.setdefault('results', {})[stage] = results
+        if stage == 'search' and x.get('screen'):
+            x['screen_result'] = screen_step(lab_dir, x)
+            x['stage'] = 'done'
+            return next_action(lab_dir, x)
         if stage == 'search':
             forced = [arm + '+forced' for arm, r in results.items()
                       if not arm.endswith('+forced') and arm + '+forced' not in x['arms']
@@ -143,6 +147,74 @@ def next_action(lab_dir, x):
         x['stage'] = 'done'
     return {'action': 'done', 'experiment': name, 'winners': x.get('winners', []), 'confirmed': x.get('confirmed', []),
             'promotion': x.get('promotion', {})}
+
+
+def headroom(rows):
+    """Tasks the model does not always solve (a valid run under 1.0): only these can show a skill's gain. A task
+    with no valid run at all says nothing and is left out."""
+    seen, short = set(), set()
+    for r in rows:
+        if r.get('score') is None or r.get('reward_valid') is False:
+            continue
+        t = r['task'].split('/')[-1]
+        seen.add(t)
+        if r['score'] < 1:
+            short.add(t)
+    return sorted(short & seen)
+
+
+def screen_step(lab_dir, x):
+    """A no-skill screen batch is finished (x['screen'] set). Pool every batch so far; with enough headroom tasks
+    (or the pool or the cap used up) queue the skill experiment x['screen']['then'] on them, split by a salted hash
+    into search and held-out, plus any from-scratch writers; otherwise queue the next batch of the pool."""
+    import hashlib
+    s = x['screen']
+    lab_dir = Path(lab_dir)
+    names = list(s.get('chain', [])) + [x['name']]
+    rows, screened = [], set()
+    for n in names:
+        rows += rows_of(lab_dir, n, 'search', ['none'])
+        e = lab_json(lab_dir / 'experiments' / f'{n}.json') if n != x['name'] else x
+        f = Path(tasks_file(lab_dir, e, 'search'))
+        screened |= set(f.read_text().split()) if f.exists() else set()
+    found = headroom(rows)
+    want = s.get('search', 24) + s.get('heldout', 16)
+    pool = [t for t in Path(s['pool']).read_text().split() if t not in screened] if s.get('pool') else []
+    root = s.get('root', names[0])
+    if len(found) < want and pool and len(screened) < s.get('max', 200):
+        batch = pool[:s.get('batch', 40)]
+        name = f'{root}-{len(names) + 1}'
+        listing = lab_dir / 'lists' / f'{name}-search.txt'
+        listing.parent.mkdir(parents=True, exist_ok=True)
+        listing.write_text(''.join(t + '\n' for t in batch))
+        y = {'name': name, 'arms': [], 'n': len(batch), 'k': x['k'], 'stage': 'search', 'lists': {'search': str(listing)},
+             'screen': dict(s, chain=names, root=root), 'note': f'no-skill screen batch {len(names) + 1} ({len(found)} headroom tasks of {want} so far)'}
+        y.update({k: x[k] for k in ('suite', 'lane', 'priority', 'model') if x.get(k)})
+        save(lab_dir, y)
+        return {'headroom': len(found), 'screened': len(screened), 'next': name}
+    then = dict(s.get('then') or {})
+    if len(found) < s.get('min', 16) or not then.get('name'):
+        return {'headroom': len(found), 'screened': len(screened), 'stopped': 'too few headroom tasks' if then.get('name') else 'no follow-up set'}
+    order = sorted(found, key=lambda t: hashlib.sha256(f'{root}:{t}'.encode()).hexdigest())
+    n_search = min(s.get('search', 24), round(len(order) * s.get('search', 24) / want))
+    lists = {}
+    for split, chosen in (('search', order[:n_search]), ('heldout', order[n_search:n_search + s.get('heldout', 16)])):
+        f = lab_dir / 'lists' / f'{then["name"]}-{split}.txt'
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(''.join(t + '\n' for t in chosen))
+        lists[split] = str(f)
+    y = {'name': then['name'], 'arms': list(then.get('arms', [])), 'n': n_search, 'k': then.get('k', 3), 'stage': 'search',
+         'lists': lists, 'from_screen': names, 'note': f'{len(found)} headroom tasks from {len(screened)} screened'}
+    y.update({k: x[k] for k in ('suite', 'lane', 'model') if x.get(k)})
+    if then.get('priority'):
+        y['priority'] = then['priority']
+    save(lab_dir, y)
+    import skillexplore
+    for w in then.get('scratch', []):
+        skillexplore.new(lab_dir, w['name'], 'none', y['name'], scratch=w['skill'], words=w.get('words', 400),
+                         priority=w.get('priority', 1))
+    return {'headroom': len(found), 'screened': len(screened), 'queued': y['name'],
+            'scratch': [w['name'] for w in then.get('scratch', [])]}
 
 
 def pending(lab_dir, lane=''):

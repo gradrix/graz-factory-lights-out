@@ -219,3 +219,74 @@ class ExploreOnBase(unittest.TestCase):
         x = skillexplore.new(lab_dir, 'e1', 'build-verify', 'b2')
         self.assertEqual(x['lane'], 'build')
         self.assertEqual(skillexplore.carried(lab_dir, x), {'suite': '/s/build-lite-v2', 'model': 'gemma4-26b'})
+
+
+class ScreenChain(unittest.TestCase):
+    """A no-skill screen keeps the tasks the model does not always solve, screens more until it has enough, then
+    queues the skill experiment and its from-scratch writer on them by itself."""
+
+    def lab(self, pool, then=None, **kw):
+        lab_dir = Path(tempfile.mkdtemp())
+        (lab_dir / 'lists').mkdir()
+        (lab_dir / 'pool.txt').write_text('\n'.join(pool) + '\n')
+        (lab_dir / 'lists' / 'scr-search.txt').write_text('\n'.join(pool[:4]) + '\n')
+        screen = dict({'pool': str(lab_dir / 'pool.txt'), 'batch': 4, 'search': 3, 'heldout': 2, 'min': 3,
+                       'then': then or {'name': 'skills1', 'arms': ['sflo-open'], 'k': 2,
+                                        'scratch': [{'name': 'scr-writer', 'skill': 'swe-fix'}]}}, **kw)
+        plan.save(lab_dir, {'name': 'scr', 'arms': [], 'n': 4, 'k': 2, 'stage': 'search', 'lane': 'build',
+                            'priority': 3, 'suite': '/s/swe', 'screen': screen})
+        return lab_dir
+
+    def finish(self, lab_dir, name, solved):
+        x = json.loads((lab_dir / 'experiments' / f'{name}.json').read_text())
+        a = plan.next_action(lab_dir, x)
+        self.assertEqual(a['action'], 'cell')
+        d = Path(a['out'])
+        d.mkdir(parents=True)
+        rows = []
+        for t in Path(a['tasks']).read_text().split():
+            for i in range(2):
+                rows.append({'arm': 'none', 'task': 'swe/' + t, 'score': 1.0 if t in solved or i == 0 else 0.0})
+        d.joinpath('rows.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        d.joinpath('harbor.log').write_text(f'cell none exit 0, {len(rows)} rows\n')
+        a = plan.next_action(lab_dir, x)
+        plan.save(lab_dir, x)
+        return x, a
+
+    def test_too_few_headroom_tasks_queue_the_next_batch_of_the_pool(self):
+        pool = [f't{i}' for i in range(12)]
+        lab_dir = self.lab(pool)
+        x, a = self.finish(lab_dir, 'scr', solved={'t0', 't1', 't2'})
+        self.assertEqual(a['action'], 'done')
+        self.assertEqual(x['screen_result'], {'headroom': 1, 'screened': 4, 'next': 'scr-2'})
+        y = json.loads((lab_dir / 'experiments' / 'scr-2.json').read_text())
+        self.assertEqual(Path(y['lists']['search']).read_text().split(), ['t4', 't5', 't6', 't7'])
+        self.assertEqual((y['lane'], y['priority'], y['suite'], y['screen']['chain']), ('build', 3, '/s/swe', ['scr']))
+
+    def test_enough_headroom_queues_the_skill_experiment_and_the_scratch_writer(self):
+        pool = [f't{i}' for i in range(12)]
+        lab_dir = self.lab(pool)
+        self.finish(lab_dir, 'scr', solved={'t0', 't1', 't2'})
+        x, _ = self.finish(lab_dir, 'scr-2', solved=set())
+        self.assertEqual(x['screen_result']['queued'], 'skills1')
+        y = json.loads((lab_dir / 'experiments' / 'skills1.json').read_text())
+        search = Path(y['lists']['search']).read_text().split()
+        held = Path(y['lists']['heldout']).read_text().split()
+        self.assertEqual(sorted(search + held), ['t3', 't4', 't5', 't6', 't7'])
+        self.assertEqual((len(search), len(held), y['n'], y['k'], y['arms']), (3, 2, 3, 2, ['sflo-open']))
+        self.assertEqual((y['suite'], y['lane']), ('/s/swe', 'build'))
+        a = plan.next_action(lab_dir, y)
+        self.assertEqual(Path(a['tasks']).read_text().split(), search)
+        w = json.loads((lab_dir / 'experiments' / 'scr-writer.json').read_text())
+        self.assertEqual((w['base'], w['scratch'], w['kind'], w['lane']), ('skills1', 'swe-fix', 'explore', 'build'))
+
+    def test_a_used_up_pool_with_too_few_tasks_stops_without_an_experiment(self):
+        lab_dir = self.lab([f't{i}' for i in range(4)])
+        x, _ = self.finish(lab_dir, 'scr', solved={'t0', 't1', 't2'})
+        self.assertEqual(x['screen_result']['stopped'], 'too few headroom tasks')
+        self.assertFalse((lab_dir / 'experiments' / 'skills1.json').exists())
+
+    def test_void_runs_are_not_headroom(self):
+        rows = [{'task': 'a', 'score': None}, {'task': 'b', 'score': 0.0, 'reward_valid': False},
+                {'task': 'c', 'score': 0.5}, {'task': 'd', 'score': 1.0}]
+        self.assertEqual(plan.headroom(rows), ['c'])
