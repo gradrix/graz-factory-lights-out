@@ -242,7 +242,7 @@ def complete(client, system, payload, phase, timeout=120, schema=None):
         'model': model,
         'messages': [{'role':'system','content':system}, {'role':'user','content':payload}],
         'temperature':0, 'max_tokens':4096, 'reasoning_effort':client.config.get('review_reasoning', 'medium'),
-        'thinking_budget_tokens':1024, 'chat_template_kwargs':{'enable_thinking':True},
+        'thinking_budget_tokens':1024, 'thinking_token_budget':1024, 'chat_template_kwargs':{'enable_thinking':True},
         'response_format':response_format}, timeout=timeout)
     try:
         return json.loads(response['choices'][0]['message']['content'])

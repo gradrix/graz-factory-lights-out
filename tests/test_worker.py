@@ -74,9 +74,10 @@ class WorkerTests(unittest.TestCase):
                     self.assertEqual(wire['max_tokens'], 4096)
                     self.assertEqual(wire['chat_template_kwargs'], {'enable_thinking': reasoning != 'none'})
                     if reasoning == 'medium':
-                        self.assertEqual(wire['thinking_budget_tokens'], 1024)
+                        self.assertEqual((wire['thinking_budget_tokens'], wire['thinking_token_budget']), (1024, 1024))
                     else:
                         self.assertNotIn('thinking_budget_tokens', wire)
+                        self.assertNotIn('thinking_token_budget', wire)
                     trace = [json.loads(line) for line in
                              (workspace.parent / 'attempts/1/trajectory.jsonl').read_text().splitlines()]
                     self.assertEqual(next(r['body'] for r in trace if r['event'] == 'request'), wire)

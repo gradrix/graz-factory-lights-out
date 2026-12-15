@@ -19,6 +19,7 @@ from .observe import redact
 from .review import SYSTEM as REVIEW_SYSTEM, load_files, review_scope, validate
 
 EXPLORER_BODY = {'temperature': 0, 'max_tokens': 6144, 'reasoning_effort': 'medium', 'thinking_budget_tokens': 3072,
+                 'thinking_token_budget': 3072,
                  'chat_template_kwargs': {'enable_thinking': True}}
 EXPLORER_REQUESTS, EXPLORER_COMMANDS, EXPLORER_SECONDS, COMMAND_SECONDS, COMMAND_CHARS = 7, 12, 780, 60, 16384
 OUTPUT_BYTES, HEAD = 16384, 3072
@@ -379,7 +380,7 @@ def final_message(response):
     content = message.get('content')
     if choice.get('finish_reason') != 'stop' or not isinstance(content, str) or len(content.encode()) > 16384:
         raise ValueError('Final text/length')
-    reasoning = message.get('reasoning_content') or ''
+    reasoning = message.get('reasoning_content') or message.get('reasoning') or ''  # llama.cpp's name, vLLM's
     if not isinstance(reasoning, str): raise ValueError('Reasoning type')
     return content, reasoning
 
@@ -453,7 +454,7 @@ class EnsembleReviewer:
     def ask(self, label, view, assignment, step, level=0):
         budget, max_tokens, seconds = step
         body = {'model': self.client.config['model'], 'temperature': 0, 'reasoning_effort': 'medium',
-                'chat_template_kwargs': {'enable_thinking': True}, 'thinking_budget_tokens': budget, 'max_tokens': max_tokens,
+                'chat_template_kwargs': {'enable_thinking': True}, 'thinking_budget_tokens': budget, 'thinking_token_budget': budget, 'max_tokens': max_tokens,
                 'messages': [{'role': 'system', 'content': POLICY}, {'role': 'user', 'content': view + '\n\nASSIGNMENT: ' + assignment}],
                 'response_format': {'type': 'json_object'}}
         if level: body.update(temperature=RETRY_TEMPERATURE, seed=level)
@@ -465,9 +466,13 @@ class EnsembleReviewer:
         facts['usage'] = response.get('usage') if isinstance(response, dict) else None
         try:
             content, reasoning = final_message(response)
-            tokens = self.client.request('/tokenize', {'content': reasoning}, timeout=30, max_response_bytes=RESPONSE_BYTES).get('tokens')
-            if not isinstance(tokens, list): raise ValueError('Metering response')
-            facts['reasoning_tokens'] = len(tokens)
+            counted = ((facts['usage'] or {}).get('completion_tokens_details') or {}).get('reasoning_tokens')
+            if isinstance(counted, int) and not isinstance(counted, bool) and counted >= 0:  # vLLM counts them itself
+                facts['reasoning_tokens'] = counted
+            else:  # llama.cpp: count the returned thinking
+                tokens = self.client.request('/tokenize', {'content': reasoning}, timeout=30, max_response_bytes=RESPONSE_BYTES).get('tokens')
+                if not isinstance(tokens, list): raise ValueError('Metering response')
+                facts['reasoning_tokens'] = len(tokens)
         except Exception as error:
             return 'invalid', None, {**facts, 'error_type': type(error).__name__, 'error': redact(str(error))[:2048]}
         if facts['reasoning_tokens'] >= budget: return 'exhausted', content, facts

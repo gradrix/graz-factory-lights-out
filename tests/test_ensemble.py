@@ -40,14 +40,16 @@ class Client:
     """Fake local model: explorers propose no commands; units answer per role from a table."""
     config = {'model': 'local'}
 
-    def __init__(self, answers, reasoning=100):
+    def __init__(self, answers, reasoning=100, vllm=False):
         self.answers = answers; self.reasoning = reasoning; self.roles = []; self.bodies = []; self.events = []
+        self.vllm = vllm  # vLLM: thinking under 'reasoning', counted in usage; its /tokenize takes another shape
 
     def observe(self, event, **facts):
         self.events.append(event)
 
     def request(self, path, body, timeout=300, max_response_bytes=None):
         if path == '/tokenize':
+            if self.vllm: raise AssertionError('vLLM counts thinking in usage; /tokenize is not asked')
             value = self.reasoning.get(self.roles[-1], 100) if isinstance(self.reasoning, dict) else self.reasoning
             if isinstance(value, list): value = value.pop(0)
             return {'tokens': [0] * value}
@@ -63,6 +65,12 @@ class Client:
         answer = self.answers.get(role, self.answers.get(role.split('-')[0]))
         if isinstance(answer, list): answer = answer.pop(0) if len(answer) > 1 else answer[0]
         if callable(answer): answer = answer(text)
+        if self.vllm:
+            value = self.reasoning.get(role.split('-')[0], 100) if isinstance(self.reasoning, dict) else self.reasoning
+            if isinstance(value, list): value = value.pop(0)
+            return {'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': json.dumps(answer),
+                                                                       'reasoning': 'r'}}],
+                    'usage': {'completion_tokens_details': {'reasoning_tokens': value}}}
         return {'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': json.dumps(answer),
                                                                    'reasoning_content': 'r'}}], 'usage': {}}
 
@@ -127,6 +135,14 @@ class EnsembleTests(unittest.TestCase):
         self.assertIn('README example works.', finding['repair'])
         validate(result, {'README.md': 'example\n'})
 
+    def test_under_vllm_thinking_is_counted_from_usage_and_an_exhausted_role_still_climbs(self):
+        client = Client({'audit': audit_answer, 'prosecutor': wire()}, {'audit': 100, 'prosecutor': [8192, 24576, 65536]},
+                        vllm=True)
+        reviewer = e.EnsembleReviewer(client, Sandbox(), Path(self.tmp.name) / 'evidence')
+        with self.assertRaises(e.EnsembleIncomplete):
+            reviewer.review(self.workspace, OBJECTIVE)
+        self.assertEqual([b['thinking_token_budget'] for b in client.bodies if 'tools' not in b][-3:], [8192, 24576, 65536])
+
     def test_exhausted_role_climbs_the_ladder_then_fails_closed(self):
         reviewer, client = self.review({'audit': audit_answer, 'prosecutor': wire()},
                                        reasoning={'audit': 100, 'prosecutor': [8192, 24576, 65536]})
@@ -134,6 +150,7 @@ class EnsembleTests(unittest.TestCase):
             reviewer.review(self.workspace, OBJECTIVE)
         budgets = [b['thinking_budget_tokens'] for b in client.bodies if 'tools' not in b][-3:]
         self.assertEqual(budgets, [8192, 24576, 65536])
+        self.assertEqual([b['thinking_token_budget'] for b in client.bodies if 'tools' not in b][-3:], budgets)  # vLLM's name
         self.assertEqual(client.bodies[-1]['max_tokens'], 69632)
         sampling = [(b['temperature'], b.get('seed')) for b in client.bodies if 'tools' not in b][-3:]
         self.assertEqual(sampling, [(0, None), (0.6, 1), (0.6, 2)])  # escalations cannot replay a greedy loop

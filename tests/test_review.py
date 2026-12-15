@@ -119,7 +119,7 @@ class ReviewTests(unittest.TestCase):
             observe = staticmethod(lambda *a, **kw: None)
             config = {'model':'local'}
             def request(inner, path, body, timeout):
-                self.assertEqual(body['thinking_budget_tokens'], 1024)
+                self.assertEqual((body['thinking_budget_tokens'], body['thinking_token_budget']), (1024, 1024))
                 self.assertEqual(body['max_tokens'], 4096)
                 self.assertTrue(body['chat_template_kwargs']['enable_thinking'])
                 self.assertEqual(timeout, 600)  # real-repository review payloads

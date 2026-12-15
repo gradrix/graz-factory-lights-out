@@ -56,6 +56,7 @@ ops/models/vllm_serve.sh down
   Reasoning levels depend on the chat template (Qwen4 accepts `low`, `high`, `xhigh`, not `medium`): set
   `"reasoning"` for the worker and `"review_reasoning"` for the reviewer (default `medium`; the opt-in ensemble
   reviewer still sends `medium`).
+- Factory requests under vLLM (2026-12-15): vLLM ignores llama.cpp's `thinking_budget_tokens` (1544 thinking tokens against a cap of 16) and reads `thinking_token_budget`, so the worker, mini worker, reviewer and ensemble send both; `reasoning_effort` reaches the Qwen4 template as before ("Reasoning effort is set to xhigh"). vLLM returns thinking as `reasoning` (llama.cpp: `reasoning_content`) and reads it back in the next request; the ensemble reviewer counts thinking from `usage.completion_tokens_details.reasoning_tokens` (vLLM's `/tokenize` takes `prompt`, not `content`). `gflo/documents.py` keeps its pinned request shape (`tests/test_reference_catalog_protocol.py`), so its 512-token cap does not apply under vLLM.
 
 ## Role benchmark (since 2026-12-08)
 

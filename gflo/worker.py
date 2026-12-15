@@ -201,7 +201,8 @@ class ModelWorker:
             # factory's coder since 2026-12-14, with `max_tokens` raised so the thinking leaves room for the tool call)
             budget = self.config.get('thinking_budget', 1024)
             if reasoning != 'none' and budget:
-                body['thinking_budget_tokens'] = budget
+                # llama.cpp's name and vLLM's (vLLM ignores the first: 1544 thinking tokens against a cap of 16, 2026-12-15)
+                body.update(thinking_budget_tokens=budget, thinking_token_budget=budget)
             # Never silently condense or discard instructions. Oversized requests fail visibly.
             record({'event': 'request', 'turn': turn, 'body': body})
             logging.info('Attempt %s, model turn %s/%s', attempt, turn, max_turns)

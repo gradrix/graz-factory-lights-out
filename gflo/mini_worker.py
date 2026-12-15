@@ -91,7 +91,7 @@ def model_kwargs(config):
     reasoning = config.get('reasoning', 'none')
     extra = {'chat_template_kwargs': {'enable_thinking': reasoning != 'none'}}
     if reasoning != 'none':
-        extra['thinking_budget_tokens'] = 1024
+        extra.update(thinking_budget_tokens=1024, thinking_token_budget=1024)  # llama.cpp's name and vLLM's
     key = Path(config['api_key_file']).expanduser().read_text().strip() if config.get('api_key_file') else 'local'
     return {'api_base': config['endpoint'].rstrip('/') + '/v1', 'api_key': key, 'temperature': 0,
             'max_tokens': 4096, 'reasoning_effort': reasoning, 'extra_body': extra}

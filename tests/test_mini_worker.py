@@ -109,7 +109,8 @@ class MiniWorkerTests(unittest.TestCase):
     def test_reasoning_settings_match_the_gflo_worker(self):
         kwargs = model_kwargs(self.config)
         self.assertEqual(kwargs['reasoning_effort'], 'medium')
-        self.assertEqual(kwargs['extra_body'], {'chat_template_kwargs': {'enable_thinking': True}, 'thinking_budget_tokens': 1024})
+        self.assertEqual(kwargs['extra_body'], {'chat_template_kwargs': {'enable_thinking': True}, 'thinking_budget_tokens': 1024,
+                                                 'thinking_token_budget': 1024})
         self.assertEqual(model_kwargs({'endpoint': 'http://127.0.0.1:1/'})['extra_body'], {'chat_template_kwargs': {'enable_thinking': False}})
         key = self.workspace.parent / 'key'
         key.write_text('secret\n')  # the served model requires the configured key, as for the gflo worker
