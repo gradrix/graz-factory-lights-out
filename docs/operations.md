@@ -42,13 +42,18 @@ ops/models/vllm_serve.sh down
   slower in a public comparison).
 - Image jobs and vLLM take turns: vLLM holds 93% of the VRAM, an image job (`ops/image`, a `media` lease) needs it.
   `gflo-vllm-guard` (`ops/gpu/vllm_guard.py`, a transient user unit from a copy in `~/.local/share/gflo-vllm`, started
-  at boot by crontab) stops the container when a media lease holds the GPU and queues an `interactive` LLM lease of
+  at boot by crontab) stops the container when a media lease holds the GPU (once vLLM runs no request, at most 10 min
+  after the grant) and queues an `interactive` LLM lease of
   its own, so it is next once the image job releases; granted, it starts vLLM, waits until `/v1/models` answers and
   releases. Every model caller waits its GPU turn, so none meets a server that is starting. The image's lease hook
-  (`ops/gpu/media_hook.py`) starts the image only once the server stopped answering (180 s at most, else the grant is
+  (`ops/gpu/media_hook.py`) starts the image only once the server stopped answering (720 s at most, else the grant is
   given back). It starts only a container it stopped (marker `~/.local/state/gflo-vllm/guard-stopped`), so a
   deliberate `docker stop gflo-vllm` stays stopped. vLLM's sleep mode would be faster, but its endpoints need dev mode,
   whose admin routes the API key does not cover. Log: `journalctl --user -u gflo-vllm-guard`.
+  Parallel trials: the lab relay (`ops/gpu/relay.py`) gives its GPU turn away only after every call it has in flight
+  ended (first live switch, 2026-12-15: a safe point while another trial's call still generated handed the GPU over and
+  that call was cut when vLLM stopped; the trial went on). Measured then: image request to vLLM stopped 20 s, image
+  made in 55 s, vLLM answering again 2 min after.
 - Metrics: vLLM's `/metrics` (`vllm:*`); the rig's collector (home-lab `ansible/files/rig/gflo-metrics.sh`) maps them
   onto the `gflo_llm_*` names of the Grafana dashboard "Factory" (tokens per second, cache, drafts, running and waiting
   requests, preemptions, KV use).

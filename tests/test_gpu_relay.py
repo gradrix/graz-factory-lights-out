@@ -150,6 +150,38 @@ class KvRoom(RelayTest):
         entries = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual(sorted(e['kv_wait_s'] > 0.3 for e in entries), [False, True])
 
+    def test_a_call_gives_the_gpu_away_only_after_the_calls_in_flight_end(self):
+        safe_at, slow_done = [], []
+        due = mock.patch.object(relay.Relay, 'due', lambda r: True)
+        timed = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: safe_at.append(time.monotonic()) or 0.0)
+        for p in (due, timed):
+            p.start()
+            self.addCleanup(p.stop)
+
+        def slow():
+            self.post({'model': 'm', 'messages': [], 'delay': 0.8})
+            slow_done.append(time.monotonic())
+        first = threading.Thread(target=slow)
+        first.start()
+        time.sleep(0.3)  # the slow call is on the GPU now
+        self.post({'model': 'm', 'messages': []})
+        first.join()
+        self.assertEqual(len(safe_at), 2)
+        self.assertGreaterEqual(safe_at[1], slow_done[0] - 0.05, 'the second safe point waited for the first call')
+
+    def test_calls_run_side_by_side_while_nobody_waits(self):
+        safe_at, slow_done = [], []
+        timed = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: safe_at.append(time.monotonic()) or 0.0)
+        timed.start()
+        self.addCleanup(timed.stop)
+        first = threading.Thread(target=lambda: (self.post({'model': 'm', 'messages': [], 'delay': 0.8}),
+                                                 slow_done.append(time.monotonic())))
+        first.start()
+        time.sleep(0.3)
+        self.post({'model': 'm', 'messages': []})
+        first.join()
+        self.assertLess(safe_at[1], slow_done[0])
+
     def test_the_room_check_is_off_by_default(self):
         self.assertEqual(relay.KV_BUDGET, 0)
         self.assertEqual(relay.Relay('http://127.0.0.1:1', 'ROUTER', 'CLIENT', self.log).admit(10 ** 9), 0.0)

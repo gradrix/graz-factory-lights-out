@@ -8,7 +8,7 @@ sees a media lease holding the GPU and starts it again afterwards; this hook wai
 (connection refused) before the image starts. Any other kind: nothing.
 Exit 0: the VRAM is free (or the kind needs none); 1: the server still answers after the wait (is the guard running?),
 so the lease gives the grant back: an image must not start on a full GPU.
-Environment: GFLO_ROUTER_URL (default http://127.0.0.1:18000), GFLO_MODEL_WAIT_S (default 180).
+Environment: GFLO_ROUTER_URL (default http://127.0.0.1:18000), GFLO_MODEL_WAIT_S (default 720: the guard waits up to 10 min for vLLM's running requests, then stops it).
 """
 import os
 import sys
@@ -43,7 +43,7 @@ def main(argv=None):
     if (argv[0] if argv else '') != 'media':
         return 0
     url = os.environ.get('GFLO_ROUTER_URL', 'http://127.0.0.1:18000').rstrip('/')
-    wait_s = float(os.environ.get('GFLO_MODEL_WAIT_S', '180'))
+    wait_s = float(os.environ.get('GFLO_MODEL_WAIT_S', '720'))
     if wait_free(url, wait_s):
         return 0
     print(f'media_hook: the model server at {url} still answers after {wait_s:g} s; is gflo-vllm-guard running?',

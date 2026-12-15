@@ -6,7 +6,8 @@ an image job (ops/image: a `media` lease, ops/gpu/lease.py) needs that memory. v
 but its /sleep and /wake_up endpoints need the server's dev mode, whose admin routes the API key does not cover (any
 local account could call them). So this guard stops and starts the container instead:
 
-- a media lease holds the GPU while vLLM runs: stop the container; the image hook (ops/gpu/media_hook.py) starts the
+- a media lease holds the GPU while vLLM runs: once vLLM runs no request (its `vllm:num_requests_running`; at most
+  DRAIN_MAX_S), stop the container; the image hook (ops/gpu/media_hook.py) starts the
   image only once the server no longer answers;
 - at once queue an `interactive` LLM lease of its own, next in line: it is granted as soon as the image job releases,
   ahead of the factory and lab calls that wait too;
@@ -34,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lease  # noqa: E402
 
 POLL_S = 2
+DRAIN_MAX_S = 600  # wait this long at most for the requests vLLM still runs before stopping it
 RETRY_S = 300  # after a start that never answered
 
 
@@ -56,6 +58,18 @@ class Docker:
         subprocess.run(['docker', 'start', self.name], check=True, capture_output=True)
 
 
+def running_requests(url, key_file):
+    """Requests vLLM is generating now (its /metrics), or None when it cannot be asked."""
+    try:
+        key = Path(key_file).read_text().strip()
+        request = urllib.request.Request(url + '/metrics', headers={'Authorization': f'Bearer {key}'})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            text = response.read().decode()
+    except (OSError, urllib.error.URLError):
+        return None
+    return sum(float(line.rsplit(' ', 1)[1]) for line in text.splitlines() if line.startswith('vllm:num_requests_running'))
+
+
 def answers(url, key_file):
     """True once the server serves its model list (200)."""
     try:
@@ -68,8 +82,10 @@ def answers(url, key_file):
 
 
 class Guard:
-    def __init__(self, gpu, docker, ready, marker, start_s=900, clock=time.monotonic, sleep=time.sleep, say=log):
-        self.gpu, self.docker, self.ready, self.marker = gpu, docker, ready, Path(marker)
+    def __init__(self, gpu, docker, ready, marker, start_s=900, clock=time.monotonic, sleep=time.sleep, say=log,
+                 busy=lambda: 0):
+        self.gpu, self.docker, self.ready, self.marker, self.busy = gpu, docker, ready, Path(marker), busy
+        self.drain_since = None
         self.start_s, self.clock, self.sleep, self.say = start_s, clock, sleep, say
         self.pending = None  # our queued lease
         self.retry_at = 0.0
@@ -82,6 +98,12 @@ class Guard:
         """One poll: stop vLLM under a media lease; start it again (under our own lease) once that has ended."""
         running = self.docker.running()
         if running and self.media_holds():
+            # a call still generating finishes first (the relay gives the GPU away only after its calls end; this
+            # covers any other caller)
+            self.drain_since = self.drain_since or self.clock()
+            if (self.busy() or 0) > 0 and self.clock() - self.drain_since < DRAIN_MAX_S:
+                return
+            self.drain_since = None
             self.marker.parent.mkdir(parents=True, exist_ok=True)
             self.marker.touch()  # first, so a crash between the two still brings vLLM back
             self.docker.stop()
@@ -122,7 +144,8 @@ def main():
     key = os.environ.get('GFLO_ROUTER_KEY_FILE') or home / '.local/state/gflo-router/api-key'
     guard = Guard(lease.Gpu(os.environ.get('GPU_LEASE_DIR') or home / '.local/state/gpu-lease'),
                   Docker(os.environ.get('GFLO_VLLM_CONTAINER', 'gflo-vllm')), lambda: answers(url, key),
-                  state / 'guard-stopped', start_s=float(os.environ.get('GFLO_VLLM_START_S', '900')))
+                  state / 'guard-stopped', start_s=float(os.environ.get('GFLO_VLLM_START_S', '900')),
+                  busy=lambda: running_requests(url, key))
     log('watching the GPU lease')
     while True:
         try:

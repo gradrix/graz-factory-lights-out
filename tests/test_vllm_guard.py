@@ -92,6 +92,24 @@ class GuardTests(unittest.TestCase):
         self.gpu.release(image)
         self.assertFalse(self.gpu.try_grant(factory), 'the guard (interactive, older) is first')
 
+    def test_vllm_stops_only_once_its_running_requests_end(self):
+        busy = [2]
+        self.guard.busy = lambda: busy[0]
+        self.hold('image', 'media')
+        self.guard.step()
+        self.assertEqual(self.docker.calls, [], 'a request still generates')
+        busy[0] = 0
+        self.guard.step()
+        self.assertEqual(self.docker.calls, ['stop'])
+
+    def test_a_request_that_never_ends_holds_the_image_job_at_most_drain_max(self):
+        self.guard.busy = lambda: 1
+        self.hold('image', 'media')
+        self.guard.step()
+        self.clock.now += vllm_guard.DRAIN_MAX_S
+        self.guard.step()
+        self.assertEqual(self.docker.calls, ['stop'])
+
     def test_a_vllm_stopped_by_hand_stays_stopped(self):
         self.docker.is_running = False
         self.guard.step()

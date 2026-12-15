@@ -41,6 +41,9 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from gflo import gpu_turn  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lease  # noqa: E402
+
 TIMEOUT_S = 1800  # one model call; a long reasoning turn on the rig takes minutes, not half an hour
 HOLD_AFTER_S = 10  # a streamed call still waiting for the GPU after this gets its response headers and keep-alives
 KEEPALIVE_S = 15  # an SSE comment line this often while it waits: clients ignore it, their request timers do not fire
@@ -91,9 +94,23 @@ class Relay:
         # Calls on the GPU now. Parallel trials of one cell share this relay (2026-12-15): the lease is marked idle only
         # when the last of them ends, never while another call still generates.
         self.in_flight = 0
+        # A new call gives the GPU away (its safe point) only once the calls on it have ended: with parallel trials a
+        # safe point while another call still generated handed the GPU to an image job, and the vLLM guard stopped
+        # the server under that call (2026-12-15, a stream cut mid-answer).
+        self.drained = threading.Condition(self.turn)
         self.room = threading.Condition()
         self.reserved = 0  # estimated KV tokens of the calls admitted and not yet done
         self.write = threading.Lock()
+
+    def due(self):
+        """This cell's lease must give way (a stricter request waits, or its slice is used up): ops/gpu/lease.py."""
+        lid = os.environ.get('GPU_LEASE_ID')
+        if not lid:
+            return False
+        try:
+            return lease.Gpu(os.environ.get('GPU_LEASE_DIR') or Path.home() / '.local/state/gpu-lease').should_yield(lid)
+        except Exception:  # an unreadable lease must not stop the calls; the safe point decides as before
+            return False
 
     def admit(self, tokens):
         """Wait until the calls in flight leave room for TOKENS in the KV pool; returns the seconds waited."""
@@ -216,6 +233,7 @@ def handler_for(relay):
             relay.release(self.kv_tokens)
             with relay.turn:
                 relay.in_flight -= 1
+                relay.drained.notify_all()
                 if relay.in_flight == 0:
                     gpu_turn.step_aside()
             if body is not None:
@@ -232,7 +250,11 @@ def handler_for(relay):
 
             def turn():
                 with relay.turn:
-                    result['waited'] = gpu_turn.safe_point()
+                    drain = time.monotonic()
+                    while relay.in_flight and relay.due():  # let the calls on the GPU finish before giving it away
+                        relay.drained.wait(1)
+                    drain = time.monotonic() - drain
+                    result['waited'] = gpu_turn.safe_point() + (drain if drain >= 1 else 0.0)
                 # room in the KV pool: counted with the GPU wait (it is not the agent's own time either)
                 self.kv_waited = relay.admit(self.kv_tokens)
                 result['waited'] += self.kv_waited
