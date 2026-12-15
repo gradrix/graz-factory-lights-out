@@ -36,7 +36,7 @@ def filler(tokens, rng):
 def call(model, messages, gen):
     body = json.dumps({'model': model, 'messages': messages, 'max_tokens': gen, 'ignore_eos': True, 'stream': True,
                        'stream_options': {'include_usage': True}, 'temperature': 1,
-                       'chat_template_kwargs': {'enable_thinking': False}}).encode()
+                       'chat_template_kwargs': {'enable_thinking': False}, 'reasoning_effort': 'none'}).encode()
     req = urllib.request.Request(f'{ROUTER}/v1/chat/completions', data=body, headers={
         'Authorization': f'Bearer {KEY}', 'Content-Type': 'application/json'})
     start = time.time()
