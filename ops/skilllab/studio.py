@@ -367,8 +367,9 @@ def benchmarked(lab):
             if name != arm or '-screen-' in d.name:
                 continue
             experiment = d.name.rsplit(f'-{arm}', 1)[0]
-            mine = lab_mod._read_rows([d / 'rows.jsonl'])
-            base = lab_mod._read_rows([d.parent / f'{experiment}-none' / 'rows.jsonl'])
+            # a running cell has no rows.jsonl yet (2026-12-15: Studio failed to load while sflo-open's cell ran)
+            mine = lab_mod._read_rows([p for p in [d / 'rows.jsonl'] if p.exists()])
+            base = lab_mod._read_rows([p for p in [d.parent / f'{experiment}-none' / 'rows.jsonl'] if p.exists()])
             if mine and base:
                 verdicts.append({'experiment': experiment, 'verdict': lab_mod.compare(mine + base, arm)['verdict'], 'runs': len(mine)})
         out.append({'arm': arm, 'skills': len(dirs), 'words': words, 'source': info.get('url'),

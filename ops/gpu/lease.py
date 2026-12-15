@@ -257,7 +257,8 @@ class Gpu:
                 else:
                     holder['ts'] = self.clock()
                     holder.pop('used', None)
-                holder.pop('idle')
+                # it stays parked (keeps its idle mark) until its next safe point asks again: granted back while it
+                # still ran tests on the CPU, it held an unused GPU while others waited (2026-12-15: 6.6 min)
                 holder.pop('loan', None)
                 holder['seen'] = self.clock()
                 state['waiting'].append(holder)

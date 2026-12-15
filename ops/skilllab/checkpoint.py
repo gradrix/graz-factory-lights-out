@@ -40,7 +40,8 @@ def problems(lab_dir=None, running=None, free_gb=None, now=None):
     for c in view.cells(lab):
         d = lab / 'runs' / c['cell']
         log = d / 'harbor.log'
-        changed = log.stat().st_mtime if log.exists() else 0
+        # a cell that has just started has no log yet: count from its cell.json (2026-12-15: "499258 h")
+        changed = log.stat().st_mtime if log.exists() else (d / 'cell.json').stat().st_mtime
         if (d / 'done').is_dir():
             newest_done = max([newest_done] + [p.stat().st_mtime for p in (d / 'done').iterdir()])
         if str(d) in running and now - changed > STALL_H * 3600:

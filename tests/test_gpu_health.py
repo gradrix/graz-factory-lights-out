@@ -60,9 +60,17 @@ class Health(unittest.TestCase):
             report = watch.observe(state, report, metrics, t, t, 'boot')
         self.assertEqual(report['seconds'], 270)
         self.assertFalse(report['alarm'])
+        state['waiting'][0]['cls'] = 'factory'
         alarm = watch.observe(state, report, {}, 1830, 1830, 'boot')['alarm']
         self.assertIn('30 minutes', alarm)
         self.assertIn('stale', alarm)
+
+    def test_batch_work_taking_turns_warns_only_after_three_hours(self):
+        busy = {'gflo_gpu{field="utilization_percent"}': 90}
+        holder = dict(id='job', cls='batch', name='first', ts=0)
+        state = dict(holder=holder, waiting=[dict(holder, id='other', name='second', ts=0)])
+        self.assertFalse(watch.observe(state, {}, busy, 1830, 1830, 'boot')['alarm'])
+        self.assertIn('3 hours', watch.observe(state, {}, busy, 3 * 3600 + 5, 3 * 3600 + 5, 'boot')['alarm'])
 
     def test_recovery_resets_missing_telemetry_debounce(self):
         with tempfile.TemporaryDirectory() as tmp:

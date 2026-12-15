@@ -100,3 +100,13 @@ class BenchmarkedTest(unittest.TestCase):
         self.assertEqual(out['matt']['commit'], '9169c92')
         self.assertEqual(out['sflo-open']['skills'], 5)
         self.assertEqual(out['matt']['results'], [])
+
+    def test_a_running_cell_without_rows_yet_does_not_break_studio(self):
+        from ops.skilllab.studio import benchmarked
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cell = Path(tmp.name) / 'runs' / 'search24-search-sflo-open'
+        cell.mkdir(parents=True)
+        (cell / 'cell.json').write_text('{"arm": "sflo-open"}')
+        out = {s['arm']: s for s in benchmarked(Path(tmp.name))}
+        self.assertIn('sflo-open', out)

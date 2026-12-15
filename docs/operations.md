@@ -688,7 +688,7 @@ PATH after migration. No GPU device path or WSL command is required by the sched
 
 The controller samples every 30 seconds. Amber means runnable demand, GPU below 10% and unchanged observed
 decode, prompt and output counters. Five minutes with the same quiet holder and phase raises a warning.
-A runnable wait of 30 minutes raises a separate warning. Missing utilization or a sample gap over 90 seconds
+A runnable wait of 30 minutes raises a separate warning for image and factory work; batch work (skills lab, replays) takes turns by design and warns only after 3 hours (2026-12-15: eight pings a night for lab cells taking turns). A job whose GPU a stricter request took while it worked on the CPU stays parked until its next safe point, as a lender does: until 2026-12-15 it was granted back at once and held an unused GPU while others waited (6.6 min seen). Missing utilization or a sample gap over 90 seconds
 invalidates continuity. Five minutes of monitor failures or missing readings also notifies the owner.
 Check `systemctl --user status gflo-gpu-monitor.timer` and `journalctl --user -u gflo-gpu-monitor` on the
 controller. On the rig inspect `gpu-lease status`, `~/.local/state/gpu-lease/events.jsonl` (one 2 MB rotation)

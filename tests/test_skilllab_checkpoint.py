@@ -52,6 +52,11 @@ class Checkpoint(unittest.TestCase):
         lab, d = lab_with_cell([{'task': 'a', 'score': 1.0}], age_h=5)
         self.assertIn('stalled', keys(checkpoint.problems(lab, running=[str(d)], free_gb=500)))
 
+    def test_a_cell_that_just_started_has_no_log_yet_and_is_not_stalled(self):
+        lab, d = lab_with_cell([])
+        (d / 'harbor.log').unlink()
+        self.assertEqual(checkpoint.problems(lab, running=[str(d)], free_gb=500), [])
+
     def test_an_abandoned_cell_that_no_runner_is_working_on_is_not_stalled(self):
         lab, d = lab_with_cell([{'task': 'a', 'score': 1.0}], age_h=5)
         self.assertEqual(checkpoint.problems(lab, running=[], free_gb=500), [])

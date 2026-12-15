@@ -275,9 +275,14 @@ class Idle(Lease):
         self.assertTrue(gpu.try_grant(factory))
         state = gpu.status()
         self.assertEqual((state['holder']['id'], [w['id'] for w in state['waiting']]), (factory, [job]))
-        self.assertNotIn('idle', state['waiting'][0])
+        self.assertIn('idle', state['waiting'][0])  # still on the CPU: parked
         self.assertFalse(gpu.try_grant(job))
         gpu.release(factory)
+        self.assertFalse(gpu.try_grant(job))  # not handed a GPU it is not using (2026-12-15: 6.6 min unused)
+        other = gpu.request('queue:b', 'batch', pid=3)
+        self.assertTrue(gpu.try_grant(other))  # a job that wants the GPU goes past the parked one
+        gpu.release(other)
+        gpu.idle(job, on=False)  # its next model call
         self.assertTrue(gpu.try_grant(job))
 
     def test_a_busy_holder_or_an_equal_request_within_the_slice_is_not_interrupted(self):
