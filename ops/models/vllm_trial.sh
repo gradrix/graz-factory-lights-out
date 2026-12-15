@@ -13,7 +13,7 @@ IMG=vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd61
 MODEL_DIR=$HOME/llm-models/qwen4-35b-nvfp4
 KEYF=$HOME/.local/state/gflo-router/api-key
 OUT=$HOME/vllm-trial/$(date +%Y%m%d-%H%M)
-GMU=${VLLM_GMU:-0.95}
+GMU=${VLLM_GMU:-0.93}
 mkdir -p "$OUT" "$HOME/.cache/vllm-trial"
 log() { echo "$(date +%T) $*" | tee -a "$OUT/trial.log"; }
 smi() { /usr/lib/wsl/lib/nvidia-smi --query-gpu=memory.used,power.draw --format=csv,noheader; }
@@ -50,9 +50,11 @@ start_vllm() {  # $1 config name
   # Settings: the vLLM recipe for Qwen4-35B-A3B (prefix caching, NVFP4 KV cache with an FP8 indexer cache, qwen4 tool
   # and reasoning parsers, MTP) with the single-RTX-5090 values from discuss.vllm.ai/t/3281 (ModelOpt mixed NVFP4,
   # fixed KV pool, BF16 SSM state, watermark 0.05); context 262144 as the router; at most 8 sequences (lab + factory);
-  # 8192-token prefill chunks for few long prompts; memory share 0.95 (WSL keeps some VRAM for Windows).
+  # 8192-token prefill chunks for few long prompts; memory share 0.93: under WSL CUDA sees 29.98 of 31.82 GiB free
+  # with nothing loaded (0.95 failed at start, 2026-12-15). The Python frontend: the Rust one (VLLM_USE_RUST_FRONTEND)
+  # ignores --enable-auto-tool-choice, and Pi needs tool calls.
   docker run -d --name gflo-vllm-trial --gpus all --ipc=host --ulimit memlock=-1:-1 -p 127.0.0.1:18000:8000 \
-    --env-file "$OUT/env" -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 -e VLLM_USE_RUST_FRONTEND=1 \
+    --env-file "$OUT/env" -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 \
     -e VLLM_ENGINE_READY_TIMEOUT_S=3600 \
     -v "$MODEL_DIR:/model:ro" -v "$HOME/.cache/vllm-trial:/root/.cache" "$IMG" \
     --model /model --served-model-name qwen4-35b --host 0.0.0.0 --port 8000 --trust-remote-code \
