@@ -9,8 +9,10 @@
 # long-context, overflow and Pi checks. Results in ~/vllm-trial/<time>/.
 set -u
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
-IMG=vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286  # tag qwen4, 2026-12-04
-MODEL_DIR=$HOME/llm-models/qwen4-35b-nvfp4
+# tag qwen4 (2026-12-04) cannot load this build: its MXFP8 lm_head has weight scales that image does not know
+# (2026-12-15); nightly of 2026-12-15 by default, VLLM_IMAGE to try another.
+IMG=${VLLM_IMAGE:-vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2}
+MODEL_DIR=${VLLM_MODEL_DIR:-$HOME/llm-models/qwen4-35b-nvfp4}
 KEYF=$HOME/.local/state/gflo-router/api-key
 OUT=$HOME/vllm-trial/$(date +%Y%m%d-%H%M)
 GMU=${VLLM_GMU:-0.93}
