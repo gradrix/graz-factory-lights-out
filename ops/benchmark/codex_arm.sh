@@ -144,7 +144,7 @@ for r in $(seq 1 "$REPEATS"); do
   for c in $commits; do run_one "$c" "$r"; done
 done
 
-# Score on the rig with the current HEAD's code (git archive snapshot, as ops/rig_rolebench.sh does).
+# Score on the rig with the current HEAD's code (git archive snapshot).
 rev=$(git -C "$REPO" rev-parse --short HEAD)
 git -C "$REPO" archive --format=tar HEAD | ssh "$RIG" "mkdir -p ~/gflo-mm/$rev && tar -x -C ~/gflo-mm/$rev"
 ssh "$RIG" "mkdir -p ~/$OUT/patches"

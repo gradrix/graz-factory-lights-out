@@ -1,5 +1,7 @@
 # Local model profile
 
+**Historical.** Since 2026-12-15 the rig serves only qwen4 in vLLM; the llama.cpp runner, `ops/model.py` and the models below are gone. Current setup: [operations](operations.md), "Model server".
+
 Measured on MONSTER-GAMING-PC, September 30–October 2, 2026. These are retained experiment results, not a claim about the newest or universally best model.
 
 ## Installed default
@@ -15,7 +17,7 @@ Flash-Next GSQ-RCO Coder, the pruned ISTA-DASLab GGUF export, served by llama.cp
 
 Model revision: `5348543e0147355ac9cbcb031184a3546350988e`.
 Runtime revision: `25747b08e7a0f9a59a2089ce6b98d2229b76042a`.
-Image identity and launch flags: [ops/model.py](../ops/model.py).
+Image identity and launch flags: `ops/model.py` (removed 2026-12-15; git history has it).
 
 Verified GGUF SHA256 values:
 

@@ -7,7 +7,8 @@
   rolebench.py report OUT
 
 Design: docs/decisions/architecture/017-role-benchmark-design.md. Models are registry names (ops/models/registry.json)
-served by ops/serve.py; skills are arms of ops/skills/arms.json. Cells run grouped by model, so the router switches
+served on the rig (vLLM since 2026-12-15, ops/models/vllm_serve.sh; the llama.cpp router that switched between models
+is gone); skills are arms of ops/skills/arms.json. Cells run grouped by model, so the router switches
 once per model. BASE is a factory config holding endpoint, api_key_file and sandbox image; each cell overlays model,
 reasoning (the registry's level for that model, else BASE's), review_reasoning and skill_file.
 
@@ -102,7 +103,7 @@ def claim(out, registry, models, base, inputs=None):
     """Bind OUT to the code revision, the base config, each model's registry entry, the router image and role inputs."""
     code = code_revision()
     if code == 'unknown':
-        raise SystemExit('code revision unknown (no .git here): set GFLO_CODE to the snapshot commit, as ops/rig_rolebench.sh does')
+        raise SystemExit('code revision unknown (no .git here): set GFLO_CODE to the snapshot commit of a git archive')
     out.mkdir(parents=True, exist_ok=True)
     path = out / 'identity.json'
     identity = json.loads(path.read_text()) if path.exists() else {'code': code, 'image': registry['image'], 'base': base, 'models': {}}

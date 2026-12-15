@@ -7,8 +7,8 @@ mesh only. One worker thread:
   queued -> waiting_gpu -> generating -> uploading -> done          (failed / upload_failed end a job)
 
 `waiting_gpu`: an `interactive` lease of kind `media` (ops/gpu/lease.py). Interactive is the strictest class, so a
-benchmark gives way at its next safe point and a factory run waits; the lease hook (ops/gpu/router_unload.py) frees the
-router's VRAM first. The lease is held while the queued images are made, the pipeline is unloaded, the lease is released,
+benchmark gives way at its next safe point and a factory run waits; the lease hook (ops/gpu/media_hook.py) waits until the
+model server has left the GPU (ops/gpu/vllm_guard.py stops vLLM for it and starts it again afterwards). The lease is held while the queued images are made, the pipeline is unloaded, the lease is released,
 then the photos are uploaded (an Immich outage never holds the GPU). A lease that cannot be renewed stops the job.
 
 HTTP (all JSON except / and the image bytes):

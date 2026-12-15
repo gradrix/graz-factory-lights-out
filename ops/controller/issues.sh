@@ -812,7 +812,7 @@ handle() {  # REPO ISSUE_JSON
     log "$repo#$n waiting for the GPU lease"
   elif [ -n "$busy" ]; then
     busy=${busy#unleased }
-    YIELD=1  # the rig queue (ops/rig_queue.sh) hands the GPU over between models while a question waits
+    YIELD=1  # a benchmark under no lease: it is asked to give way while a question waits
     grep -qx queued <<<"$since" && return 0
     comment "$repo" "$n" queued "Got it. The GPU is busy with a benchmark right now (\`${busy%% *}\`); I'll answer here as soon as it is free." || true
     log "$repo#$n queued"; return 0

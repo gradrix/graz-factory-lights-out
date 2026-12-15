@@ -28,7 +28,8 @@ FINAL = {'accepted', 'exhausted', 'needs_input', 'cancelled'}  # gflo.overnight.
 
 
 def served_model(config):
-    """What the endpoint serves now: its model id plus the weights ops/model.py last started, when recorded."""
+    """What the endpoint serves now: its model id plus the weights profile, when one was recorded
+    (the single-model llama-server runner wrote it until 2026-12-15)."""
     config = json.loads(Path(config).read_text())
     key = Path(config['api_key_file']).expanduser().read_text().strip()
     request = urllib.request.Request(config['endpoint'].rstrip('/') + '/v1/models', headers={'Authorization': 'Bearer ' + key})

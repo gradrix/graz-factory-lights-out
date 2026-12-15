@@ -105,3 +105,7 @@ Asked: "SeedVR2 and the other frontier things for the 5090, NSFW first, custom n
 - No login: anyone on the mesh can generate. The mesh is the owner's own devices; a login is a later step if that changes.
 - The prompt and seed are not written to Immich metadata; the job log on the rig (`~/.local/state/gflo-image/data/jobs.jsonl`) keeps them.
 - WSL: a game or another GPU user outside the lease can still collide with an image (018, assumptions).
+
+## Update 2026-12-15: vLLM
+
+The model server is vLLM (one model, always resident, 93% of the VRAM); the llama.cpp router and `ops/gpu/router_unload.py` are gone. A media lease now makes the guard `ops/gpu/vllm_guard.py` stop the vLLM container; the hook `ops/gpu/media_hook.py` starts the image only once the server no longer answers. The guard queues an `interactive` LLM lease at once, so it is next when the image job releases, starts vLLM under it (about 3 min) and releases once vLLM answers; LLM callers wait their turn meanwhile. Sleep mode (faster) was not used: its endpoints need vLLM's dev mode, whose admin routes the API key does not cover. Operations: docs/operations.md, "Model server".

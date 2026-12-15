@@ -1,4 +1,4 @@
-"""The repeat comparison of the features gate and job 146 around it, run against good and bad fake results."""
+"""The repeat comparison of the features gate, run against good and bad fake results."""
 import json
 import os
 from pathlib import Path
@@ -76,58 +76,6 @@ if __name__ == '__main__':
     (out / 'features' / 'results.jsonl').write_text(''.join(json.dumps({'commit': t, 'arm': 'single', 'scored': True,
         'delivered': t in good, 'hidden_pass': t in good, 'false_accept': not config.get('review_model') and t == 'e'}) + '\\n' for t in tasks))
 '''
-
-
-@unittest.skipUnless(shutil.which('bash'), 'bash needed')
-class Job146(unittest.TestCase):
-    def run_job(self, router_log='', gpu=0, **extra):
-        with tempfile.TemporaryDirectory() as home:
-            home = Path(home)
-            code, bin_dir = home / 'code', home / 'bin'
-            (code / 'ops' / 'benchmark').mkdir(parents=True)
-            (code / 'ops' / 'models').mkdir()
-            bin_dir.mkdir()
-            for name in ('queue_lib.sh', 'gate_repeats.py'):
-                shutil.copy(ROOT / 'ops' / 'benchmark' / name, code / 'ops' / 'benchmark' / name)
-            shutil.copy(ROOT / 'ops' / 'models' / 'registry.json', code / 'ops' / 'models' / 'registry.json')
-            (code / 'ops' / 'benchmark' / 'gate.py').write_text(FAKE_GATE)
-            (home / 'rolebench').mkdir()
-            (home / 'rolebench' / 'base.json').write_text(json.dumps({'endpoint': 'http://127.0.0.1:1', 'model': 'unset'}))
-            (home / 'router.log').write_text(router_log)
-            (bin_dir / 'docker').write_text(f'#!/bin/sh\ncase $1 in exec) exit {gpu};; logs) cat {home}/router.log;; esac\n')
-            (bin_dir / 'sleep').write_text('#!/bin/sh\nexit 0\n')
-            for stub in ('docker', 'sleep'):
-                (bin_dir / stub).chmod(0o755)
-            (bin_dir / 'python3').symlink_to(shutil.which('python3') or shutil.which('python'))
-            job = home / '146.sh'
-            job.write_text((ROOT / 'ops/benchmark/jobs/u25/146-features-repeats.sh').read_text().replace('__CODE__', str(code)))
-            ran = home / 'ran'
-            ran.touch()
-            env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:{os.environ["PATH"]}', RAN=str(ran),
-                       GFLO_QUEUE=str(home / 'queue'), **extra)
-            done = subprocess.run(['bash', str(job)], env=env, capture_output=True, text=True, timeout=120)
-            return done.returncode, done.stdout + done.stderr, [json.loads(line) for line in ran.read_text().splitlines()]
-
-    def test_runs_alternate_and_only_the_reviewer_differs(self):
-        rc, log, ran = self.run_job()
-        self.assertEqual(rc, 0, log)
-        self.assertIn('"verdict": "adopt"', log)
-        self.assertEqual([name for name, _ in ran], ['self-1', 'mix-1', 'self-2', 'mix-2', 'self-3', 'mix-3'])
-        own, mixed = ran[0][1], ran[1][1]
-        self.assertEqual({k for k in set(own) | set(mixed) if own.get(k) != mixed.get(k)}, {'review_model', 'review_reasoning'})
-        registry = json.loads((ROOT / 'ops/models/registry.json').read_text())['models']
-        self.assertEqual(mixed['review_reasoning'], registry[mixed['review_model']].get('reasoning', 'medium'))
-
-    def test_a_crashed_short_or_cpu_run_fails_the_job(self):
-        self.assertNotEqual(self.run_job(CRASH='mix-2')[0], 0)
-        rc, log, _ = self.run_job(SHORT='self-3')
-        self.assertNotEqual(rc, 0, log)
-        self.assertIn('incomplete', log)
-        self.assertNotEqual(self.run_job(router_log='no usable GPU found\n')[0], 0)
-
-    def test_a_lost_gpu_stops_before_any_run(self):
-        rc, _, ran = self.run_job(gpu=1)
-        self.assertEqual((rc, ran), (90, []))
 
 
 if __name__ == '__main__':

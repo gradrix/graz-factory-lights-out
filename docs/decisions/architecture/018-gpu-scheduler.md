@@ -152,3 +152,7 @@ for a loan, and lending went only to the first waiter. A loan now goes to the fi
 that asked within the last 30 s (`ASKED_WITHIN_S`; waiters poll every 2 s). A waiter that never records asking
 (older code) or has gone silent can no longer hold the idle GPU back from the next one. The order of normal
 grants is unchanged.
+
+## Update 2026-12-15: vLLM
+
+The model server is vLLM (one model, always resident, 93% of the VRAM); the llama.cpp router and `ops/gpu/router_unload.py` are gone. A media lease now makes the guard `ops/gpu/vllm_guard.py` stop the vLLM container; the hook `ops/gpu/media_hook.py` starts the image only once the server no longer answers. The guard queues an `interactive` LLM lease at once, so it is next when the image job releases, starts vLLM under it (about 3 min) and releases once vLLM answers; LLM callers wait their turn meanwhile. Sleep mode (faster) was not used: its endpoints need vLLM's dev mode, whose admin routes the API key does not cover. Operations: docs/operations.md, "Model server".

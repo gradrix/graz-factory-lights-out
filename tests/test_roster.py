@@ -1,7 +1,6 @@
-"""Every roster candidate is registered, every registered model is on the roster, exclusions carry a reason, and the
-queue jobs take model lists from the registry instead of hand-copied names (unit 25 dig-deeper, 2026-12-10)."""
+"""Every roster candidate is registered, every registered model is on the roster, and exclusions carry a reason
+(unit 25 dig-deeper, 2026-12-10; since 2026-12-15 only qwen4 in vLLM is registered)."""
 import json
-import re
 import unittest
 from pathlib import Path
 
@@ -20,12 +19,6 @@ class Roster(unittest.TestCase):
         for name, reason in self.roster['excluded'].items():
             self.assertNotIn(name, self.registry)
             self.assertGreater(len(reason.strip()), 10, name)
-
-    def test_jobs_name_only_registered_models(self):
-        names = set(self.registry) | set(self.roster['excluded'])
-        for job in (ROOT / 'ops/benchmark/jobs').rglob('*.sh'):
-            for token in re.findall(r'\b(?:qwen|gpt-oss|gemma|nemotron|seed-oss|devstral|inkling|haru|flash)[a-z0-9.]*-[a-z0-9.-]*[a-z0-9]', job.read_text()):
-                self.assertIn(token, names, f'{job.name}: {token}')
 
 
 if __name__ == '__main__':

@@ -54,9 +54,8 @@ def registry():
     models = json.loads((HERE.parent/'models/registry.json').read_text())['models']
     result = []
     for name, spec in models.items():
-        files = [Path.home()/'llm-models'/f for f in spec['files']]
-        ready = all(f.is_file() for f in files) and [f.stat().st_size for f in files] == spec['sizes']
-        result.append(dict(name=name, available=ready))
+        # a vLLM model is one folder under ~/llm-models (its config.json there once the download finished)
+        result.append(dict(name=name, available=(Path.home()/'llm-models'/spec['dir']/'config.json').is_file()))
     for name in os.getenv('STUDIO_CLAUDE_MODELS', 'claude-sonnet-4-5').split(','):
         if name.startswith('claude-'):
             result.append(dict(name=name, available=bool(os.getenv('SKILLS_GATEWAY') and os.getenv('SKILLS_GATEWAY_TOKEN'))))

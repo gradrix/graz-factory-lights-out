@@ -2,9 +2,11 @@
 # qwen4-35b in vLLM on the rig (2026-12-15, docs/operations.md "vLLM"): the model server in place of the llama.cpp
 # router, same port (127.0.0.1:18000) and key. Served as qwen4-35b-nvfp4 (the lab's name: results of this
 # quantization stay apart from the llama.cpp GGUF ones) and as qwen4-35b (the factory's name, unchanged).
-# Settings and their measurements: ops/models/vllm_trial.sh and the trial table in docs/operations.md.
+# Settings and their measurements: the trial table in docs/operations.md.
 #   vllm_serve.sh up      create the container gflo-vllm (restarts with Docker) and wait until it answers
 #   vllm_serve.sh down    remove it
+#   vllm_serve.sh guard   (re)start gflo-vllm-guard (ops/gpu/vllm_guard.py): stops vLLM while an image job holds the
+#                         GPU and starts it again afterwards; runs from a copy in ~/.local/share/gflo-vllm, started at boot
 set -u
 IMG=${VLLM_IMAGE:-vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2}  # nightly 2026-12-15
 MODEL_DIR=${VLLM_MODEL_DIR:-$HOME/llm-models/qwen4-35b-nvfp4}   # local-inference-lab NVFP4, commit 79ff2f5
@@ -38,8 +40,22 @@ up() {
   echo "$NAME ready after $((SECONDS - began)) s"
 }
 
+guard() {
+  local here dest=$HOME/.local/share/gflo-vllm
+  here=$(cd "$(dirname "$0")/../gpu" && pwd)
+  mkdir -p "$dest" && cp "$here/vllm_guard.py" "$here/lease.py" "$dest/"
+  # a transient user unit (like gflo-flow): no systemctl daemon-reload, which would cut containers off the GPU
+  systemctl --user stop gflo-vllm-guard 2> /dev/null; systemctl --user reset-failed gflo-vllm-guard 2> /dev/null
+  systemd-run --user --unit gflo-vllm-guard --property=Restart=always --property=RestartSec=5 \
+    /usr/bin/python3 "$dest/vllm_guard.py" > /dev/null
+  local line="@reboot sleep 60 && systemd-run --user --unit gflo-vllm-guard --property=Restart=always --property=RestartSec=5 /usr/bin/python3 $dest/vllm_guard.py # gflo-vllm-guard"
+  { crontab -l 2> /dev/null | grep -v '# gflo-vllm-guard$'; echo "$line"; } | crontab -
+  systemctl --user is-active gflo-vllm-guard
+}
+
 case ${1:-} in
-  up) up ;;
+  up) up && guard ;;
   down) docker rm -f "$NAME" ;;
-  *) echo "usage: $0 up|down" >&2; exit 2 ;;
+  guard) guard ;;
+  *) echo "usage: $0 up|down|guard" >&2; exit 2 ;;
 esac

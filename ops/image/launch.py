@@ -11,7 +11,7 @@ Needs ~/.local/state/gflo-image/immich.env (mode 600, owner-made, never in a rep
   IMMICH_API_KEY=...        an Immich API key with asset.upload, album.create, album.read, albumAsset.create
   IMMICH_ALBUM=Generated    optional; created on the first photo when missing
 The container runs as the rig user with the host's pid and network namespaces: the GPU lease tracks waiters by pid, and
-its hook reaches the router on 127.0.0.1. It listens on the mesh address only (IMAGE_BIND), every capability dropped.
+its hook checks the model server on 127.0.0.1. It listens on the mesh address only (IMAGE_BIND), every capability dropped.
 """
 import argparse
 import json
@@ -28,7 +28,6 @@ NAME = 'gflo-image'
 STATE = Path.home() / '.local/state/gflo-image'
 MODELS = Path.home() / 'llm-models/image'
 LEASE_DIR = Path.home() / '.local/state/gpu-lease'
-ROUTER_KEY = Path.home() / '.local/state/gflo-router/api-key'
 MESH_IP, PORT = '100.64.0.5', 18200
 KEYS = {'IMMICH_URL', 'IMMICH_API_KEY', 'IMMICH_ALBUM'}
 
@@ -58,7 +57,7 @@ def build():
         (context / 'gpu').mkdir()
         for name in ('service.py', 'generator.py', 'index.html', 'presets.json', 'Dockerfile'):
             (context / name).write_bytes((HERE / name).read_bytes())
-        for name in ('lease.py', 'router_unload.py'):
+        for name in ('lease.py', 'media_hook.py'):
             (context / 'gpu' / name).write_bytes((HERE.parent / 'gpu' / name).read_bytes())
         sh('docker', 'build', '-t', f'{NAME}:{sha()}', str(context))
     print(f'built {NAME}:{sha()}')
@@ -167,9 +166,9 @@ def up():
        '--security-opt', 'no-new-privileges', '--memory', '32g', '--memory-swap', '32g',
        '--env-file', str(env_file), '-e', f'IMAGE_BIND={MESH_IP}', '-e', f'IMAGE_PORT={PORT}', '-e', 'IMAGE_DATA=/data',
        '-e', 'GPU_LEASE_DIR=/lease', '-e', 'GPU_LEASE_CMD=python3 /opt/gpu/lease.py',
-       '-e', 'GPU_LEASE_HOOK=python3 /opt/gpu/router_unload.py', '-e', 'GFLO_ROUTER_KEY_FILE=/run/router-key', '-e', 'HF_HOME=/tmp/hf', '-e', 'HOME=/tmp',
+       '-e', 'GPU_LEASE_HOOK=python3 /opt/gpu/media_hook.py', '-e', 'HF_HOME=/tmp/hf', '-e', 'HOME=/tmp',
        '-v', '/etc/passwd:/etc/passwd:ro', '-v', '/etc/group:/etc/group:ro',  # the rig user's uid must resolve (torch, getpass)
-       '-v', f'{MODELS}:/models:ro', '-v', f'{STATE / "data"}:/data', '-v', f'{LEASE_DIR}:/lease', '-v', f'{ROUTER_KEY}:/run/router-key:ro',
+       '-v', f'{MODELS}:/models:ro', '-v', f'{STATE / "data"}:/data', '-v', f'{LEASE_DIR}:/lease',
        f'{NAME}:{tag()}')
     print(f'{NAME} up on http://{MESH_IP}:{PORT}')
 
