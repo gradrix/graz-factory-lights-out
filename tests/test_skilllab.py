@@ -154,6 +154,22 @@ class GpuQueueTimeouts(unittest.TestCase):
         self.assertEqual((slow['exception'], slow['score']), ('AgentTimeoutError', 0.0))
 
 
+class EndedOnCut(unittest.TestCase):
+    def test_a_run_whose_last_reply_stopped_at_the_output_limit_is_marked(self):
+        job = tempfile.mkdtemp()
+        trial(job, 'task_1__cut', {'a': 0}, [])
+        trial(job, 'task_2__fine', {'a': 1}, [])
+        trial(job, 'task_3__nolog', {'a': 1}, [])
+        (Path(job) / 'task_1__cut' / 'agent' / 'pi.txt').write_text(
+            '{"type":"message_end","message":{"stopReason":"toolUse"}}\n'
+            '{"type":"agent_end","messages":[{"stopReason":"length"}],"willRetry":false}\n{"type":"agent_settled"}\n')
+        (Path(job) / 'task_2__fine' / 'agent' / 'pi.txt').write_text(
+            '{"stopReason":"length"}\n{"type":"message_end","message":{"stopReason":"stop"}}\n')
+        self.assertTrue(lab.row_of(Path(job) / 'task_1__cut', 'x')['ended_on_cut'])
+        self.assertFalse(lab.row_of(Path(job) / 'task_2__fine', 'x')['ended_on_cut'])
+        self.assertIsNone(lab.row_of(Path(job) / 'task_3__nolog', 'x')['ended_on_cut'])
+
+
 class CutOffWhileWaiting(unittest.TestCase):
     def test_a_wait_the_run_never_saw_end_counts_to_the_runs_end(self):
         job = tempfile.mkdtemp()

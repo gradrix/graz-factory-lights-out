@@ -43,6 +43,11 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual(keys(found), ['failing'])
         self.assertIn('4 of 8', found[0]['text'])
 
+    def test_many_runs_ending_on_a_reply_cut_are_reported(self):
+        rows = [{'task': 'a', 'score': 1.0}] * 5 + [{'task': 'b', 'score': 0.0, 'ended_on_cut': True}] * 3
+        lab, d = lab_with_cell(rows)
+        self.assertEqual(keys(checkpoint.problems(lab, running=[str(d)], free_gb=500)), ['cut'])
+
     def test_gpu_queue_voids_are_not_failures(self):
         rows = [{'task': 'a', 'score': 1.0}] * 4 + [{'task': 'b', 'score': None, 'exception': 'timed out waiting for the GPU'}] * 4
         lab, d = lab_with_cell(rows)

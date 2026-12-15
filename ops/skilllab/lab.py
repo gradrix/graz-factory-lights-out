@@ -119,6 +119,7 @@ def row_of(trial_dir, arm, calls=()):
         'gpu_wait_s': round(waited, 1), 'model_calls': len(mine), 'skill_opened': skill_opened(steps),
         'exception': (exception or {}).get('exception_type') if isinstance(exception, dict) else (str(exception) if exception else None),
         'reward_valid': result.get('reward_valid'),
+        'ended_on_cut': ended_on_cut(trial),
     }
     if agent.get('n_input_tokens') == 0:  # the agent never got a model answer (relay down): no measurement
         row.update({m: None for m in METRICS}, exception='no model answer', reward_valid=False)
@@ -130,6 +131,22 @@ def row_of(trial_dir, arm, calls=()):
 
 
 GPU_WAIT_TIMEOUT = 'timed out waiting for the GPU'
+
+
+def ended_on_cut(trial):
+    """True when the agent's last model reply stopped at the output limit (stop reason "length") and the agent then
+    settled: a reply cut short ends a Pi run without its work. With Pi's default 16384-token cap this ended 1 run in 6
+    (2026-12-15); cells now give Pi the model's whole context, so a cut means the context itself ran out."""
+    log = Path(trial) / 'agent' / 'pi.txt'
+    try:
+        with open(log, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode('utf-8', 'replace')
+    except OSError:
+        return None
+    reasons = re.findall(r'"stopReason":"(\w+)"', tail)
+    return reasons[-1] == 'length' if reasons else None
 
 
 def gpu_wait_voids(waited, start, end):

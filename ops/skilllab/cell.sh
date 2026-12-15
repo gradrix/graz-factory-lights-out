@@ -15,7 +15,11 @@
 set -u
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
 LAB=${SKILLS_LAB:-$HOME/skills-lab}
-arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite-net model=qwen4-35b effort=high tmul=1.0 skilldir=
+arm= tasks= out= k=3 suite=$LAB/suites/skill2env-lite-net model=qwen4-35b effort=high
+# Pi gets the model's whole context as its window and as the cap of one reply (llama.cpp: one slot, n_ctx 262144, no
+# n_predict cap). With Pi's default 16384-token reply cap 1 run in 6 ended mid-thought with nothing written (2026-12-15);
+# its window was 131072, half the model's. Pi is pinned: Harbor installs @latest per trial otherwise.
+ctx=${SKILLS_CONTEXT:-262144} piv=${SKILLS_PI_VERSION:-1.10.0} tmul=1.0 skilldir=
 while [ $# -gt 0 ]; do
   case $1 in
     --arm) arm=$2 ;; --tasks) tasks=$2 ;; --out) out=$2 ;; --k) k=$2 ;; --suite) suite=$2 ;; --skills) skilldir=$2 ;;
@@ -90,7 +94,7 @@ inner() {
   fi
   PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "openai/$model" \
     --base-url "http://172.17.0.1:$port/v1" --api-key-name SKILLS_KEY --ak model_api=openai-completions \
-    --ak context_window=131072 --effort "$effort" --timeout-multiplier "$tmul" \
+    --ak context_window="$ctx" --ak max_output_tokens="$ctx" --ak version="$piv" --effort "$effort" --timeout-multiplier "$tmul" \
     "${skills[@]}" "${extra[@]}" -o "$out/jobs/$TASK" >> "$out/harbor.log" 2>&1
   local rc=$?
   echo "harbor $TASK exit $rc" >> "$out/harbor.log"
@@ -121,7 +125,7 @@ inner() {
   fi
   return $rc
 }
-export -f inner; export CODE LAB out port model effort k suite tmul arm
+export -f inner; export CODE LAB out port model effort k suite tmul arm ctx piv
 # arrays do not cross `bash -c`: pass them as newline lists and rebuild them there
 export SKILLS EXTRA; SKILLS=$(printf '%s\n' "${skills[@]}"); EXTRA=$(printf '%s\n' "${extra[@]}")
 export GPU_LEASE_BIN=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}
@@ -135,7 +139,7 @@ while read -r TASK; do
     : "${SKILLS_GATEWAY_TOKEN:?scoped token required}"
     PATH=$HOME/.local/bin:$PATH harbor run -p "$suite" -i "$TASK" -n 1 -k "$k" -a pi -m "anthropic/$model" \
       --base-url "${SKILLS_GATEWAY:?gateway required}" --api-key-name SKILLS_GATEWAY_TOKEN \
-      --ak model_api=anthropic-messages --ak context_window=131072 --effort "$effort" --timeout-multiplier "$tmul" \
+      --ak model_api=anthropic-messages --ak context_window="$ctx" --ak max_output_tokens="$ctx" --ak version="$piv" --effort "$effort" --timeout-multiplier "$tmul" \
       "${skills[@]}" "${extra[@]}" -o "$out/jobs/$TASK" >> "$out/harbor.log" 2>&1 </dev/null
   else
     "$GPU_LEASE_BIN" run --name "skills:$arm" --class "$(lease_class)" -- bash -c \

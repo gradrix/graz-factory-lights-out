@@ -50,6 +50,10 @@ def problems(lab_dir=None, running=None, free_gb=None, now=None):
         if now - changed > 24 * 3600:
             continue
         rows = c['rows']
+        cut = sum(1 for r in rows if r.get('ended_on_cut'))
+        if len(rows) >= 6 and cut / len(rows) > 0.1:
+            found.append({'key': f'cut:{c["cell"]}', 'text': f'{c["cell"]}: {cut} of {len(rows)} runs ended on a reply cut at '
+                                                            f'the output limit (check the context and reply cap given to Pi)'})
         bad = [r for r in rows if r.get('score') is None and r.get('exception') not in (GPU_QUEUE, 'no model answer')]
         if rows and (len(bad) >= 3 or len(bad) / len(rows) > 0.25):
             kinds = sorted({str(r.get('exception') or 'no reward') for r in bad})
