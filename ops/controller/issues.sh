@@ -378,6 +378,7 @@ MASTER_DIR=${GFLO_MASTER_DIR:-$HOME/.local/state/gflo-issues/master}
 MASTER_WAIT_MIN=${GFLO_MASTER_WAIT_MIN:-40}
 MASTER_LAUNCH=${GFLO_MASTER_LAUNCH-systemd-run --user --collect --quiet --}  # outside this oneshot unit, which kills its children on exit
 MAX_BUILDS=${GFLO_MAX_BUILDS:-1}  # builds running on the rig at once (one GPU)
+MIN_FREE_GB=${GFLO_MIN_FREE_GB:-30}  # no new build while the rig's home disk has less free
 RESUMES=${GFLO_RESUMES:-2}  # a run whose process vanished without an outcome (the rig restarted) carries on, this often
 FORGE_HOST=${GFLO_FORGE_HOST:-node-1}  # where Forgejo keeps CI logs (its API has no log endpoint; its web one needs a session)
 ci_log() {  # TARGET SINCE_EPOCH: the failing lines of TARGET's CI logs written since SINCE (newest two jobs)
@@ -589,9 +590,12 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
   if [ -z "$id" ]; then
     # one build at a time on the rig's one GPU (owner, 2026-12-13): three builds sharing it each took 10-40 h, mostly
     # waiting for one another; a new build waits for a round in which none runs
-    local busy; busy=$(rig 'n=0; for f in ~/factory/changes/*/*/pid; do kill -0 "$(cat "$f")" 2>/dev/null && n=$((n + 1)); done; echo $n' 2>/dev/null) || busy=0
+    local busy free; read -r busy free < <(rig 'n=0; for f in ~/factory/changes/*/*/pid; do kill -0 "$(cat "$f")" 2>/dev/null && n=$((n + 1)); done; echo $n $(df -BG --output=avail ~ | tail -1 | tr -dc 0-9)' 2>/dev/null) || busy=0
     [[ $busy =~ ^[0-9]+$ ]] || busy=0
     if [ "$busy" -ge "$MAX_BUILDS" ]; then log "$repo#$n waiting: $busy build(s) running"; return 0; fi
+    # a build needs room (clones, environments, images); below this the rig's disk is left to the owner (2026-12-15:
+    # 87% full after 138 GB of image models)
+    if [[ ${free:-} =~ ^[0-9]+$ ]] && [ "$free" -lt "$MIN_FREE_GB" ]; then log "$repo#$n waiting: the rig has $free GB free (a build needs $MIN_FREE_GB)"; return 0; fi
     id="${repo//\//-}-$n/$(date +%s)"; dir=$RIG_HOME/factory/changes/$id
     sha=$(code_on_rig)
     text=$(jq -r --argjson it "$it" '"\($it.title)\n\n\($it.body // "")" + ([.[] | select(.kind == "owner" or .kind == "explore" or (.kind == "reply" and (.body | contains("Before building this, one question:")))) | (if .kind == "owner" then "Owner: " elif .kind == "explore" then "Found when the factory used the live app (fix these): " else "Factory clarification: " end) + (.body | sub("^<!-- gflo:[a-z]+ -->\n"; ""))] | if length > 0 then "\n\nLater requirements and clarifications:\n\n" + join("\n\n---\n\n") else "" end)' <<<"$comments")

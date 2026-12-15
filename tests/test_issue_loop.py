@@ -304,7 +304,10 @@ class IssueLoop(unittest.TestCase):
         self.assertEqual(self.kinds(calls, 7), [])
         self.assertNotIn('request.py run', self.rig_log())
         self.assertIn('o/lab#7 waiting: 1 build(s) running', self.out)
-        (self.fake / 'builds').write_text('0\n')
+        (self.fake / 'builds').write_text('0 12\n')  # none running, but the rig's disk is nearly full
+        self.assertEqual(self.kinds(self.run_loop(), 7), [])
+        self.assertIn('o/lab#7 waiting: the rig has 12 GB free (a build needs 30)', self.out)
+        (self.fake / 'builds').write_text('0 300\n')
         self.assertEqual(self.kinds(self.run_loop(), 7), ['building'])
 
     def test_a_new_project_gets_its_own_protected_repository_and_is_built_there(self):
