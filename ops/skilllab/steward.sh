@@ -8,6 +8,8 @@
 #      ops/controller/hosted_auth.sh (access token only, never the refresh capability);
 #   3. pings the phone once per new published skill (promotions.jsonl), the factory's "done" rule;
 #   4. pings the phone once per trial-setup health alert (LAB/state/health-alert, written by cell.sh).
+#   5. runs checkpoint.py on the rig and pings once per new problem (failing runs, stalled cells, no progress,
+#      planner errors, low disk, a stopped screen chain), every 12 h while any lasts, and once when all clear.
 # Environment: GFLO_RIG (default monster-gaming-pc.lan), GFLO_NTFY_URLS, GFLO_NTFY_TOPIC, GFLO_NTFY_TOKEN_FILE.
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -65,4 +67,29 @@ if [ -n "$alert" ] && [ "$alert" != "$(cat "$STATE/health-alert-seen" 2>/dev/nul
       -H "Click: https://skills.ts.vpn.lmgx.site/" --data-binary "$alert" "$url/$NTFY_TOPIC" >/dev/null && break
   done
   echo "$alert" > "$STATE/health-alert-seen"; log "health alert: $alert"
+fi
+
+# 5. checkpoint (ops/skilllab/checkpoint.py): failing runs, stalled cells, no progress, planner errors, low disk, a
+#    stopped screen chain. Ping once per new problem, a reminder every 12 h while any lasts, once when all clear.
+ping() {  # title, body, tags
+  token=$(cat "$NTFY_TOKEN_FILE" 2>/dev/null) && for url in $NTFY_URLS; do
+    curl -fsS -m 20 -H "Authorization: Bearer $token" -H "Title: $1" -H "Tags: $3" \
+      -H "Click: https://skills.ts.vpn.lmgx.site/" --data-binary "$2" "$url/$NTFY_TOPIC" >/dev/null && break
+  done
+}
+if found=$(rig 'cd ~/skills-lab/code/ops/skilllab && python3 checkpoint.py' 2>>"$STATE/steward.log"); then
+  keys=$(jq -r .key <<<"$found" | sort | paste -sd' ' -)
+  old=$(cat "$STATE/checkpoint-keys" 2>/dev/null)
+  last=$(cat "$STATE/checkpoint-pinged" 2>/dev/null || echo 0)
+  fresh=$(comm -23 <(tr ' ' '\n' <<<"$keys" | grep .) <(tr ' ' '\n' <<<"$old" | grep . | sort))
+  if [ -n "$keys" ] && { [ -n "$fresh" ] || [ $(( $(date +%s) - last )) -gt 43200 ]; }; then
+    ping "Skills lab: $(wc -l <<<"$found") problem(s)" "$(jq -r .text <<<"$found")" warning
+    date +%s > "$STATE/checkpoint-pinged"; log "checkpoint: $keys"
+  elif [ -z "$keys" ] && [ -n "$old" ]; then
+    ping "Skills lab: all clear" "Earlier problems are gone: $old" white_check_mark
+    log "checkpoint: all clear"
+  fi
+  echo "$keys" > "$STATE/checkpoint-keys"
+else
+  log "checkpoint could not run"
 fi
