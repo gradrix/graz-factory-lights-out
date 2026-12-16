@@ -1130,3 +1130,27 @@ and dispatch regression probes after delivery. Inspect changes to existing
 tests before counting a win. Record incomplete runs and missing usage.
 Treat a single sweep as directional. Repeat on new tasks before changing
 default routing. This does not benchmark stock Pi CLI extensions.
+
+### Large repository control and local follow-up
+
+With PYTHONPATH set to the frozen controller root, run
+`python3 ops/factory/codebase_trial.py ARM OUT SEED CONFIG` under a Factory lease,
+once each for factory, solo and skill. Use the same clean pre-change GFLO
+checkout and local config. The public gate focuses on the benchmark report
+and new tests. The Git-dependent test is excluded in the offline runtime.
+Compare the hidden probe and prior-behavior checks separately.
+
+`bash ops/factory/study_install.sh` installs the committed controller on the rig.
+It requires the private local model config and prepared environment binding
+at ~/factory/pi-local34.json and ~/factory/task71.json. The hourly crontab
+entry marked gflo-study checks completed local projects and comparisons.
+A single locked batch job runs only for a new aggregate snapshot, at most
+once per six hours. The review and prototype share 24 local model calls and
+a 900-second request budget. No model-selected host commands or live changes.
+Inputs, plan, candidate, events and focused smoke results live under
+~/factory/study/runs by snapshot digest. Local operator caveats can go in
+runs/annotations.json. Treat every proposed conclusion and change as untrusted.
+Review candidate differences and validate separately before promotion.
+A failed attempt stays recorded and does not retry the same snapshot automatically.
+To disable future ticks, remove only the gflo-study entry from the rig user's
+crontab. The controller source stays pinned until reinstalled.
