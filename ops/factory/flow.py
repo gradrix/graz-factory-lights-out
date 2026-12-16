@@ -467,13 +467,14 @@ def projects():
 
 def cpu_check(now):
     """Latest controller run. Only accept the fixed aggregate wire format."""
-    folders = [p for p in (FACTORY/'cpu-checks').glob('*') if re.fullmatch(r'[0-9]{10}-[0-9]+', p.name)]
+    folders = [p for p in (FACTORY/'cpu-checks').glob('*') if re.fullmatch(r'[0-9]{10}-[0-9]+(?:-[25])?', p.name)]
     if not folders:
         return None
     folder = max(folders, key=lambda p: (int(p.name[:10]), mtime(p) or 0))
     started = int(folder.name[:10])
     result = dict(started=started, workers=[], commit=None)
-    for slot in ('0', '1'):
+    slots = int(folder.name.split('-')[2]) if folder.name.count('-') == 2 else 2
+    for slot in map(str, range(slots)):
         row = dict(status='missing', host='local' if slot == '0' else 'azure-vm')
         result['workers'].append(row)
         try:
@@ -487,10 +488,10 @@ def cpu_check(now):
         if result['commit'] not in (None, sha) or int(skipped) > int(tests):
             continue
         result['commit'] = sha
-        if state == 'running' and now - started > (1400 if slot == '1' and host == 'local' else 700):
+        if state == 'running' and now - started > (1400 if slot != '0' and host == 'local' else 700):
             state = 'stale'
         row.update(host=host, status=state, seconds=int(elapsed), tests=int(tests),
-                   skipped=int(skipped), fallback=slot == '1' and host == 'local')
+                   skipped=int(skipped), fallback=slot != '0' and host == 'local')
     return result
 
 

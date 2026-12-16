@@ -11,34 +11,64 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git archive "$sha" >"$work/tree.tar"
 # Each shard runs the same snapshot with no bind mounts, credentials or container network.
+# A single SSH channel per worker avoids exhausting multiplexed Docker API sessions.
+remote_docker() {
+    local cmd
+    printf -v cmd '%q ' docker "$@"
+    timeout 660 ssh -T -o BatchMode=yes -o ConnectTimeout=8 azure-vm "$cmd"
+}
 worker() {
     local slot=$1 host=$2
-    local -a command=(docker)
+    local -a command=(timeout 660 docker)
+    local memory=2g
     if [[ $host != local ]]; then
-        command=(docker --host "ssh://$host")
+        memory=3300m
+        command=(remote_docker)
     fi
-    timeout 660 "${command[@]}" run -i --rm --network none --read-only --cap-drop ALL \
-        --security-opt no-new-privileges --init --pids-limit 1024 --memory 2g --cpus 2 \
+    "${command[@]}" run -i --rm --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --init --pids-limit 1024 --memory "$memory" --cpus 2 \
         --user 65534:65534 --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m -w /tmp \
         -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=.:tests "$image" \
         timeout 600 bash -ec '
             mkdir repo; cd repo; tar xf -
-            modules=()
-            i=0
-            for file in tests/test*.py; do
-                if ((i % 2 == $1)); then
-                    name=${file#tests/}
-                    modules+=("${name%.py}")
-                fi
-                i=$((i+1))
-            done
-            (("${#modules[@]}" > 0))
-            echo "modules=${#modules[@]}"
-            python -m unittest "${modules[@]}"
-        ' bash "$slot" <"$work/tree.tar"
+            python - "$1" "$2" <<PY
+import hashlib, sys, unittest
+
+def cases(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from cases(item)
+        else:
+            yield item
+
+slot, count = map(int, sys.argv[1:])
+tests = list(cases(unittest.defaultTestLoader.discover("tests")))
+fingerprint = hashlib.sha256(repr([t.id() for t in tests]).encode()).hexdigest()
+# Keep shared fixtures together, including classes that skip during setup.
+owners = {}
+selected = []
+for index, case in enumerate(tests):
+    cls = type(case)
+    module = sys.modules[cls.__module__]
+    if hasattr(module, "setUpModule") or hasattr(module, "tearDownModule"):
+        index = owners.setdefault(module, index)
+    elif any(name in base.__dict__ for base in cls.__mro__ if base is not unittest.TestCase
+             for name in ("setUpClass", "tearDownClass")):
+        index = owners.setdefault(cls, index)
+    if index % count == slot:
+        selected.append(case)
+print("suite=", fingerprint, len(tests), flush=True)
+if not selected or unittest.defaultTestLoader.errors:
+    raise SystemExit("Empty shard or failed test discovery")
+result = unittest.TextTestRunner(durations=5).run(unittest.TestSuite(selected))
+sys.exit(0 if result.wasSuccessful() else 1)
+PY
+        ' bash "$slot" "$slots" <"$work/tree.tar"
 }
+slots=${GFLO_CPU_SHARDS:-5}
+[[ $slots == 2 || $slots == 5 ]] || exit 2
 started=$(date +%s)
-run_id="$started-${BASHPID}"
+run_id="$started-${BASHPID}-$slots"
 report() {
     [[ ${GFLO_CPU_REPORT:-0} == 1 ]] || return 0
     # Send counters only. A monitoring outage must not change verification.
@@ -54,7 +84,7 @@ run() {
     report "$slot" "$host" running 0
     echo "Starting shard $slot on $host" >&2
     worker "$slot" "$host" >"$log" 2>&1 || rc=$?
-    if [[ $host != local && $rc != 0 ]] && ! grep -q '^modules=' "$log"; then
+    if [[ $host != local && $rc != 0 ]] && ! grep -q '^suite= ' "$log"; then
         echo "Remote worker unavailable ($rc), retrying shard $slot locally" >&2
         host=local
         report "$slot" local running "$((SECONDS-start))"
@@ -64,7 +94,7 @@ run() {
     local tests skipped
     tests=$(awk '/^Ran [0-9]+ tests / {print $2}' "$log" | tail -1)
     skipped=$(sed -n 's/^OK .*skipped=\([0-9]*\).*/\1/p' "$log" | tail -1)
-    if ! grep -q '^modules=[1-9]' "$log" || ! grep -q '^OK' "$log" || [[ ! $tests =~ ^[1-9][0-9]*$ ]]; then
+    if ! grep -q '^suite= ' "$log" || ! grep -q '^OK' "$log" || [[ ! $tests =~ ^[1-9][0-9]*$ ]]; then
         rc=1
     fi
     echo "shard=$slot host=$host seconds=$((SECONDS-start)) exit=$rc"
@@ -75,12 +105,26 @@ run() {
         return "$rc"
     fi
     report "$slot" "$host" passed "$((SECONDS-start))" "$tests" "$skipped"
-    grep -E '^(modules=|Ran [0-9]+ tests|OK)' "$log"
+    grep -E '^(suite= |Ran [0-9]+ tests|OK)' "$log"
 }
 echo "Checking $sha"
+pids=()
 run 0 local &
-pid=$!
+pids+=("$!")
+for ((slot=1;slot<slots;slot++)); do
+    run "$slot" azure-vm &
+    pids+=("$!")
+done
 status=0
-run 1 azure-vm || status=1
-wait "$pid" || status=1
+for pid in "${pids[@]}"; do
+    wait "$pid" || status=1
+done
+if ((status==0)); then
+    for ((slot=1;slot<slots;slot++)); do
+        if [[ $(grep '^suite= ' "$work/$slot") != "$(grep '^suite= ' "$work/0")" ]]; then
+            echo "Workers discovered different suites" >&2
+            exit 1
+        fi
+    done
+fi
 exit "$status"

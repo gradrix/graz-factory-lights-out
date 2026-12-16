@@ -1014,16 +1014,18 @@ Run `make cpu-check` from the controller after publishing GFLO main. This
 opt-in job verifies the public commit at HEAD. It ignores uncommitted changes
 and refuses unpublished commits. Use `make check` for local edits.
 
-Two disposable Docker workers split the top-level test modules alphabetically,
-alternating between the controller and the configured Azure VM SSH alias.
-Both receive the same Git archive over stdin and use the pinned check image.
-Each has two CPUs, 2 GiB of RAM, temporary storage, a read-only root and no
-container network or host mounts. The controller needs GitHub access and
+Five disposable Docker workers split the discovered cases in round-robin order.
+One runs on the controller and four share the Azure VM. Set GFLO_CPU_SHARDS=2
+for one worker per machine. Shared class and module fixtures stay together.
+Each worker reports a digest of the complete ordered test inventory. The
+controller rejects disagreements. All receive the same Git archive over stdin
+and run the pinned image without container network or host mounts. Each may
+use two CPUs, with 3300 MiB per Azure worker and 2 GiB locally. The controller needs GitHub access and
 Docker over SSH. No service is installed. No GPU lease is needed.
 
-If the remote process fails before reporting its module count, the controller
+If the remote process fails before reporting its test inventory, the controller
 retries that shard locally. A test failure or incomplete result after startup
-fails the run. Check both exit codes, test counts and skips. As with make
+fails the run. Check the exit codes, test counts and skips. As with make
 check, Docker-dependent tests require separate rig verification.
 
 Use `make cpu-check-live` on the controller to also post aggregate status

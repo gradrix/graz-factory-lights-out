@@ -46,7 +46,7 @@ function drawCpu(check) {
     add(card,'b',name+' · '+worker.status+(worker.fallback?' · local fallback':''))
     const elapsed=worker.status==='running'?Math.max(0,data.at-check.started):worker.seconds
     const totals=worker.tests?number(worker.tests)+' tests · '+number(worker.skipped)+' skipped':''
-    add(card,'div','Shard '+(i+1)+' of 2'+(elapsed!=null?' · '+duration(elapsed):'')+(totals?' · '+totals:''))
+    add(card,'div','Shard '+(i+1)+' of '+check.workers.length+(elapsed!=null?' · '+duration(elapsed):'')+(totals?' · '+totals:''))
   })
 }
 function draw() {

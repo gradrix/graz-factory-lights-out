@@ -19,6 +19,7 @@ case "$1" in
 esac
 """,
                 'ssh': """
+case "$*" in *azure-vm*) exec docker --host ;; esac
 echo "$*" | grep -Eq "cpu-checks/[0-9]{10}-[0-9]+" || exit 1
 cat >>"$REPORTS"
 """,
@@ -29,11 +30,12 @@ echo "$1" >>"$CALLS"
 if [ "$1" = --host ]; then
     case "$MODE" in
         offline) exit 125 ;;
-        failed) echo modules=2; exit 1 ;;
+        mismatch) echo 'suite= different 4' ;;
+        failed) echo 'suite= discovery 4'; exit 1 ;;
         empty) exit 0 ;;
     esac
 fi
-printf 'modules=2\\nRan 2 tests in 0s\\nOK\\n'
+printf 'suite= discovery 4\\nRan 2 tests in 0s\\nOK\\n'
 """,
             }.items():
                 script = root / name
@@ -44,7 +46,7 @@ printf 'modules=2\\nRan 2 tests in 0s\\nOK\\n'
             env = dict(os.environ, PATH=d + ':' + os.environ['PATH'], MODE=mode,
                        PUBLIC='other' if mode == 'private' else 'aabb', CALLS=str(calls))
             reports = root / 'reports'
-            env.update(GFLO_CPU_REPORT='1', REPORTS=str(reports))
+            env.update(GFLO_CPU_SHARDS='5' if mode == 'wide' else '2', GFLO_CPU_REPORT='1', REPORTS=str(reports))
             result = subprocess.run(['bash', 'ops/factory/cpu_check.sh'], env=env,
                                     capture_output=True, timeout=10)
             if mode == 'online':
@@ -56,10 +58,11 @@ printf 'modules=2\\nRan 2 tests in 0s\\nOK\\n'
             return result.returncode, sorted(calls.read_text().splitlines())
 
     def test_only_published_head_can_run(self):
+        self.assertEqual(self.run_case('wide'), (0, ['--host'] * 4 + ['run']))
         self.assertEqual(self.run_case('private'), (1, []))
         self.assertEqual(self.run_case('online'), (0, ['--host', 'run']))
 
     def test_offline_worker_falls_back_but_test_failures_stand(self):
         self.assertEqual(self.run_case('offline'), (0, ['--host', 'run', 'run']))
-        for mode in ('failed', 'empty'):
+        for mode in ('failed', 'empty', 'mismatch'):
             self.assertEqual(self.run_case(mode), (1, ['--host', 'run']))
