@@ -123,7 +123,7 @@ def snapshot(repo, query, budget=120000, choose=None):
             pos = end+size+2
             if not raw.startswith(b'$ANSIBLE_VAULT') and b'\0' not in raw:
                 content[p] = raw.decode(errors='replace')
-    nodes = index(content)
+    nodes = scheduled_index(content)
     order = rank(nodes,query)
     # A model can identify concepts that share no words with the implementation.
     # It selects from an allowlist and never supplies a path to the filesystem.
@@ -148,3 +148,22 @@ def snapshot(repo, query, budget=120000, choose=None):
     graph = dict(selected_by_model=picks,indexed=len(nodes),eligible=len(candidates),
                  files=list(pointers(nodes,order[:12],query)))
     return selected,omitted,graph
+
+
+def scheduled_index(files):
+    from .cpu_pool import dispatch
+
+    def decode(nodes):
+        if not isinstance(nodes, dict) or nodes.keys() != files.keys():
+            raise ValueError('different snapshot')
+        for node in nodes.values():
+            if not isinstance(node, dict):
+                raise ValueError("invalid module")
+            for field in ('docs', 'refs'):
+                node[field] = set(node[field])
+            node['defs'] = [(name, line) for name, line in node['defs']]
+            if any(path not in files for path in node['imports'] + node['users']):
+                raise ValueError('unknown dependency')
+        return nodes
+
+    return dispatch('index', dict(files=files), lambda: index(files), decode)
