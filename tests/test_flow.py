@@ -28,6 +28,12 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_worker_runtime_from_observed_attempts(self):
+        for attempt, extra in [('1', ''), ('2', '{"event":"container"}\n')]:
+            write(self.home / 'state/task/attempts' / attempt / 'trajectory.jsonl',
+                  '{"event":"start","config":{"worker":"pi","key":"private"}}\n{"event":"scope"}\n' + extra)
+        self.assertEqual(self.flow.worker_runtimes(self.home), ['Pi', 'Pi · Docker'])
+
     def test_inventory_separates_experiments_and_omits_service_configuration(self):
         write(self.flow.FACTORY / 'loop/repos.txt', 'gradrix/demo\ngradrix/u29-eval-case\n../bad\n')
         write(self.flow.APPS / 'services.json', {'demo': {'token': 'SECRET'}})

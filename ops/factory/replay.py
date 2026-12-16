@@ -85,6 +85,7 @@ def delivery(ids, done):
 def run(out, arm, coder, seed=None, environment_store=None, run_queue=None, only=None):
     out, atoms = Path(out), json.loads((Path(out) / 'atoms.json').read_text())
     config = json.loads(Path(coder).read_text())
+    config.setdefault('worker', 'pi')
     if seed is not None and isinstance(config.get('sampling'), dict):
         config['sampling'] = dict(config['sampling'], seed=seed)
     folder = out / arm

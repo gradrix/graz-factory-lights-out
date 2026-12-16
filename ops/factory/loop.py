@@ -307,7 +307,9 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
     if 'base' not in record.data:
         record.save('base', config.get('change_base') or git(repo, 'rev-parse', 'HEAD'))
     coder = record.out / 'coder-config.json'
-    coder.write_text(json.dumps(modes.role_config(config, registry, 'coder'), indent=1) + '\n')
+    coder_config = modes.role_config(config, registry, 'coder')
+    coder_config.setdefault('worker', 'pi')
+    coder.write_text(json.dumps(coder_config, indent=1) + '\n')
     if 'plan' not in record.data:
         prompt = atoms.PLAN + GOAL + text + (
             '\n\nEarlier attempts at this request, newest first (do not repeat what failed): ' + earlier_brief(earlier)

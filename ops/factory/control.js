@@ -64,6 +64,7 @@ function draw() {
     const card=add(requests,'article'), run=req.runs[0]
     add(card,'small',req.issue+' · ')
     add(card,'strong',run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
+    if (run?.workers?.length) add(card,'small',' · '+run.workers.join(', '))
     add(card,'h3',req.title)
     if (run?.objective) add(card,'p',run.objective)
     if (run?.error) add(card,'p',run.error)

@@ -773,3 +773,25 @@ an experiment to keep its artifacts and defer further actions. Setting screen.re
 count reserves unseen tasks from the remaining pool before any more screening. Reserved comparisons end
 without hosted judging or publication. A run with fewer than three distinct tasks is a pilot.
 Studio release history describes Studio only. Factory adoption remains a separate operator decision.
+
+### Factory atom workers
+
+The Factory atom loop, atom replay and paired coder studies default to Pi for local coding.
+Explicit worker selections remain available for comparison. Hosted coder roles use Codex.
+Generic GFLO jobs keep their existing worker. The planner and QA roles are configured separately.
+
+On the rig, build the image before activating a changed Pi bridge. Run
+`bash ops/factory/pi_image.sh` from the checkout with Docker, jq and the Skills Lab
+Node 22.24.0 / Pi 1.10.0 cache installed. An optional first argument points at an
+equivalent Node prefix. The build uses a pinned Debian base and needs no package install.
+Verify with `GFLO_TEST_PI=1 python3 -m unittest discover -s tests -p test_pi_atom.py`.
+Keep the previous image for in-flight snapshots. A missing image fails the attempt.
+To compare against the original Python worker set `"worker":"gflo"` explicitly.
+
+Each attempt runs Pi agent-core in a disposable, unprivileged container without a network,
+host mounts, credentials or shell tool. It receives the atom prompt, previous attempt evidence,
+declared inputs, tool definitions and any approved coder skill text via stdin. The controller
+brokers model calls, enforces file scope, and invokes the independent verifier. The trajectory
+records the image ID on first contact. The control desk shows observed worker runtimes.
+Coder skills come from role_skills.coder or confirmed skill_evidence. No optional skill is
+selected by default. Keep replay directories separate from historical host Pi measurements.

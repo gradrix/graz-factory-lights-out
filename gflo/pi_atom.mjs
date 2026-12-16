@@ -11,7 +11,8 @@ async function rpc(value) {
   console.log(JSON.stringify(value))
   return receive()
 }
-const tools = (await receive()).map(({function: fn}) => ({
+const { tools: schema, messages: initial } = await receive()
+const tools = schema.map(({function: fn}) => ({
   ...fn, label: fn.name,
   async execute(id, args) {
     const data = await rpc({op:'tool', name:fn.name, args})
@@ -33,7 +34,8 @@ async function stream(model, context) {
   const answer = {role:'assistant', content, stopReason, timestamp:Date.now(), ...model}
   return {async *[Symbol.asyncIterator]() {yield {type:'done', message:answer}}, result:async () => answer}
 }
-await runAgentLoop([{role:'user', content:'Execute the bound Factory task', timestamp:Date.now()}],
-  {messages:[], tools}, {model:{provider:'factory', api:'openai-completions', id:'local'},
+const prompts = initial.slice(1).map(({content}) => ({role:'user', content, timestamp:Date.now()}))
+await runAgentLoop(prompts,
+  {systemPrompt:initial[0].content, messages:[], tools}, {model:{provider:'factory', api:'openai-completions', id:'local'},
    toolExecution:'sequential', convertToLlm:messages => messages}, async () => {}, undefined, stream)
 console.log(JSON.stringify({op:'done'}))

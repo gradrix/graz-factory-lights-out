@@ -188,6 +188,26 @@ def loop_labels(spans, record):
             for s in spans]
 
 
+def worker_runtimes(folder):
+    """Report observed workers, including mixed or resumed runs, without exposing configuration."""
+    workers = set()
+    for path in folder.glob('state/*/attempts/*/trajectory.jsonl'):
+        try:
+            with path.open() as lines:
+                first = json.loads(next(lines))
+                if first.get('event') != 'start':
+                    continue
+                worker = first.get('config', {}).get('worker', 'gflo')
+                if worker == 'pi':
+                    events = [json.loads(line) for _, line in zip(range(2), lines)]
+                    worker = 'Pi · Docker' if any(e.get('event') == 'container' for e in events) else 'Pi'
+                if worker in ('Pi', 'Pi · Docker', 'gflo', 'scoped', 'mini-swe-agent', 'codex'):
+                    workers.add(worker)
+        except (OSError, ValueError, StopIteration):
+            continue
+    return sorted(workers)
+
+
 def run_view(folder, now):
     status = read_json(folder / 'status.json', {}) or {}
     record = read_json(folder / 'engine' / 'record.json', {}) or {}
@@ -200,7 +220,7 @@ def run_view(folder, now):
     deploy = read_json(folder / 'deploy' / 'status.json')
     explore = read_json(folder / 'explore' / 'explore.json')
     return {
-        'id': folder.name, 'start': start, 'end': end, 'finished': finished,
+        'id': folder.name, 'workers': worker_runtimes(folder), 'start': start, 'end': end, 'finished': finished,
         'phase': status.get('phase'), 'outcome': status.get('outcome'), 'error': (status.get('error') or '')[:500],
         'pr': status.get('pr'), 'code': (folder / 'code.sha').read_text().strip() if (folder / 'code.sha').exists() else None,
         'resumes': (folder / 'resumes').read_text().strip() if (folder / 'resumes').exists() else None,

@@ -84,9 +84,10 @@ class LoopTests(unittest.TestCase):
         planner.request.return_value = {'choices':[{'message':{'content':plan('alpha')}}]}
         clients = {'planner':planner, 'qa':FakeFinal('accept')}
         record = loop.run('Make the app answer.', self.repo, self.root/'out',
-                          config={'model':'local-a','worker':'pi'},registry=REGISTRY,
+                          config={'model':'local-a'},registry=REGISTRY,
                           run_steps=FakeQueue(), client_for=lambda role, config: clients[role])
         self.assertEqual(record['status'],'delivered')
+        self.assertEqual(json.loads((self.root/'out/coder-config.json').read_text())['worker'], 'pi')
         prompt = planner.request.call_args.args[1]['messages'][1]['content']
         self.assertIn('app.py',prompt)
         self.assertNotIn('private.py',prompt)

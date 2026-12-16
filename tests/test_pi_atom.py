@@ -10,6 +10,14 @@ from gflo.pi_atom import AtomWorker
 
 
 class AtomSession(unittest.TestCase):
+    def test_no_host_access_or_network(self):
+        from gflo.pi_atom import container
+        cmd = container('test', 'sha256:example')
+        for flag in ['--rm', '--read-only', '--network=none', '--user=65534:65534',
+                     '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pull=never']:
+            self.assertIn(flag, cmd)
+        self.assertFalse(any(flag.startswith(('--mount', '--volume', '--env', '-v', '-e')) for flag in cmd))
+
     def test_scoped_tools_and_independent_check(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)/'workspace'
@@ -18,6 +26,9 @@ class AtomSession(unittest.TestCase):
             sandbox = Mock()
             sandbox.verify.return_value = {'passed': True}
             worker = AtomWorker({'endpoint':'http://127.0.0.1', 'model':'fake', 'worker':'pi' if os.getenv('GFLO_TEST_PI') else 'scoped'}, sandbox)
+            guide = Path(d)/'SKILL.md'
+            guide.write_text('Inspect result before submission.')
+            worker.config['skill_file'] = str(guide)
             calls = [('read', {'path':'secret'}), ('write', {'path':'link','text':'bad'}),
                      ('write', {'path':'a','text':'ok'}), ('check', {})]
             def reply(i, name, args):
@@ -34,6 +45,12 @@ class AtomSession(unittest.TestCase):
             sandbox.execute.assert_not_called()
             trace = (Path(d)/'attempts/1/trajectory.jsonl').read_text()
             self.assertIn('outside atom scope',trace)
+            self.assertIn('Inspect result before submission.',trace)
+            if os.getenv('GFLO_TEST_PI'):
+                event, = [e for e in map(json.loads, trace.splitlines()) if e['event']=='container']
+                self.assertTrue(event['image'].startswith('sha256:'))
+                self.assertEqual(subprocess.check_output(
+                    ['docker','ps','-aq','--filter','name='+event['name']]), b'')
 
     def test_only_accepted_dependencies_in_scope(self):
         from gflo.queue import inputs

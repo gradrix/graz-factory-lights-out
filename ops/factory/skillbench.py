@@ -10,6 +10,7 @@ from ops.skilllab import evidence
 def benchmark(out, coder, skill, repeats=3, run_queue=None, split="search"):
     out, skill = Path(out).resolve(), Path(skill).resolve()
     config = json.loads(Path(coder).read_text())
+    config.setdefault('worker', 'pi')
     evidence.local_only(config)
     config.pop('skill_file', None)
     config.pop('skill_evidence', None)
