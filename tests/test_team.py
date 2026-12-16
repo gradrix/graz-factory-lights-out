@@ -96,6 +96,24 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.fit_context(body)
 
+    def test_review_needs_real_line_and_is_cached(self):
+        client = Mock()
+        replies = [dict(contradiction=True,line=line,reason='same ID twice') for line in ('invented','assert new')]
+        client.request.side_effect = [dict(choices=[dict(message=dict(content=json.dumps(r)))]) for r in replies]
+        current = dict(queue='queue-r3',atoms=[dict(id='x',test_code='    assert new')])
+        for _ in range(2):
+            result = team.review_test(self.config,self.registry,lambda *a:client,self.record,
+                                      'repeat must be replayed',current,dict(atom='x'))
+            self.assertEqual(result['line'],'assert new')
+        self.assertEqual(client.request.call_count,2)
+
+    def test_attempt_feedback_survives_later_failure(self):
+        for i in [1,2]:
+            path = self.record.out/'abc'/'attempts'/str(i)
+            path.mkdir(parents=True)
+            (path/'worker.json').write_text(json.dumps(dict(summary='first' if i==1 else '')))
+        self.assertEqual(team.diagnoses(self.record.out,'abc'),['first'])
+
     def test_cost_attribution(self):
         path = self.record.out/'ledger.json'
         client = client_for('planner',dict(model='q',budget_file=str(path),budget_attempt='abc',endpoint='http://127.0.0.1'))

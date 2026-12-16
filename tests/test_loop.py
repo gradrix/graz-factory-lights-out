@@ -112,6 +112,23 @@ class LoopTests(unittest.TestCase):
         return loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
                         run_steps=queue, client_for=lambda role, local: final, plan=planner)
 
+    def test_extra_round_only_for_reviewed_test_error(self):
+        from unittest.mock import patch
+        queue = FakeQueue(fail={'one','two','three','four'})
+        def planner(prompt,workspace,out):
+            self.prompts.append(prompt)
+            return plan(['one','two','three','four'][len(self.prompts)-1])
+        with patch.object(loop.team,'specialists'), patch.object(loop.team,'review_test',
+                return_value=dict(contradiction=True,line='assert x',reason='invalid fixture')) as review:
+            result = loop.run('Build a tool.',self.repo,self.root/'out',
+                              config={'model':'local-a','specialists':True},registry=REGISTRY,
+                              run_steps=queue,client_for=lambda *a:None,plan=planner)
+        self.assertEqual(len(result['rounds']),4)
+        self.assertEqual(result['status'],'stopped')
+        self.assertIn('invalid fixture',self.prompts[3])
+        self.assertIn('Previous failed fixture',self.prompts[3])
+        review.assert_called_once()
+
     def test_handoffs_limit_context_to_interfaces(self):
         plan = [dict(id=name, behaviour='contract '+name, files=[name], test_code='private test')
                 for name in ('api','other','handler','client')]

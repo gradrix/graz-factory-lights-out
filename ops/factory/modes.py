@@ -11,7 +11,7 @@ it; the issue loop's qwen4-35b refused the base level "medium", 2026-12-10).
 """
 from dataclasses import dataclass
 
-ROLES = ('intent', 'planner', 'coder', 'qa', 'researcher', 'test_designer')
+ROLES = ('intent', 'planner', 'coder', 'qa', 'researcher', 'test_designer', 'test_reviewer')
 MODES = ('local', 'hybrid', 'frontier-only')
 HOSTED = 'codex:'
 

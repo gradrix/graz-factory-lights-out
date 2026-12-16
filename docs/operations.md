@@ -870,3 +870,8 @@ Use a fresh output file. For each task and seed, compare inline versus inline wi
 Python versus file-backed Python at high effort. Compare low, high and xhigh only
 within the file-backed arm. Report accuracy, token costs and time separately.
 This is a screening study. It cannot establish the best coding or QA setting.
+
+On exhaustion, the planner receives the failed test and bounded worker reports.
+After two revisions a specialist test reviewer can authorize one additional
+revision by identifying a contradiction and quoting the fixture. The original
+acceptance criteria, independent probe and request budget still apply.
