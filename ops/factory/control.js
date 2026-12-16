@@ -251,6 +251,18 @@ function historyRows(builds){
 function drawWork(builds){
   const live=builds.filter(b=>b.live), current=get('current'), queue=get('queue'), alerts=get('alerts')
   for(const node of [current,queue,alerts])node.replaceChildren()
+  const report=get('outcomes'), o=data.outcomes
+  report.replaceChildren()
+  if(o){
+    add(report,'h3',o.verified+' of '+o.intents+' requests reached a verified pull request')
+    add(report,'p',o.first_verified+' on the first observed attempt · '+o.deployed+' recorded live · '+o.rollbacks+' rollbacks')
+    add(report,'p',o.runs+' runs · '+o.interrupted+' without recent progress · '+o.resumes+' automatic resumes · '+o.interventions+' logged interventions')
+    if(o.mean_to_verified_s!=null)add(report,'p','Mean time to verified PR · '+duration(o.mean_to_verified_s))
+    if(o.tokens_per_verified!=null)add(report,'p',number(o.tokens_per_verified)+' tokens per verified request')
+    add(report,'p',number(o.tokens)+' recorded tokens · '+o.missing_cost+' runs with incomplete costs')
+    add(report,'p','Recorded steps · '+duration(o.wait_s)+' GPU wait · '+duration(o.model_s)+' inference · '+duration(o.check_s)+' checks')
+    add(report,'small','Grouped by issue, request text and base commit. Unmatched runs · '+o.unmatched+'. Deployment history does not confirm current health.')
+  }
   const lease=data.infra.lease, holder=lease?.holder, waiting=lease?.waiting||[]
   const jobs=waiting.filter(j=>j.name?.startsWith('factory:'))
   const active=live.filter(b=>!b.gpu?.waiting).flatMap(b=>b.stages.flatMap((s,i)=>s.rounds.flatMap(r=>
@@ -285,10 +297,10 @@ function drawWork(builds){
 function drawMonitor(){
   const rail=get('rail'), focus=get('focus'), counts=get('counts')
   const builds=(data.projects||[]).map(p=>({...p,key:'project/'+p.name,title:'Trial · '+p.name,
-    live:!p.finished && ['planning','building','running'].includes(p.status) && (!!p.gpu || data.at-p.updated<300)}))
+    live:p.active}))
   for(const req of data.requests) for(const run of req.runs){
     builds.push({key:req.issue+'/'+run.id,title:req.issue,goal:req.title,run,stale:run.stale,direct:run.progressive,
-      live:!run.finished&&!run.stale,updated:run.updated,finished:run.finished,
+      live:run.active,gpu:run.gpu,lifecycle:run.lifecycle,next_action:run.next_action,updated:run.updated,finished:run.finished,
       status:run.outcome||run.phase,stages:[{goal:run.objective,status:run.outcome||run.phase,rounds:run.rounds}],
       calls:run.usage?.reduce((n,r)=>n+r.calls,0),tokens:run.usage?.reduce((n,r)=>n+r.tokens,0),
       missing:run.usage?.some(r=>r.missing)})
@@ -296,11 +308,11 @@ function drawMonitor(){
   builds.sort((a,b)=>Number(b.live)-Number(a.live)||b.updated-a.updated)
   for(const b of builds){
     b.trial=b.key.startsWith('project/')
-    b.stale ||= !b.live && !b.finished && ['planning','building','running'].includes(b.status)
-    b.problem=b.stale||['failed','failed_holdout','rejected','stopped','error','exhausted'].includes(b.status)
-    b.success=['verified','delivered','accepted'].includes(b.status)
+    b.status=b.lifecycle||b.status
+    b.problem=b.stale||['deploy_failed','rolled_back','reconciling','failed','failed_holdout','rejected','stopped','error','exhausted'].includes(b.status)
+    b.success=['verified','delivered','accepted','deployed'].includes(b.status)
     b.label=b.live && b.gpu?.waiting?'Waiting for GPU'+(b.gpu.seconds==null?'':' · '+duration(b.gpu.seconds)):
-      b.live && b.gpu?.lending?'Lending GPU':b.live?'Active':b.stale?'No recent activity':String(b.status||'Unknown').replaceAll('_',' ')
+      b.live && b.gpu?.lending?'Lending GPU':String(b.status||'Unknown').replaceAll('_',' ')
     b.stages.forEach((s,i)=>s.rounds.forEach(r=>r.steps.forEach(a=>{a.key=[b.key,i,r.name,a.id].join('/')})))
   }
   if(view==='home'){
@@ -339,6 +351,7 @@ function drawMonitor(){
     add(card,'p',b.gpu.holder?'GPU assigned to '+b.gpu.holder+'. This build is waiting for inference.':'Waiting for the scheduler to assign the GPU.')
     add(card,'a','View GPU queue →','/gpu')
   }
+  if(b.next_action && !b.gpu?.waiting)add(result,'p',b.next_action)
   if(b.run){
     const card=add(result,'article')
     add(card,'small',b.title+' · '+new Date(b.run.start*1000).toLocaleString())
@@ -381,7 +394,7 @@ function drawMonitor(){
     add(cell,'small',label);add(cell,'b',value)
   }
   if(b.updated) add(rail,'small','Last activity '+clock(b.updated)+(b.role&&!b.finished?' · Pending '+b.role:'')+
-     (!b.finished&&data.at-b.updated>300?' · No recent update':''))
+     (b.stale?' · No recent update':''))
   const active=all.find(a=>a.status==='running')||all.filter(a=>a.start).at(-1)||all[0]
   let chosen
   const nodes=[]
@@ -650,7 +663,14 @@ async function submitReview(checkOnly){
   const creating=payload.action==='create'
   const note=get(creating?'sendStatus':'chatStatus')
   try{
+    // Retain only the random receipt ID under a digest, never the draft or bearer token.
+    const {updated,...intent}=payload
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(intent)))
+    const key='factory:pending:'+Array.from(new Uint8Array(bytes)).join('-')
+    payload.operation=localStorage.getItem(key)||crypto.randomUUID().replaceAll('-','')
+    if(!checkOnly)localStorage.setItem(key,payload.operation)
     const result=await chat(checkOnly?{...payload,action:'check_'+payload.action}:payload)
+    localStorage.removeItem(key)
     const issue=payload.repo+'#'+result.number
     note.textContent=''
     if(result.recovered)alert('Found the existing submission in '+issue+'. No second message was sent.')

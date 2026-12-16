@@ -124,7 +124,8 @@ def safe_point():
     _log(dict(me, **{'from': wall}))
     code = None
     try:
-        code = subprocess.run([lease_bin(), 'checkpoint'], check=False).returncode
+        code = subprocess.run([lease_bin(), 'checkpoint'], check=False,
+                              env=dict(os.environ,GFLO_DRAINED_CHECKPOINT='1')).returncode
     finally:
         waited = time.monotonic() - start
         _log(dict(me, **{'from': wall, 'to': round(wall + waited, 3)}))

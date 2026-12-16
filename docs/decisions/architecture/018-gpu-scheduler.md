@@ -156,3 +156,29 @@ grants is unchanged.
 ## Update 2026-12-15: vLLM
 
 The model server is vLLM (one model, always resident, 93% of the VRAM); the llama.cpp router and `ops/gpu/router_unload.py` are gone. A media lease now makes the guard `ops/gpu/vllm_guard.py` stop the vLLM container; the hook `ops/gpu/media_hook.py` starts the image only once the server no longer answers. The guard queues an `interactive` LLM lease at once, so it is next when the image job releases, starts vLLM under it (about 3 min) and releases once vLLM answers; LLM callers wait their turn meanwhile. Sleep mode (faster) was not used: its endpoints need vLLM's dev mode, whose admin routes the API key does not cover. Operations: docs/operations.md, "Model server".
+
+## 2026-12-17 · Bounded turns for waiting batch jobs
+
+The owner requested fair access after overnight jobs repeatedly overtook
+a ready trial. In reliability unit 77 the implementer chose these initial
+parameters from a saturated single GPU replay. They remain tuning choices.
+
+A polling, top-level batch LLM waiting five minutes may compete as factory
+for a turn. Within eligible batch jobs, the earliest wait wins after charging
+up to five minutes for recent service by job prefix. Service decays with a
+15 minute half-life. The charge counts held or borrowed time, excluding
+explicit idle phases. Splitting one job into repeated requests under the
+same prefix retains its charge. Prefixes are scheduling hints, not identity.
+
+During contention with an aged job the ordinary turn is at most five minutes
+and the aged turn two minutes, subject to safe points and any shorter configured
+slice. After the aged turn rotates or ends, another boost waits five minutes.
+Interactive work retains precedence. Sleeping waiters, media and nested leases
+do not qualify. A holder can keep working when nobody else is ready. This is
+a sharing policy, not a deadline guarantee. A non-cooperating job or sustained
+interactive traffic can still delay handoff. Setting the slice to zero disables
+both rotation and aging.
+
+The design borrows waiting-time priority from Slurm multifactor and queue
+usage history from Kueue admission fair sharing. The single-device controller
+uses its existing locked state and does not require either service.

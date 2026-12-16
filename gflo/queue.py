@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 
+from . import checkpoint
 from .overnight import FINAL, outcome
 
 BRANCH = 'gflo/queue'
@@ -128,7 +129,7 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
             done = queue['done'].get(step['id'], {})
             if done.get('status') == 'accepted' and not done.get('commit'):  # interrupted while integrating
                 done['commit'] = merge(clone, step, done)
-                queue_path.write_text(json.dumps(queue, indent=1) + '\n')
+                checkpoint.save(queue_path, queue)
             if done.get('commit'):
                 continue
             if done.get('status') in FINAL | {'not integrated'}:
@@ -155,7 +156,7 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
                     if step.get('atom') and 'passes before any change' in str(error):  # the behaviour exists already
                         queue['done'][step['id']] = {'status': 'already satisfied', 'detail': str(error)[:300],
                                                      'commit': git(clone, 'rev-parse', 'HEAD')}
-                        queue_path.write_text(json.dumps(queue, indent=1) + '\n')
+                        checkpoint.save(queue_path, queue)
                         shutil.rmtree(directory, ignore_errors=True)
                         continue
                     shutil.rmtree(directory, ignore_errors=True)
@@ -184,10 +185,10 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
             (directory / 'run.log').write_text(log)
             result = outcome(state, log, status)
             queue['done'][step['id']] = result
-            queue_path.write_text(json.dumps(queue, indent=1) + '\n')  # an accepted run is recorded before integration
+            checkpoint.save(queue_path, queue)  # an accepted run is recorded before integration
             if result['status'] == 'accepted':
                 result['commit'] = merge(clone, step, result)
-                queue_path.write_text(json.dumps(queue, indent=1) + '\n')
+                checkpoint.save(queue_path, queue)
             if step.get('atom') and not result.get('commit') and git(clone, 'log', '-1', '--format=%s') == f'atom test: {step["atom"]["id"]}':
                 git(clone, 'reset', '-q', '--hard', 'HEAD~1')  # an atom not built leaves no failing test on the branch
             if not result.get('commit'):
@@ -197,7 +198,7 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
     finally:
         if temporary:
             temporary.cleanup()
-        queue_path.write_text(json.dumps(queue, indent=1) + '\n')
+        checkpoint.save(queue_path, queue)
         report.write_text(queue_report(queue, steps, clone))
     committed = sum(bool(queue['done'].get(step['id'], {}).get('commit')) for step in steps)
     return {'report': str(report), 'committed': committed, 'steps': len(steps)}

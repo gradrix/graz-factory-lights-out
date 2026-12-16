@@ -94,6 +94,52 @@ class TimeSlice(Base):
         self.tick(1)
         self.assertTrue(self.gpu.should_yield(a))
 
+    def test_ready_batch_gets_one_turn_under_sustained_factory_pressure(self):
+        main = self.ask('skills:night','factory')
+        self.gpu.try_grant(main)
+        batch = self.ask('trial:one')
+        self.tick(299)
+        self.assertFalse(self.gpu.try_grant(batch))
+        self.assertFalse(self.gpu.should_yield(main))
+        self.tick()
+        self.gpu.try_grant(batch)
+        self.assertFalse(self.gpu.yield_turn(main,drained=False))
+        self.assertFalse(self.gpu.try_grant(batch))
+        self.assertTrue(self.gpu.yield_turn(main))
+        self.assertTrue(self.gpu.try_grant(batch))
+        with self.assertRaises(ValueError):
+            self.ask('nested','factory',parent=batch)
+        self.tick(60)
+        owner = self.ask('owner','interactive')
+        self.assertTrue(self.gpu.yield_turn(batch))
+        self.assertTrue(self.gpu.try_grant(owner))
+        self.gpu.release(owner)
+        self.assertTrue(self.gpu.try_grant(batch))
+        self.tick(60)
+        self.assertTrue(self.gpu.yield_turn(batch))
+        self.assertTrue(self.gpu.try_grant(main))
+        self.assertEqual(self.gpu.status()['waiting'][0]['cls'],'batch')
+
+    def test_recent_source_usage_breaks_ties_and_sleepers_do_not_age(self):
+        first = self.ask('skills:old')
+        self.gpu.try_grant(first)
+        self.tick(200)
+        self.gpu.release(first)
+        main = self.ask('build:work','factory')
+        self.gpu.try_grant(main)
+        old = self.ask('skills:new')
+        sleeping = self.ask('other:sleep')
+        self.gpu.idle(sleeping)
+        self.tick(10)
+        other = self.ask('trial:one')
+        self.tick(280)
+        for lid in (old,other):
+            self.gpu.try_grant(lid)
+        self.tick(20)
+        self.assertTrue(self.gpu.yield_turn(main))
+        self.assertTrue(self.gpu.try_grant(other))
+        self.assertFalse(self.gpu.try_grant(sleeping))
+
     def test_the_default_slice_is_20_minutes(self):
         with mock.patch.dict(os.environ):
             os.environ.pop('GPU_LEASE_SLICE', None)
@@ -113,6 +159,33 @@ class Lease(unittest.TestCase):
 
 
 class Checkpoint(Lease):
+    def test_legacy_relay_waits_for_drain_before_shorter_handoff(self):
+        gpu = lease.Gpu(Path(self.dir.name))
+        job = gpu.request('skills:night','factory',pid=os.getpid())
+        gpu.try_grant(job)
+        batch = gpu.request('experiment',pid=os.getpid())
+        with gpu._state() as state:
+            state['holder']['granted'] -= 310
+            state['waiting'][0]['phase_since'] -= 310
+        self.assertFalse(gpu.try_grant(batch))
+        self.assertTrue(gpu.should_yield(job))
+        env = dict(self.env,GPU_LEASE_ID=job)
+        env.pop('GFLO_DRAINED_CHECKPOINT',None)
+        cmd = [sys.executable,str(LEASE),'checkpoint']
+        subprocess.run(cmd,env=env,check=True,timeout=4)
+        self.assertEqual(self.status()['holder']['id'],job)
+        with subprocess.Popen(cmd,env=dict(env,GFLO_DRAINED_CHECKPOINT='1')) as child:
+            try:
+                for _ in range(60):
+                    if gpu.try_grant(batch):
+                        break
+                    time.sleep(.03)
+                self.assertEqual(self.status()['holder']['id'],batch)
+                self.assertIsNone(child.poll())
+            finally:
+                gpu.release(batch)
+            self.assertEqual(child.wait(timeout=4),0)
+
     def test_a_process_whose_sibling_gave_the_gpu_away_waits_too(self):
         gpu = lease.Gpu(Path(self.dir.name))
         job = gpu.request('queue:a', 'batch', pid=os.getpid())

@@ -51,7 +51,10 @@ def observe(state, previous, metrics, now, wall, boot):
     for entry, label in ([(holder, phase)] if holder else []) + [
             (e, 'parked' if e.get('idle') else 'queued') for e in queue]:
         start = entry.get('phase_since', entry.get("idle") or (entry["ts"] if label == "queued" else entry.get("granted", entry["ts"])))
-        rows.append(dict(name=entry['name'], cls=entry['cls'], phase=label, age=max(0, int(now - start))))
+        row = dict(name=entry['name'], cls=entry['cls'], phase=label, age=max(0, int(now - start)))
+        if entry.get('aged'):
+            row['aged'] = True
+        rows.append(row)
     # batch work (skills lab, replays) waits behind stricter and equal jobs by design: warn only after 3 h; image and
     # factory work should never wait 30 min (2026-12-15: eight pings a night for lab cells taking turns)
     if any(r["phase"] == "queued" and r["cls"] != 'batch' and r["age"] >= 1800 for r in rows):

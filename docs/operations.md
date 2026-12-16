@@ -1157,3 +1157,37 @@ Review candidate differences and validate separately before promotion.
 A failed attempt stays recorded and does not retry the same snapshot automatically.
 To disable future ticks, remove only the gflo-study entry from the rig user's
 crontab. The controller source stays pinned until reinstalled.
+
+### Factory recovery and service measurements
+
+Request, engine and queue checkpoints use atomic replacement. A run lock
+serializes duplicate starts. The prepared Git head and target are recorded
+before publishing. On restart, publishing checks the exact remote branch.
+A conflicting head requires operator review. Reconciling only looks for an
+open PR with the exact source repository, branch, head SHA and target main.
+The controller limits automatic resumes and leaves unresolved publication
+on the same run. Inspect the repository and all PR states before acting.
+If Forgejo accepted nothing and the reviewed head is still correct, the
+operator may open that exact PR manually. Resume the original request command
+against the same output directory to reconcile. Never reset a receipt just
+because a response timed out. A closed or merged PR requires separate review.
+
+Dashboard submissions store an opaque pending operation ID in browser storage
+under a digest. The server persists receipts under FACTORY/.submissions.
+Check delivery with the original message in the original browser profile.
+A missing marker in the bounded lookup is inconclusive. Inspect the complete
+Forgejo thread and closed issues before any manual resolution. Losing both
+the browser key and the short server duplicate window can defeat deduplication.
+
+The delivery panel groups observed issue runs by exact request, issue and base.
+A verified PR requires a version 2 acceptance receipt. Timings cover observed
+steps, and deployment status is a historical receipt. Missing costs and
+unmatched runs suppress tokens per verified request. Manual interventions
+come from recorded controller actions. Experiments stay out of these totals.
+See scheduler decision 018 for temporary batch turns and limits on latency.
+
+During upgrades the checkpoint CLI keeps the previous turn length for callers
+without a drained admission signal until they return from explicit idle.
+The relay reserves concurrent requests under the admission lock and only
+takes a checkpoint after the last in-flight request completes. The GPU page
+shows priority turns and the longest current wait separately from grant history.

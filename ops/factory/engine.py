@@ -474,7 +474,8 @@ class Record:
     def save(self, stage, value, **fields):
         self.data[stage] = value
         self.data.update(fields)
-        self.path.write_text(json.dumps(self.data, indent=1) + '\n')
+        from gflo import checkpoint
+        checkpoint.save(self.path, self.data)
         with (self.out / 'events.jsonl').open('a') as events:
             events.write(json.dumps({'at': round(time.time(), 3), 'stage': stage, **fields}) + '\n')
 

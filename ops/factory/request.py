@@ -13,6 +13,8 @@ DIR/status.json says where it is: {"phase": cloning|engine|pushing|done|failed, 
 The engine's own record is DIR/engine/record.json. Rerunning the same command continues.
 """
 import argparse
+import fcntl
+import http.client
 import json
 import re
 import shutil
@@ -28,6 +30,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
 
 import engine  # noqa: E402
+from gflo import checkpoint
 from gflo.hosted import client_for  # noqa: E402
 import experience  # noqa: E402
 from gflo.prepare import manifest_names  # noqa: E402
@@ -57,7 +60,8 @@ def status(out, **fields):
     path = Path(out) / 'status.json'
     data = json.loads(path.read_text()) if path.exists() else {}
     data.update(fields)
-    path.write_text(json.dumps(data, indent=1) + '\n')
+    if fields:
+        checkpoint.save(path, data)
     return data
 
 
@@ -143,9 +147,9 @@ def start_project(repo, name):
     git(repo, 'commit', '-qm', START_MESSAGE)
 
 
-def deliver(out, base, model_head, branch, url, token, clone=None):
+def prepare_branch(out, base, model_head, branch, clone=None):
     """Replay the engine's step commits (model_head..gflo/queue of its last integration clone: after repairs, the last
-    round's) onto BASE and push BRANCH."""
+    round's) onto BASE on BRANCH."""
     repo, clone = Path(out) / 'repo', Path(clone or Path(out) / 'engine' / 'queue' / 'integration')
     git(repo, 'fetch', '-q', str(clone), f'gflo/queue:refs/gflo/steps')
     commits = git(repo, 'rev-list', '--reverse', f'{model_head}..refs/gflo/steps').split()
@@ -156,7 +160,6 @@ def deliver(out, base, model_head, branch, url, token, clone=None):
         git(repo, 'cherry-pick', '--allow-empty', commit)
     if git(repo, 'diff', '--name-only', base, branch) == '':
         raise RuntimeError('the replayed change is empty')
-    git(repo, 'push', '-q', url, f'{branch}:refs/heads/{branch}', token=token)
     return git(repo, 'rev-parse', branch)
 
 
@@ -166,7 +169,7 @@ def open_pr(api, token, repo, issue, title, branch, body, opener=None):
         headers={'Authorization': f'token {token}', 'Content-Type': 'application/json'})
     opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({})).open
     with opener(request, timeout=60) as response:
-        return json.load(response)['html_url']
+        return json.load(response)
 
 
 def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
@@ -263,8 +266,22 @@ def remember(ledger, args, out, result):
              'question': (record.get('outcome') or {}).get('question')}
     entry['failure_attribution'] = experience.classify(entry)
     Path(ledger).expanduser().parent.mkdir(parents=True, exist_ok=True)
-    with Path(ledger).expanduser().open('a') as f:
-        f.write(json.dumps(entry) + '\n')
+    with Path(ledger).expanduser().open('a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        terminated = True
+        for line in f:
+            terminated = line.endswith('\n')
+            try:
+                old = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(old,dict) and old.get('run') == entry['run']
+                    and old.get('outcome') == entry['outcome']):
+                return
+        f.write(('' if terminated else '\n') + json.dumps(entry) + '\n')
+        f.flush()
+        os.fsync(f.fileno())
 
 
 RUNTIME_DIR = Path('~/.config/gflo/runtime').expanduser()  # owner grants, the same ones serve.py applies in production
@@ -335,7 +352,70 @@ def runtime_contract(repo, directory=None):
     return '\n'.join(lines)
 
 
+def confirmed_pr(row, state):
+    head, base = row.get('head') or {}, row.get('base') or {}
+    if (row.get('state') == 'open' and head.get('ref') == state['branch']
+            and head.get('sha') == state['head'] and base.get('ref') == 'main'
+            and all((side.get('repo') or {}).get('full_name') == state['target'] for side in (base, head))):
+        return row.get('html_url')
+
+
+def reconcile(args, state, opener):
+    """Only an open PR for our exact published branch and SHA can finish a lost POST."""
+    endpoint = f'{args.api}/repos/{args.repo}/pulls'
+    token = Path(args.token_file).expanduser().read_text().strip()
+    read = opener or urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    for page in range(1, 6):
+        query = urllib.request.Request(f'{endpoint}?state=open&limit=50&page={page}',
+                                       headers={'Authorization': f'token {token}'})
+        with read(query, timeout=15) as response:
+            rows = json.load(response)
+        if not rows:
+            break
+        for row in rows:
+            pr = confirmed_pr(row,state)
+            if pr:
+                return pr
+    return None
+
+
+def publish(args, state, url, token, opener):
+    out = Path(args.out)
+    branch, head = state['branch'], state['head']
+    if state['target'] != args.repo or branch != f'gflo/issue-{args.issue}-{out.name}':
+        raise ValueError('publication target changed')
+    if state['phase'] == 'publishing':
+        ref = f'refs/heads/{branch}'
+        remote = git(out/'repo', 'ls-remote', '--heads', url, ref, token=token)
+        if not remote:
+            git(out/'repo', 'push', '-q', url, f'{head}:{ref}', token=token)
+        elif remote.split()[0] != head:
+            raise ValueError('remote branch changed')
+        # After this durable boundary only read-only reconciliation is allowed.
+        state = status(out, phase='reconciling', error='Check the pull request for this branch before retrying.')
+        thread = getattr(args, 'thread', None)
+        asked = f'#{args.issue}' if not thread or thread == f'{args.repo}#{args.issue}' else thread
+        try:
+            response = open_pr(args.api, token, args.repo, asked, args.title, branch, pr_body(asked, out), opener)
+            pr = confirmed_pr(response,state)
+        except (OSError, ValueError, KeyError, http.client.HTTPException):
+            pr = reconcile(args, state, opener)
+    else:
+        pr = reconcile(args, state, opener)
+    if not pr:
+        return state
+    return status(out, phase='done', outcome='delivered', pr=pr, error=None)
+
+
 def run(args, *, run_request=None, opener=None):
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    with (out/'.request.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return run_locked(args, run_request, opener)
+
+
+def run_locked(args, run_request, opener):
     result = build(args, run_request=run_request, opener=opener)
     if result.get('phase') in ('done', 'failed') and not result.get('remembered'):
         remember(getattr(args, 'ledger', None) or LEDGER, args, args.out, result)
@@ -353,6 +433,8 @@ def build(args, *, run_request=None, opener=None):
     if state.get('phase') == 'done':
         return state
     try:
+        if state.get('phase') in ('publishing', 'reconciling'):
+            return publish(args, state, url, token, opener)
         status(out, phase='cloning', remembered=False, error=None)
         base, model_head = prepare(url, out, token)
         status(out, phase='engine', base=base)
@@ -390,15 +472,13 @@ def build(args, *, run_request=None, opener=None):
             import team
             verdict = team.release_check(record, git(record['integration'], 'rev-parse', 'HEAD'))
             status(out, phase='release_check', integration_test=verdict)
-        status(out, phase='pushing')
-        head = deliver(out, base, model_head, branch, url, token, record.get('integration'))
-        # known limit (QA 23c F5): a PR created by Forgejo whose answer was lost is reported as a failure
-        thread = getattr(args, 'thread', None)
-        asked = f'#{args.issue}' if not thread or thread == f'{args.repo}#{args.issue}' else thread
-        pr = open_pr(args.api, token, args.repo, asked, args.title, branch, pr_body(asked, out), opener)
-        return status(out, phase='done', outcome='delivered', branch=branch, head=head, pr=pr, error=None,
-                      verification_version=(record.get('verification') or {}).get('version', 0))
+        head = prepare_branch(out, base, model_head, branch, record.get('integration'))
+        state = status(out, phase='publishing', target=args.repo, branch=branch, head=head,
+                       verification_version=(record.get('verification') or {}).get('version', 0))
+        return publish(args, state, url, token, opener)
     except Exception as error:  # recorded for the issue loop; never the token (git and the API do not echo it)
+        if status(out).get('phase') in ('publishing','reconciling'):
+            return status(out, error='Publication uncertain. Check the remote branch and pull request.')
         detail = getattr(error, 'stderr', '') or str(error)
         return status(out, phase='failed', remembered=False, error=f'{type(error).__name__}: {detail}'[-800:])
 

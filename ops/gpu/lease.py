@@ -2,7 +2,7 @@
 """One GPU, one holder: priority leases for every GPU user on the rig (architecture decision 018, unit 28).
 
 Classes, strictest first: interactive (the owner asked now), factory (a factory question or run, also ones the factory
-asked for itself), batch (benchmarks). The strictest waiting class goes first, then the oldest request. A request made
+asked for itself), batch (benchmarks). A ready batch LLM can earn a temporary factory turn after five minutes. A request made
 from the holder's own process tree (GPU_LEASE_ID set) is granted at once as a nested lease, never above its
 parent's class. Batch work gives way only at safe points: `checkpoint` releases when a stricter request waits, waits
 its turn (keeping its place) and returns; a holder whose nested leases still run does not give way. A local holder
@@ -123,6 +123,14 @@ class Gpu:
                 events.append((entry, old, phase, since))
         for lid, (old, since, entry) in previous.items():
             events.append((entry, old, 'reaped' if lid in reaped else 'released', since))
+        for entry, old, phase, since in events:
+            if old in ('held', 'borrowed') and entry.get('kind') == 'llm':
+                recent = state.setdefault('service', {})
+                source = entry['name'].partition(':')[0]
+                used, at = recent.get(source, (0, now))
+                recent[source] = [min(900, used * 0.5 ** ((now-at)/900) + max(0, now-since)), now]
+                if len(recent) > 128:
+                    del recent[min(recent,key=lambda k: recent[k][1])]
         return [dict(at=int(time.time()), id=e['id'], name=e['name'][:120], cls=e['cls'],
                      prior=old, phase=phase, seconds=round(max(0, now - since), 2))
                 for e, old, phase, since in events]
@@ -164,6 +172,45 @@ class Gpu:
                 tmp.replace(self.file)
                 if events:
                     self._record(events)
+
+    def _age_batch(self, state):
+        """One ready batch LLM can compete with factory work after five minutes.
+
+        Persist the effective class so existing polling clients agree on the
+        next grant. Keep original queue order. Never interrupt a model call.
+        """
+        holder = state['holder'] or {}
+        ready = [w for w in state['waiting'] if not w.get('idle') and not w.get('parent')]
+        if holder.get('idle') or holder.get('nested') or holder.get('kind') == 'media' or holder.get('loan'):
+            return
+        if not self.slice_s or holder.get('aged') or any(w.get('aged') for w in ready):
+            return
+        if not any(w.get('cls') == 'factory' for w in [holder, *ready]):
+            return
+        now = self.clock()
+        if now < state.get('next_batch_turn', 0):
+            return
+        eligible = [w for w in ready if w['cls'] == 'batch' and w.get('kind') == 'llm'
+                    and now - w.get('phase_since', now) >= 300
+                    and now - w.get('asked', 0) <= ASKED_WITHIN_S]
+        if eligible:
+            # Recent service by source counts against a burst of new jobs,
+            # but can never outweigh more than five minutes of extra wait.
+            recent = state.get('service', {})
+            def rank(w):
+                source = w['name'].partition(':')[0]
+                used, at = recent.get(source, (0, now))
+                return w['phase_since'] + min(300, used * 0.5 ** ((now-at)/900))
+            promoted = min(eligible,key=rank)
+            promoted.pop('used',None)  # the previous partial batch slice is not the new turn
+            promoted.update(cls='factory', aged=True)
+
+    def _rotate(self, holder, state):
+        holder['ts'] = self.clock()
+        holder.pop('used', None)
+        if holder.pop('aged', False):
+            holder['cls'] = 'batch'
+            state['next_batch_turn'] = self.clock() + 300
 
     def _from_wall(self, state):
         """Times an older copy wrote with the wall clock (the old format, or a process of an older copy still running
@@ -215,7 +262,7 @@ class Gpu:
         with self._state() as state:
             # the cap holds wherever the parent is: holding, nested, or waiting after giving way
             up = self._held(state, parent) or next((w for w in state['waiting'] if w['id'] == parent), None)
-            if up and RANK[cls] < RANK[up['cls']]:
+            if up and RANK[cls] < RANK['batch' if up.get('aged') else up['cls']]:
                 raise ValueError(f'a nested request cannot raise its class above {up["cls"]}')
             state['waiting'].append(entry)
         return entry['id']
@@ -243,11 +290,13 @@ class Gpu:
             if mine is None:
                 return self._held(state, lid) is not None
             mine['seen'] = mine['asked'] = self.clock()
+            self._age_batch(state)
             if mine['ttl']:
                 mine['expires'] = self.clock() + mine['ttl']
             if self._held(state, mine['parent']):
                 state['holder']['nested'].append(mine)
             elif (state['holder'] and state['holder'].get('idle') and not state['holder']['nested']
+                  and not (mine.get('aged') and (state['holder']['kind']=='media' or not self.lend_after))
                   and self._first(state) is mine and self._due(state['holder'], [mine])):
                 # the holder works on the CPU (unit 28f): the GPU goes to this stricter (or slice-due) request now; the
                 # holder keeps its place and its used slice, and waits for the turn at its next safe point
@@ -255,8 +304,7 @@ class Gpu:
                 if RANK[mine['cls']] < RANK[holder['cls']]:
                     holder['used'] = self.clock() - holder.get('granted', self.clock())
                 else:
-                    holder['ts'] = self.clock()
-                    holder.pop('used', None)
+                    self._rotate(holder, state)
                 # it stays parked (keeps its idle mark) until its next safe point asks again: granted back while it
                 # still ran tests on the CPU, it held an unused GPU while others waited (2026-12-15: 6.6 min)
                 holder.pop('loan', None)
@@ -329,6 +377,8 @@ class Gpu:
         with self._state() as state:
             holder = state['holder']
             if holder and holder['id'] == lid:
+                if holder.get('aged'):
+                    state['next_batch_turn'] = self.clock() + 300
                 state['holder'] = None
             elif holder:
                 holder['nested'] = [n for n in holder['nested'] if n['id'] != lid]
@@ -353,7 +403,7 @@ class Gpu:
             return False
         return self._due(holder, state['waiting'])
 
-    def _due(self, holder, waiting):
+    def _due(self, holder, waiting, *, drained=True):
         """A stricter request waits, or the lender of this borrowed GPU wants it back, or an equal one waits and the
         holder's time slice is used up. Parked (idle) waiters do not count."""
         waiting = [w for w in waiting if not w.get('idle')]
@@ -362,22 +412,33 @@ class Gpu:
         if holder.get('loan') and any(w['id'] == holder['loan'] for w in waiting):
             return True
         used = self.clock() - holder.get('granted', self.clock())
-        return bool(self.slice_s) and used >= self.slice_s and any(w['cls'] == holder['cls'] for w in waiting)
+        # Shorter turns only during cross-class contention.
+        quantum = self.slice_s
+        if not drained:
+            # Older relays ask their bundled policy before draining outstanding calls.
+            # The installed CLI must agree with their original quantum.
+            return bool(quantum) and used >= quantum and any(w['cls'] == holder['cls'] for w in waiting)
+        if holder.get('aged'):
+            quantum = min(120, self.slice_s)
+        elif any(w.get('aged') for w in waiting):
+            quantum = min(300, self.slice_s)
+        return bool(quantum) and used >= quantum and any(w['cls'] == holder['cls'] for w in waiting)
 
-    def yield_turn(self, lid, waiter_pid=None):
+    def yield_turn(self, lid, waiter_pid=None, *, drained=True):
         """Give the GPU to a stricter waiter, keeping this lease's place in line; False when nobody stricter waits or
         nested leases still run. A ttl holder waits as waiter_pid (the process that waits for its turn), or on its
         ttl when none is given."""
         with self._state() as state:
             holder = state['holder']
-            if not holder or holder['id'] != lid or holder['nested'] or not self._due(holder, state['waiting']):
+            if drained:
+                self._age_batch(state)
+            if not holder or holder['id'] != lid or holder['nested'] or not self._due(holder, state['waiting'], drained=drained):
                 return False
             holder.pop('loan', None)
             if any(RANK[w['cls']] < RANK[holder['cls']] and not w.get('idle') for w in state['waiting']):  # strict: keeps its place and slice
                 holder['used'] = self.clock() - holder.get('granted', self.clock())
             else:  # a used-up slice: behind the equal waiters, with a fresh slice next time
-                holder['ts'] = self.clock()
-                holder.pop('used', None)
+                self._rotate(holder, state)
             if holder['ttl']:
                 holder['pid'] = waiter_pid
                 holder['pstart'] = self.starts(waiter_pid) if waiter_pid is not None else None
@@ -463,9 +524,13 @@ def main(argv=None):
             # the job keeps working, its `run` takes the turn back when it comes, and its next safe point waits until then
             gpu.idle(parent)
             return 0
+        drained = os.environ.get('GFLO_DRAINED_CHECKPOINT') == '1'
         if parent:
+            if not drained:
+                current = gpu.status()['holder'] or {}
+                drained = current.get('id') == parent and current.get('idle') is not None
             gpu.idle(parent, on=False)  # a model call follows: the GPU is in use again
-        if parent and (gpu.yield_turn(parent, waiter_pid=os.getpid()) or gpu.waiting(parent)):
+        if parent and (gpu.yield_turn(parent, waiter_pid=os.getpid(), drained=drained) or gpu.waiting(parent)):
             say('giving way to another request')
             try:
                 gpu.wait(parent, poll)

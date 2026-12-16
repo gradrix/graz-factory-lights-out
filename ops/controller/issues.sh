@@ -666,6 +666,10 @@ change() {  # REPO N ISSUE_JSON COMMENTS TITLE LINK: build a change request in t
         start_run "$repo" "$n" "$target" "$dir" "$sha"; then
       log "$repo#$n resumed $id ($((${resumed:-0} + 1)) of $RESUMES)"; return 0
     fi
+    if jq -e '.phase == "reconciling" or .phase == "publishing"' <<<"$status" >/dev/null; then
+      log "$repo#$n publication unresolved for $id. Inspect the branch and pull request before resuming."
+      return 0
+    fi
     outcome=died
   fi
   case $outcome in

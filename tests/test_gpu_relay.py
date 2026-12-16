@@ -179,8 +179,10 @@ class KvRoom(RelayTest):
         first.start()
         time.sleep(0.3)
         self.post({'model': 'm', 'messages': []})
+        second_done = time.monotonic()
         first.join()
-        self.assertLess(safe_at[1], slow_done[0])
+        self.assertEqual(len(safe_at),1)
+        self.assertLess(second_done,slow_done[0])
 
     def test_the_room_check_is_off_by_default(self):
         self.assertEqual(relay.KV_BUDGET, 0)

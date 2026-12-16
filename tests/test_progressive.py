@@ -96,6 +96,7 @@ class Progressive(unittest.TestCase):
         with patch.object(progressive,'attempt',return_value=self.attempt()) as attempt:
             self.drive()
             result = self.drive()
+        self.assertEqual(result['route']['mode'],'pi')
         self.assertEqual(attempt.call_count,1)
         self.planner.assert_not_called()
         self.assertEqual(result['verification']['version'],2)
@@ -122,7 +123,8 @@ class Progressive(unittest.TestCase):
 
     def test_prior_attempt_keeps_plan_first(self):
         with patch.object(progressive,'attempt') as attempt:
-            self.drive(earlier=[dict(outcome='failed')])
+            result=self.drive(earlier=[dict(outcome='failed')])
+        self.assertEqual(result['route']['reason'],'previous_attempt')
         attempt.assert_not_called()
         self.planner.assert_called_once()
 

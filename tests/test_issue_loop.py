@@ -873,6 +873,16 @@ class IssueLoop(unittest.TestCase):
         closed = [json.loads(c['data']) for c in calls if c['method'] == 'PATCH' and c['url'].endswith('/repos/o/lab/pulls/9')]
         self.assertEqual(closed, [{'state': 'closed'}])
 
+    def test_expired_reconciliation_never_kicks_off_a_fresh_build(self):
+        self.resumes, self.auto_attempts = '0', '2'
+        self.issue(1, 'Recover publication', 'Keep the branch.', ['factory', 'change'])
+        self.run_loop()
+        self.change({'phase': 'reconciling'}, alive='dead')
+        calls = self.run_loop()
+        self.assertEqual(self.kinds(calls,1),[])
+        self.assertEqual(self.rig_log().count('request.py run'),1)
+        self.assertEqual(self.merges(calls),[])
+
     def test_a_build_that_vanished_carries_on_in_the_same_run_without_spending_an_attempt(self):
         self.resumes, self.auto_attempts = '2', '2'
         self.issue(1, 'Dim the lights', 'At night.', ['factory', 'change'])

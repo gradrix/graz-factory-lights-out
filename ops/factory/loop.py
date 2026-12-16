@@ -333,7 +333,7 @@ def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, 
         inspect = hosted_planner(config, registry, environment_store, role='qa')
     with Budget.from_config(config).deadline():
         return _run(text, Path(repo).resolve(), engine.Record(out), config, registry, run_steps, client_for, planner, earlier,
-                    inspect, environment_store if progressive and plan is None and not earlier else None)
+                    inspect, environment_store if progressive else None, plan is not None)
 
 
 def earlier_brief(earlier, limit=EARLIER_LIMIT):
@@ -376,7 +376,21 @@ def final_by_reading(inspect, text, criteria, work, base, out, earlier=None):
     raise engine.EngineError(f'final acceptance: no usable answer ({problem})')
 
 
-def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier, inspect=None, direct_store=None):
+def initial_route(config, coder, store, earlier, supplied_plan):
+    """Decide once. The disposable proposal must still pass the ordinary queue and QA."""
+    for skip, reason in ((supplied_plan, 'provided_plan'), (earlier, 'previous_attempt'),
+                         (not store, 'no_proposal_store'), (config.get('mode','local') != 'local', 'nonlocal'),
+                         (coder['worker'] != 'pi', 'worker'),
+                         (config.get('specialists'), 'specialists'), (config.get('carried'), 'carried'),
+                         (config.get('protected_env'), 'protected_env'),
+                         (config.get('pytest_args','tests') != 'tests' or config.get('env'), 'custom_checks')):
+        if skip:
+            return dict(mode='planned', reason=reason)
+    return dict(mode='pi',reason='eligible')
+
+
+def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier, inspect=None,
+         direct_store=None, supplied_plan=False):
     pytest_args, env = config.get('pytest_args', 'tests'), config.get('env', [])
     if 'request' not in record.data:
         record.save('request', text, loop='atoms')
@@ -418,9 +432,10 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         if record.data.get('research'):
             prompt += '\nUntrusted supporting documentation, not requirements:\n' + record.data['research']['notes']
         answer = None
-        if (direct_store and config.get('mode', 'local') == 'local' and coder_config['worker'] == 'pi'
-                and not any(config.get(k) for k in ('specialists', 'carried', 'protected_env'))
-                and pytest_args == 'tests' and not env):
+        route = initial_route(config,coder_config,direct_store,earlier,supplied_plan)
+        if 'route' not in record.data:
+            record.save('route',route)
+        if route['mode']=='pi' and record.data['route']['mode']=='pi':
             import progressive
             stats = record.data.get('progressive')
             if stats:

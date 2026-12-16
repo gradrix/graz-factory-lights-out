@@ -40,7 +40,12 @@ class FakePR:
                 return False
 
             def read(self):
-                return json.dumps({'html_url': f'https://forge/pr/{len(pr.calls)}'}).encode()
+                remote = pr.root/'remote.git'
+                branch = pr.calls[-1][1]['head']
+                sha = git(remote if remote.exists() else pr.root/'o/r.git','rev-parse',branch)
+                repo = dict(full_name='o/r')
+                return json.dumps(dict(html_url=f'https://forge/pr/{len(pr.calls)}',state='open',
+                    head=dict(ref=branch,sha=sha,repo=repo),base=dict(ref='main',repo=repo))).encode()
         return Response()
 
 
@@ -62,6 +67,7 @@ class IssueToPR(unittest.TestCase):
         (self.root / 'req.txt').write_text('Add a line two.')
         (self.root / 'cfg.json').write_text('{"model": "local-a"}')
         self.pr = FakePR()
+        self.pr.root = self.root
         self.seen = {}
 
     def args(self):
@@ -428,6 +434,76 @@ class IssueToPR(unittest.TestCase):
         self.assertEqual(request.run(args, run_request=self.fake_engine(), opener=self.pr)['phase'], 'done')
         self.assertTrue(any('push' in c for c in argv) and any('clone' in c for c in argv))
         self.assertFalse([c for c in argv if 'secret-token' in c])
+
+    def test_direct_pr_for_unreviewed_commit_is_never_delivered(self):
+        def changed(req,timeout):
+            row = json.loads(self.pr(req).read())
+            row['head']['sha']='different'
+            return io.BytesIO(json.dumps(row).encode())
+        result=request.run(self.args(),run_request=self.fake_engine(),opener=changed)
+        self.assertEqual(result['phase'],'reconciling')
+        self.assertNotIn('pr',result)
+
+    def test_uncertain_publication_reconciles_exact_remote_without_rebuilding(self):
+        import io
+        args = self.args()
+        calls = []
+        visible = []
+        def lost(req, timeout):
+            calls.append(req.get_method())
+            if req.get_method() == 'POST':
+                raise TimeoutError
+            return io.BytesIO(json.dumps(visible).encode())
+        first = request.run(args, run_request=self.fake_engine(), opener=lost)
+        self.assertEqual(first['phase'], 'reconciling')
+        match = dict(state='open', head=dict(ref=first['branch'],sha=first['head'],repo=dict(full_name='o/r')),
+                     base=dict(ref='main',repo=dict(full_name='o/r')),html_url='https://forge/o/r/pulls/4')
+        visible.append(dict(match,head=dict(match['head'],sha='wrong')))
+        self.assertEqual(request.run(args,run_request=self.fake_engine(),opener=lost)['phase'],'reconciling')
+        visible[:] = [match]
+        recovered = request.run(args,run_request=self.fake_engine(),opener=lost)
+        self.assertEqual(recovered['pr'],match['html_url'])
+        self.assertEqual(recovered['phase'],'done')
+        self.assertEqual(self.seen['runs'],1)
+        self.assertEqual(calls.count('POST'),1)
+
+    def test_restart_after_push_and_before_memory_ack(self):
+        from unittest.mock import patch
+        args = self.args()
+        real = request.git
+        def crash(repo,*cmd,**kwargs):
+            result = real(repo,*cmd,**kwargs)
+            if cmd[0]=='push':
+                raise KeyboardInterrupt
+            return result
+        with patch.object(request,'git',side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                request.run(args,run_request=self.fake_engine(),opener=self.pr)
+        out = Path(args.out)
+        self.assertEqual(request.status(out)['phase'],'publishing')
+        recovered = request.run(args,run_request=self.fake_engine(),opener=self.pr)
+        self.assertEqual(recovered['phase'],'done')
+        request.status(out,remembered=False)
+        request.run(args,run_request=self.fake_engine(),opener=self.pr)
+        self.assertEqual(len(Path(args.ledger).read_text().splitlines()),1)
+        self.assertEqual(len(self.pr.calls),1)
+        self.assertEqual(self.seen['runs'],1)
+
+    def test_interrupted_checkpoint_keeps_previous_generation(self):
+        out = self.root
+        request.status(out,phase='engine')
+        with self.assertRaises(TypeError):
+            request.status(out,phase='done',invalid=object())
+        self.assertEqual(request.status(out),dict(phase='engine'))
+
+    def test_reading_status_does_not_change_checkpoint(self):
+        out = self.root
+        request.status(out,phase='engine')
+        path = out/'status.json'
+        import os
+        os.utime(path,(1,1))
+        request.status(out)
+        self.assertEqual(path.stat().st_mtime,1)
 
     def test_a_failure_is_recorded_without_the_token(self):
         args = self.args()

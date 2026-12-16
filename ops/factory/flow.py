@@ -1,5 +1,5 @@
 """Factory flow view (unit 30 slice A, owner 2026-12-13: "see how each feature/fix/question goes, the flow, duration
-and where it goes; also infra and services"). Read-only: it reads the rig's factory state and renders one page.
+and where it goes; also infra and services"). The dashboard reads rig state. Only reviewed conversations can write to Forgejo.
 
     flow.py serve [--bind 100.64.0.5] [--port 18210]    the page at /, the data at /api.json, /health
     flow.py json                                         the data once, to stdout
@@ -8,14 +8,13 @@ Per request (an issue), newest first: each build run as a timeline of the engine
 check, repairs) with the steps of every queue round, their attempts and the time their worker spent working and waiting
 for the GPU; the outcome, the final check's verdict and unmet points, the repairs' diagnoses, deploy, self-heal and the
 loop's own log for the issue. Beside it the rig: GPU, model router, disk, who holds the GPU lease and who waits, the
-services and the benchmark queue. It never reads secrets: no run login, no runtime env values, only aggregate model, role and usage data from request budgets. Bound to the mesh address only: issue titles of private repositories are shown.
+services and the benchmark queue. The dashboard exposes aggregate role usage. Forgejo credentials stay request-scoped. Bound to the mesh address only: issue titles of private repositories are shown.
 """
 import argparse
 import fcntl
 import hashlib
-import secrets
+import sys
 import sqlite3
-from contextlib import closing
 import html
 import json
 import os
@@ -26,6 +25,9 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from submissions import submit, Unconfirmed
 
 HOME = Path.home()
 FACTORY = Path(os.environ.get('GFLO_FLOW_FACTORY', HOME / 'factory'))
@@ -273,7 +275,7 @@ def role_usage(folder):
     """Only share aggregate model identities and costs. Do not mix retries across builds."""
     key = f'{folder.parent.name}/{folder.name}'
     totals = {}
-    for path in folder.parent.glob('request-budget-*.json'):
+    for path in folder.parent.glob('request-budget*.json'):
         if path.is_symlink():
             continue
         ledger = read_json(path, {}) or {}
@@ -293,6 +295,8 @@ def role_usage(folder):
             row['errors'] += int(call.get('status') == 'error')
             usage = call.get('usage') or {}
             tokens = usage.get('total_tokens')
+            if tokens is None and all(type(usage.get(k)) is int for k in ('input_tokens','output_tokens')):
+                tokens = usage['input_tokens'] + usage['output_tokens']
             if isinstance(tokens, int):
                 row['tokens'] += tokens
             else:
@@ -333,29 +337,118 @@ def activity(engine, rounds):
                [s.get('updated') or 0 for r in rounds for s in r['steps']])
 
 
-def run_view(folder, now):
+def gpu_state(record, directory, state, pid=None):
+    lid = record.get('gpu_lease') or read_json(directory/'gpu-lease.json')
+    holder = state.get('holder') or {}
+    def matches(entry):
+        return bool(lid and entry.get('id') == lid) or bool(pid and entry.get('pid') == pid)
+    for job in state.get('waiting') or []:
+        if matches(job) and not job.get('idle'):
+            since = job.get('phase_since')
+            elapsed = max(0,int(time.clock_gettime(time.CLOCK_BOOTTIME)-since)) if isinstance(since,(int,float)) else None
+            return dict(waiting=True, seconds=elapsed, holder=holder.get('name'))
+    if matches(holder):
+        return dict(waiting=False, lending=holder.get('idle') is not None)
+
+
+def lifecycle(phase, finished, updated, now, gpu, alive=False, deploy=None):
+    """Terminal receipts outrank lingering processes. Parked CPU work is not a GPU waiter."""
+    stale = not finished and not (alive or gpu) and now-updated > 300
+    if finished:
+        gpu = None
+        if deploy:
+            phase = {'live':'deployed','failed':'deploy_failed','reverted':'rolled_back'}.get(deploy,deploy)
+    elif gpu and gpu['waiting']:
+        phase = 'waiting_gpu'
+    elif stale and phase not in ('reconciling','publishing'):
+        phase = 'interrupted'
+    elif gpu and gpu.get('lending'):
+        phase = 'cpu_work'
+    action = {'reconciling':'Check the remote branch and open pull request before resuming.',
+              'publishing':'Verify the published branch before resuming.',
+              'interrupted':'Inspect the last checkpoint and worker before resuming.',
+              'deploy_failed':'Review deployment diagnostics before retrying.',
+              'awaiting_review':'Review the pull request.',
+              'waiting_gpu':'Waiting for the next scheduler handoff.'}.get(phase)
+    return dict(gpu=gpu,lifecycle=phase or 'starting',active=not finished and not stale,stale=stale,next_action=action)
+
+
+def outcomes(requests):
+    groups = {}
+    totals = dict(runs=0,unmatched=0,verified=0,first_verified=0,deployed=0,rollbacks=0,
+                  missing_cost=0,tokens=0,wait_s=0,model_s=0,check_s=0,interrupted=0,resumes=0)
+    for request in requests:
+        for run in sorted(request['runs'],key=lambda r:r['start']):
+            totals['runs'] += 1
+            if run['intent_key']:
+                groups.setdefault((request['issue'],run['intent_key']),[]).append(run)
+            else:
+                totals['unmatched'] += 1
+            totals['missing_cost'] += int(not run['usage'] or any(r['missing'] for r in run['usage']))
+            totals['tokens'] += sum(r['tokens'] for r in run['usage'])
+            totals['wait_s'] += run['totals']['gpu_wait_s']
+            for field in ('model_s','check_s'):
+                totals[field] += run['totals'][field]
+            totals['interrupted'] += int(run['stale'])
+            totals['resumes'] += int(run['resumes']) if str(run['resumes']).isdigit() else 0
+            totals['rollbacks'] += int(run['lifecycle']=='rolled_back')
+    first_seconds = []
+    for runs in groups.values():
+        verified = next((r for r in runs if r['verified']),None)
+        if verified:
+            first_seconds.append(max(0,verified['end']-runs[0]['start']))
+        totals['first_verified'] += int(runs[0]['verified'])
+        totals['verified'] += int(any(r['verified'] for r in runs))
+        totals['deployed'] += int(any(r['lifecycle']=='deployed' for r in runs))
+    return dict(totals,intents=len(groups),
+                mean_to_verified_s=sum(first_seconds)/len(first_seconds) if first_seconds else None,
+                tokens_per_verified=round(totals['tokens']/totals['verified']) if totals['verified']
+                and not totals['missing_cost'] and not totals['unmatched'] else None)
+
+
+def run_view(folder, now, state=None):
     status = read_json(folder / 'status.json', {}) or {}
     record = read_json(folder / 'engine' / 'record.json', {}) or {}
     rounds = queue_rounds(folder / 'engine')
     finished = status.get('phase') in ('done', 'failed')
     updated = max(activity(folder/'engine', rounds), mtime(folder/'status.json') or 0)
-    stale = not finished and now - updated > 300
-    if stale and (folder/'pid').is_file():
+    alive = False
+    pid = None
+    if not finished and (folder/'pid').is_file():
         try:
-            pid = int((folder/'pid').read_text())
-            args = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
-            stale = os.fsencode(folder) not in args
+            candidate = int((folder/'pid').read_text())
+            args = Path(f'/proc/{candidate}/cmdline').read_bytes().split(b'\0')
+            if os.fsencode(folder) in args:
+                alive, pid = True, candidate
         except (ValueError, OSError):
             pass
+    if state is None:
+        state = read_json(LEASE/'state.json',{}) or {}
+    gpu = gpu_state(record,folder/'engine',state,pid)
     start = int(folder.name)
     end = (mtime(folder / 'status.json') or now) if finished else now
     final = record.get('final') or {}
     heal = read_json(folder / 'heal' / 'heal.json')
     deploy = read_json(folder / 'deploy' / 'status.json')
     explore = read_json(folder / 'explore' / 'explore.json')
+    phase = status.get('outcome') or status.get('phase')
+    if phase == 'engine' and record.get('final'):
+        phase = 'verifying'
+    elif phase == 'engine' and rounds:
+        phase = 'building'
+    elif phase == 'engine':
+        phase = 'planning'
+    if phase == 'delivered' and status.get('pr'):
+        phase = 'awaiting_review'
+    request = record.get('request')
+    base = status.get('base') or record.get('base')
+    identity = hashlib.sha256(json.dumps([request,base]).encode()).hexdigest() if request and base else None
+    verified = bool(status.get('outcome')=='delivered' and status.get('pr') and status.get('verification_version')==2)
     return {
+        **lifecycle(phase,finished,updated,now,gpu,alive,(deploy or {}).get('phase')),
+        'intent_key':identity,'verified':verified,
         'id': folder.name, 'workers': worker_runtimes(folder), 'usage': role_usage(folder),
-        'progressive': direct_view(record), 'updated': updated, 'stale': stale,
+        'progressive': direct_view(record), 'updated': updated,
         'integration_check': (record.get('integration_test') or {}).get('passed'), 'start': start, 'end': end, 'finished': finished,
         'phase': status.get('phase'), 'outcome': status.get('outcome'), 'error': (status.get('error') or '')[:500],
         'pr': status.get('pr'), 'code': (folder / 'code.sha').read_text().strip() if (folder / 'code.sha').exists() else None,
@@ -378,7 +471,9 @@ def run_view(folder, now):
     }
 
 
-def requests(now, days=DAYS):
+def requests(now, days=DAYS, state=None):
+    if state is None:
+        state = read_json(LEASE/'state.json',{}) or {}
     events = jsonl(FACTORY / 'loop' / 'events.jsonl', tail=4000)
     by_issue = {}
     for event in events:
@@ -387,16 +482,20 @@ def requests(now, days=DAYS):
     for folder in sorted((FACTORY / 'changes').glob('*/')):
         runs = [r for r in folder.iterdir() if r.is_dir() and r.name.isdigit()]
         recent = [r for r in runs if (mtime(r / 'status.json') or mtime(r) or 0) > now - days * 86400]
+        for old in set(runs)-set(recent):
+            if (read_json(old/'status.json',{}) or {}).get('phase') not in ('done','failed'):
+                if run_view(old,now,state)['active']:
+                    recent.append(old)
         if not recent:
             continue
         m = re.fullmatch(r'([^-]+)-(.+)-(\d+)', folder.name)  # OWNER-REPO-N: owners have no dash, repositories may
         issue = f'{m.group(1)}/{m.group(2)}#{m.group(3)}' if m else folder.name
         latest = max(runs, key=lambda r: int(r.name))
         title = (latest / 'title.txt').read_text().strip() if (latest / 'title.txt').exists() else issue
-        views = [run_view(r, now) for r in sorted(recent, key=lambda r: int(r.name), reverse=True)]
+        views = [run_view(r, now, state) for r in sorted(recent, key=lambda r: int(r.name), reverse=True)]
         out.append({'issue': issue, 'title': title[:200], 'runs': views, 'link': f'{FORGE}/{issue.replace("#", "/issues/")}',
                     'log': [{'at': e.get('at'), 'text': str(e.get('text', ''))[:300]} for e in by_issue.get(issue, [])[-40:]],
-                    'active': not views[0]['finished'] and not views[0]['stale'], 'updated': max(v['updated'] for v in views)})
+                    'active': any(v['active'] for v in views), 'updated': max(v['updated'] for v in views)})
     known = {r['issue'] for r in out}
     for issue, rows in by_issue.items():  # questions and anything else the loop handled without a build
         if issue and issue not in known and rows and rows[-1].get('at', '') >= time.strftime('%Y-%m-%d', time.localtime(now - days * 86400)):
@@ -413,7 +512,7 @@ def command(args, timeout=8):
         return ''
 
 
-def infra(now):
+def infra(now,state=None):
     gpu = None
     smi = shutil.which('nvidia-smi') or '/usr/lib/wsl/lib/nvidia-smi'
     line = command([smi, '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
@@ -431,7 +530,7 @@ def infra(now):
     except OSError:
         pass
     disk = shutil.disk_usage('/')
-    lease = read_json(LEASE / 'state.json', {}) or {}
+    lease = state if state is not None else (read_json(LEASE / 'state.json', {}) or {})
     holder = lease.get('holder') or None
     containers = [dict(zip(('name', 'status', 'image'), row.split('\t')))
                   for row in command(['docker', 'ps', '--format', '{{.Names}}\t{{.Status}}\t{{.Image}}']).splitlines()
@@ -474,15 +573,16 @@ def inventory():
     return result
 
 
-def projects():
-    """Private evaluation projects only. Return counters and queue metadata, never the oracle or traces verbatim."""
-    state = read_json(LEASE/'state.json',{}) or {}
-    waiting = {w['id']:w for w in state.get('waiting') or [] if w.get('id')}
-    holder = state.get('holder') or {}
+def projects(now=None,state=None):
+    """Only share queue metadata, never the oracle or private input."""
+    now = now or time.time()
+    if state is None:
+        state = read_json(LEASE/'state.json',{}) or {}
     rows = []
     folders = sorted((FACTORY/'projects').glob('*/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
     trials = sorted(FACTORY.glob('*/engine/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
-    for path in folders[:12] + trials[:12]:
+    recent = set(folders[:12] + trials[:12])
+    for path in folders + trials:
         trial = path in trials
         root = path.parent.parent if trial else path.parent
         if path.is_symlink() or path.parent.is_symlink() or root.is_symlink() or not re.fullmatch('[a-zA-Z0-9_-]+',root.name):
@@ -490,15 +590,7 @@ def projects():
         data = read_json(path,{}) or {}
         if trial and data.get('loop') != 'atoms':
             continue
-        lease_id = data.get('gpu_lease') or read_json(path.parent/'gpu-lease.json',None)
-        job = waiting.get(lease_id) if isinstance(lease_id,str) else None
-        gpu = None
-        if job:
-            since = job.get('phase_since')
-            elapsed = max(0,int(time.monotonic()-since)) if isinstance(since,(int,float)) else None
-            gpu = dict(waiting=True, seconds=elapsed, holder=holder.get('name'))
-        elif lease_id and holder.get('id') == lease_id:
-            gpu = dict(waiting=False, lending=holder.get('idle') is not None)
+        gpu = gpu_state(data,path.parent,state)
         ledger = path.parent/'request-budget.json'
         calls = (read_json(ledger,{}) or {}).get('calls',[])
         stages, producers = [], {}
@@ -540,7 +632,11 @@ def projects():
                       'building' if data.get('current')==i else 'waiting')
             stages.append(dict(goal=str(goal)[:350]+('…' if len(str(goal))>350 else ''),status=status,rounds=rounds))
             last = max(last,activity(folder,rounds))
-        rows.append(dict(name=root.name,gpu=gpu,status=data.get('status','unknown'),stages=stages,roles=roles,
+        terminal = bool(data.get('finished')) or data.get('status') not in ('planning','building','running','started')
+        life = lifecycle(data.get('status'),terminal,last,now,gpu)
+        if path not in recent and not life['active']:
+            continue
+        rows.append(dict(name=root.name,**life,status=data.get('status','unknown'),stages=stages,roles=roles,
                          parent=(data.get('parent') or {}).get('name'),
                          regression=(data.get('regression') or {}).get('passed'),
                          holdout=(data.get('independent') or {}).get('passed'),
@@ -641,8 +737,18 @@ def study_status(now, lease):
 
 def collect(now=None):
     now = now or time.time()
-    resources = infra(now)
-    return {'at': now, 'study': study_status(now, resources.get('lease') or {}), 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': resources}
+    state = read_json(LEASE/'state.json',{}) or {}
+    resources = infra(now,state)
+    issues = requests(now,state=state)
+    summary = outcomes(issues)
+    cutoff = time.strftime('%Y-%m-%dT%H:%M:%S',time.localtime(now-DAYS*86400))
+    summary['interventions'] = sum(1 for event in jsonl(FACTORY/'loop/events.jsonl',tail=4000)
+        if str(event.get('at',''))[:19] >= cutoff and any(mark in str(event.get('text',''))
+            for mark in ('intervention:', 'stopped by hand', 'released by hand')))
+    for issue in issues:
+        for run in issue['runs']:
+            run.pop('intent_key',None)
+    return {'at': now, 'study': study_status(now, resources.get('lease') or {}), 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(now,state), 'requests': issues, 'outcomes': summary, 'infra': resources}
 
 
 # ---------------------------------------------------------------- page
@@ -829,8 +935,10 @@ def scheduler():
     if len(events) < 2000:
         events = jsonl(LEASE / "events.previous", 2000 - len(events)) + events
     waiting = [r for r in rows if r['phase'] == 'queued']
-    queue = ''.join(f'<tr><td>{e(r["name"])}</td><td>{e(r["cls"])}</td><td>{e(r["phase"])}</td>'
+    queue = ''.join(f'<tr><td>{e(r["name"])}</td><td>{e("batch · priority turn" if r.get("aged") else r["cls"])}</td><td>{e(r["phase"])}</td>'
                     f'<td>{dur(r["age"])}</td></tr>' for r in rows)
+    longest = max((r['age'] for r in waiting),default=0)
+    notice = ('Longest current wait · '+dur(longest)+'. Handoffs occur between model calls.' if waiting else '')
     recent = ''.join(f'<tr><td>{clock(r["at"])}</td><td>{e(r["name"])}</td>'
                      f'<td>{e(r["prior"] or "new")} → {e(r["phase"])}</td><td>{dur(r["seconds"])}</td></tr>'
                      for r in reversed(events[-40:]))
@@ -865,7 +973,7 @@ body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;p
 <div class="card">Runnable queue<div class="big">{"—" if stale else len(waiting)}</div>Longest wait {"—" if stale else dur(max((r["age"] for r in waiting),default=0))}</div>
 <div class="card">Parked<div class="big">{"—" if stale else sum(r["phase"]=="parked" for r in rows)}</div>Doing work off GPU</div>
 <div class="card">Quiet with demand<div class="big">{"—" if stale or data.get("phase") == "unknown" else dur(data.get("seconds"))}</div>Current sampled stretch</div></section>
-<h2>Lease and queue</h2><table><tr><th>Job</th><th>Class</th><th>State</th><th>Time in state</th></tr>
+<h2>Lease and queue</h2><p>{notice}</p><table><tr><th>Job</th><th>Class</th><th>State</th><th>Time in state</th></tr>
 {queue or '<tr><td colspan="4">No current lease data</td></tr>'}</table>
 <h2>GPU utilization · {utilization}</h2><div class="card"><div class="chart">{bars}</div>
 <small>{clock(samples[0]["at"]) if samples else ""} – {clock(data.get("at"))} · {quiet_count} quiet samples with demand out of {len(measured)} measured ·
@@ -904,65 +1012,6 @@ def forge_call(token, path, payload=None):
         conn.close()
 
 
-class Unconfirmed(Exception):
-    """A previous write may have landed. Never repeat the POST on uncertainty."""
-
-
-def submit(token, call, path, payload, result, validate=lambda: None, *, check_only=False):
-    # The thread timestamp is a precondition, not part of the message identity.
-    # Refreshing the thread after a timeout must not make a retry a new write.
-    key = hashlib.sha256(json.dumps([token,path,payload],sort_keys=True).encode()).hexdigest()
-    directory = FACTORY/'.submissions'
-    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with closing(sqlite3.connect(directory/'receipts.sqlite')) as db:
-        with db:
-            db.execute('CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, marker TEXT, result TEXT, at REAL)')
-            db.execute('DELETE FROM receipts WHERE result IS NOT NULL AND at < ?', (time.time()-600,))
-            row = db.execute('SELECT marker,result FROM receipts WHERE key=?',(key,)).fetchone()
-            if row:
-                marker, saved = row
-                if saved:
-                    return dict(json.loads(saved), recovered=True)
-            else:
-                if check_only:
-                    raise Unconfirmed
-                validate()
-                marker = '<!-- factory-receipt:'+secrets.token_hex(16)+' -->'
-                db.execute('INSERT INTO receipts VALUES (?,?,NULL,NULL)',(key,marker))
-        # Commit before sending. A crash here leaves a read-only reconciliation
-        # path, even if the remote service is slow or its first page is stale.
-        if not row:
-            try:
-                response = call(token,path,dict(payload,body=payload['body']+'\n\n'+marker))
-            except PermissionError:
-                with db:
-                    db.execute('DELETE FROM receipts WHERE key=? AND marker=?',(key,marker))
-                raise
-            except OSError:
-                response = None
-        else:
-            response = None
-        if response is None:
-            query = '?state=all&type=issues&sort=created&direction=desc&' if path.endswith('/issues') else '?'
-            try:
-                for page in range(1,6):
-                    items = call(token,path+query+f'limit=50&page={page}')
-                    response = next((item for item in items if marker in (item.get('body') or '')),None)
-                    if response or not items:
-                        break
-            except OSError as exc:
-                raise Unconfirmed from exc
-            if not response:
-                raise Unconfirmed
-            receipt = dict(result(response), recovered=True)
-        else:
-            receipt = result(response)
-        with db:
-            db.execute('UPDATE receipts SET result=?,at=? WHERE key=? AND marker=? AND result IS NULL',
-                       (json.dumps(receipt),time.time(),key,marker))
-        return receipt
-
-
 def conversation(data, token, call=forge_call):
     repo, action = data.get('repo'), data.get('action')
     check_only = action in ('check_create','check_reply')
@@ -983,7 +1032,7 @@ def conversation(data, token, call=forge_call):
         payload = dict(title=title.strip(),body=message,labels=[labels['factory'],labels[kind]])
         def created(issue):
             return dict(number=issue['number'], routed={'factory',kind} <= {l['name'] for l in issue.get('labels') or []})
-        return submit(token,call,repo+'/issues',payload,created,check_only=check_only)
+        return submit(FACTORY,data.get('operation'),token,call,repo+'/issues',payload,created,check_only=check_only)
     n = data.get('number')
     if type(n) is not int or n <= 0 or action not in ('read','reply'):
         raise ValueError('Invalid conversation.')
@@ -999,11 +1048,16 @@ def conversation(data, token, call=forge_call):
                 raise ValueError('This thread is closed or awaiting review. Open it in Forgejo.')
             if data.get('updated') != issue['updated_at']:
                 raise ValueError('The conversation changed. Refresh and review it before sending.')
-        return submit(token,call,path+'/comments',dict(body=message),lambda _: dict(number=n),validate,check_only=check_only)
+        return submit(FACTORY,data.get('operation'),token,call,path+'/comments',dict(body=message),lambda _: dict(number=n),validate,check_only=check_only)
     def post(row):
         body = re.sub(r'\r?\n\r?\n<!-- factory-receipt:[a-f0-9]{32} -->\s*$', '', row.get('body') or '')
         return dict(author=row['user']['login'],body=body,at=row['created_at'])
-    comments = call(token,path+'/comments')
+    comments = []
+    for page in range(1,11):
+        batch = call(token,path+f'/comments?limit=50&page={page}')
+        comments.extend(batch)
+        if not batch or len(comments)>=issue.get('comments',0):
+            break
     return dict(number=n,title=issue['title'],state=issue['state'],updated=issue['updated_at'],writable=writable,
                 messages=[post(issue)]+[post(c) for c in comments],partial=len(comments)<issue.get('comments',0))
 

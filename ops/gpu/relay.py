@@ -177,8 +177,6 @@ def handler_for(relay):
             self.kv_tokens = len(body) // BYTES_PER_TOKEN + GEN_RESERVE if body else 0
             self.kv_waited = 0.0
             held, gone, waited = self._wait_turn(stream and body is not None, call)
-            with relay.turn:
-                relay.in_flight += 1
             start = time.monotonic()
             status, received = 502, b''
             if gone:  # the client left while it waited: do not spend GPU time on an answer nobody reads
@@ -254,7 +252,11 @@ def handler_for(relay):
                     while relay.in_flight and relay.due():  # let the calls on the GPU finish before giving it away
                         relay.drained.wait(1)
                     drain = time.monotonic() - drain
-                    result['waited'] = gpu_turn.safe_point() + (drain if drain >= 1 else 0.0)
+                    # Admission and reservation share the same lock. Never checkpoint
+                    # under another request, even if a waiter arrived after due().
+                    waited = 0.0 if relay.in_flight else gpu_turn.safe_point()
+                    relay.in_flight += 1
+                    result['waited'] = waited + (drain if drain >= 1 else 0.0)
                 # room in the KV pool: counted with the GPU wait (it is not the agent's own time either)
                 self.kv_waited = relay.admit(self.kv_tokens)
                 result['waited'] += self.kv_waited

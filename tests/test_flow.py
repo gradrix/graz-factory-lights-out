@@ -65,6 +65,68 @@ class Flow(unittest.TestCase):
         self.flow.conversation(reply,'token',call)
         self.assertEqual(call.call_args.args[:2],('token','o/app/issues/1/comments'))
         self.assertTrue(call.call_args.args[2]['body'].startswith('ok\n\n<!-- factory-receipt:'))
+    def test_submission_id_survives_rotation_and_refuses_changed_payload(self):
+        from unittest.mock import patch
+        write(self.flow.FACTORY/'loop/repos.txt','o/app\n')
+        create = dict(repo='o/app',action='create',title='Title',body='Message',kind='change',operation='a'*32)
+        labels = [dict(name='factory',id=7),dict(name='change',id=9)]
+        writes = []
+        def call(token,path,payload=None):
+            if payload:
+                writes.append(payload)
+                return dict(number=4,labels=labels)
+            return labels
+        self.flow.conversation(create,'old',call)
+        with patch.object(self.flow.time,'time',return_value=time.time()+1800):
+            self.assertTrue(self.flow.conversation(create,'new',call)['recovered'])
+            with self.assertRaises(ValueError):
+                self.flow.conversation(dict(create,body='Different'),'new',call)
+        self.assertEqual(len(writes),1)
+
+    def test_outcomes_group_retries_and_expose_missing_cost(self):
+        now=int(time.time())
+        for offset in range(3):
+            run=self.flow.FACTORY/'changes/o-app-8'/str(now+offset)
+            write(run/'engine/record.json',dict(request='private',base='a' if offset<2 else 'b'))
+            write(run/'status.json',dict(phase='failed') if not offset else
+                  dict(phase='done',outcome='delivered',pr='link',verification_version=2))
+        summary=self.flow.outcomes([r for r in self.flow.requests(now) if r['issue']=='o/app#8'])
+        self.assertEqual((summary['runs'],summary['intents'],summary['first_verified'],summary['verified']),(3,2,1,2))
+        self.assertEqual(summary['missing_cost'],3)
+        self.assertNotIn('private',str(summary))
+
+    def test_active_budget_is_not_hidden_behind_twelve_newer_records(self):
+        import os
+        engine=self.flow.FACTORY/'live/engine'
+        old=write(engine/'record.json',dict(loop='atoms',status='building'))
+        os.utime(old,(1,1))
+        write(engine/'request-budget.json',dict(calls=[dict(role='qa',status='incomplete')]))
+        for i in range(12):
+            write(self.flow.FACTORY/f'trial-{i}/engine/record.json',dict(loop='atoms',status='verified'))
+        self.assertTrue(any(p['name']=='live' and p['active'] for p in self.flow.projects()))
+
+    def test_trial_and_issue_share_lifecycle_outside_history_window(self):
+        now=time.time()
+        import os
+        write(self.flow.LEASE/'state.json',dict(holder=dict(name='skills'),waiting=[
+            dict(id='w',phase_since=time.monotonic()-500)]))
+        issue=self.flow.FACTORY/'changes/o-app-8'/str(int(now)-1500)
+        for folder in (issue,self.flow.FACTORY/'old'):
+            path=write(folder/'engine/record.json',dict(loop='atoms',gpu_lease='w'))
+            os.utime(path,(1,1))
+        for i in range(14):
+            write(self.flow.FACTORY/f'trial-{i}/engine/record.json',dict(loop='atoms',status='verified'))
+        trial=next(p for p in self.flow.projects() if p['name']=='old')
+        run=self.flow.run_view(issue,now)
+        for row in (run,trial):
+            self.assertEqual(row['lifecycle'],'waiting_gpu')
+            self.assertTrue(row['active'])
+            self.assertFalse(row['stale'])
+        write(issue/'status.json',dict(phase='done',outcome='delivered',pr='url'))
+        self.assertEqual(self.flow.run_view(issue,now)['lifecycle'],'awaiting_review')
+        write(issue/'deploy/status.json',dict(phase='failed'))
+        self.assertEqual(self.flow.run_view(issue,now)['lifecycle'],'deploy_failed')
+
     def test_create_timeout_restart_and_delayed_visibility(self):
         write(self.flow.FACTORY/'loop/repos.txt','o/app\n')
         create = dict(repo='o/app',action='create',title='Title',body='Private message',kind='change')
@@ -209,6 +271,13 @@ class Flow(unittest.TestCase):
         self.assertTrue(workers[4]['fallback'])
         latest.rename(latest.with_name(latest.name+'-local'))
         self.assertFalse(self.flow.cpu_check(self.now)['workers'][4]['fallback'])
+
+    def test_legacy_usage_counts_input_and_output_without_adding_cached_tokens_again(self):
+        folder=self.home/'issue/42'
+        write(folder.parent/'request-budget-1.json',dict(attempts={'issue/42':100},calls=[
+            dict(model='codex:test',usage=dict(input_tokens=50,cached_input_tokens=20,output_tokens=8))]))
+        row,=self.flow.role_usage(folder)
+        self.assertEqual((row['tokens'],row['missing']),(58,0))
 
     def test_usage_does_not_pool_retries_or_show_errors(self):
         folder = self.home/'issue/42'
