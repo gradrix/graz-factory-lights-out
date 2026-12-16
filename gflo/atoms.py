@@ -15,6 +15,7 @@ measures the suite, and leaves the atom's own tests out of the tolerated failure
 accepts the step only when they pass.
 """
 import ast
+import builtins
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -61,16 +62,27 @@ def test_problem(code):
         line = code.splitlines()[node.lineno-1].strip()
         return f'test line {node.lineno}: {reason}: {line[:160]}'
 
-    # Decorators execute at collection time. Allow indirect bindings and star imports.
-    bound = any((isinstance(n, ast.alias) and (n.asname or n.name.split('.')[0]) in ('pytest', '*'))
-                or (isinstance(n, ast.Name) and n.id == 'pytest' and isinstance(n.ctx, ast.Store))
-                or getattr(n, 'name', None) == 'pytest' for n in ast.walk(tree))
-    if not bound:
-        for definition in tree.body:
-            for decorator in getattr(definition, 'decorator_list', ()):
-                for node in ast.walk(decorator):
-                    if isinstance(node, ast.Name) and node.id == 'pytest':
-                        return diagnostic(node, 'missing import pytest before decorator')
+    # Conservative across scopes. Any possible binding suppresses the warning.
+    bound = set(vars(builtins)) | {'__file__', '__cached__', '__annotations__'}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias):
+            bound.add(node.asname or node.name.split('.')[0])
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                               ast.MatchAs, ast.MatchStar)):
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            bound.add(node.rest)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('exec','globals'):
+            bound.add('*')
+    if '*' not in bound:
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id not in bound and not node.value.id.startswith('__')):
+                return diagnostic(node, f'missing import or binding for {node.value.id}')
 
     for block in ast.walk(tree):
         if not isinstance(block, (ast.FunctionDef, ast.AsyncFunctionDef)):
