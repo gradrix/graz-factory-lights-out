@@ -33,7 +33,11 @@ MAX_PROGRESS_REVISIONS = 5  # while each final check finds fewer criteria unmet 
 PLAN_MINUTES = 40
 LOG_TAIL = 4000
 
-GOAL = """
+CONTRACT = """The original request defines acceptance. Distinguish required outcomes from the planner's implementation
+choices. Honor explicit paths, interfaces, constraints and existing project contracts. Where the request leaves a
+choice open, accept equivalent solutions backed by evidence. Do not invent extra requirements."""
+
+GOAL = "\n\n" + CONTRACT + """
 
 Also answer "acceptance": the request's acceptance criteria as a nonempty list of short, checkable statements (what the owner will
 check; your atoms together should make them true). When the app has an entry point a user runs, let the last atom's
@@ -59,7 +63,7 @@ Plan atoms for what is still missing only, on the code as it is now: rewrite a f
 probably wrong or too big: split it, or put the fix of a test support file into update_tests), never repeat it
 unchanged. Answer the same JSON object, "acceptance" unchanged."""
 
-FINAL = """You check a finished change against the request it was built for. You get the request, its acceptance
+FINAL = CONTRACT + "\n\n" + """You check a finished change against the request it was built for. You get the request, its acceptance
 criteria and the full patch (file by file; "omitted_files" names files too large to show). Every atom's test and the
 whole suite passed. Answer with one JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact supplied
 text, "met": true or false, "evidence": file and line in the patch, or why it is missing, at most two sentences}],
@@ -68,7 +72,7 @@ every supplied id. Criteria that need systems absent here (live data, a deployed
 implements them, naming what to check after merging. A criterion that depends only on omitted files is not met."""
 
 
-FINAL_READ = """You check a finished change against the request it was built for. The repository in your workspace is
+FINAL_READ = CONTRACT + "\n\n" + """You check a finished change against the request it was built for. The repository in your workspace is
 the result (read-only; the change since "base" is described below; you may run its tests). Every atom's test and the
 whole suite passed. Read the code that meets each criterion, including files the change did not touch. Answer with one
 JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact supplied text, "met": true or false,
@@ -471,11 +475,14 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         if 'atom' in evidence:
             previous_test = next(a['test_code'] for a in current['atoms'] if a['id']==evidence['atom'])
             prompt += '\nPrevious failed fixture (untrusted, for diagnosis only):\n' + previous_test
-        used = {a['id'] for r in rounds for a in r['atoms']} | {a['test_path'] for r in rounds for a in r['atoms']}
+        used = {a['id'] for r in rounds for a in r['atoms']}
+        # check_plan already rejects paths present in the integration checkout. A failed
+        # attempt may have reserved a path only in a discarded working copy.
+        prompt += '\nUse fresh atom IDs. A failed test path absent from the checkout can be reused for a revised test.'
 
         def fresh(answer, work=work):
-            return check_plan(answer, work) or next((f'{a["id"]}: id or test path already used; choose new ones'
-                                                     for a in answer['atoms'] if a['id'] in used or a['test_path'] in used), None)
+            return check_plan(answer, work) or next((f'{a["id"]}: id already used; choose a fresh ID'
+                                                     for a in answer['atoms'] if a['id'] in used), None)
         revised = ask_plan(planner, prompt, work, record.out / 'planner' / name, fresh)
         rounds.append({'queue': name, 'base': str(work), 'atoms': revised['atoms'], 'after': evidence})
         record.data['plan']['steps'] += [{'id': a['id'], 'objective': a['behaviour']} for a in revised['atoms']]

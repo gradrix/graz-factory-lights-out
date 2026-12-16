@@ -232,6 +232,16 @@ class LoopTests(unittest.TestCase):
         self.assertIn('deploy_manifest_format', revise)
         self.assertIn('\\"smoke\\"', revise)
 
+    def test_failed_uncommitted_path_is_available_for_a_revised_test(self):
+        retry = json.loads(plan('second'))
+        retry['atoms'][0]['test_path'] = atom('first')['test_path']
+        record = self.run_loop([plan('first'),json.dumps(retry)],FakeQueue(fail={'first'}),FakeFinal('accept'))
+        self.assertEqual(record['status'],'delivered')
+        self.assertEqual(len(record['rounds']),2)
+        self.assertIn(loop.CONTRACT,self.prompts[0][0])
+        self.assertIn(loop.CONTRACT,loop.FINAL)
+        self.assertIn(loop.CONTRACT,loop.FINAL_READ)
+
     def test_a_revision_may_not_reuse_an_atom_it_replaces(self):
         record = self.run_loop([plan('alpha', 'beta'), plan('beta'), plan('beta_two')], FakeQueue(fail={'beta'}),
                                FakeFinal('accept'))
