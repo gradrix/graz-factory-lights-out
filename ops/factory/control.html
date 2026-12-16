@@ -78,8 +78,8 @@ input[type=search]{padding:12px;border:1px solid #9db8b5;border-radius:9px;font:
 #requests article button{width:auto;font-size:14px}
 @media(max-width:740px){nav{gap:2px;justify-content:space-between}nav b{width:100%}nav a,.tabs a{font-size:14px;padding:8px 6px}.run{padding:12px;gap:5px;grid-template-columns:1fr}.run strong{justify-self:start}.tabs{gap:4px}}
 button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inventory{margin-top:12px}
-</style>
-<nav aria-label="Factory"><b>Factory</b><a href="#home">Home</a><a href="#work">Work</a><a href="#apps">Applications</a><a href="#research">Research</a></nav>
+</style><link rel="stylesheet" href="/factory.css">
+<nav aria-label="Factory"><b>Factory</b><a href="#home">Home</a><a href="#work">Work</a><a href="#apps">Applications</a><a href="#research">Research</a><a href="/gpu">GPU</a></nav>
 <header><h1 id="page">Work now</h1><a class="primary" id="newRequest" href="#ask">+ New request</a><span id="status" role="status">Connecting…</span></header>
 <section data-view="home">
 <div id="now"><article id="current"></article><article id="queue"></article></div>
@@ -91,6 +91,18 @@ button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inven
 <section id="pool" hidden></section><section id="cpu" hidden></section></details>
 </section>
 <div class="tabs" id="workTabs" hidden><a href="#work">Requests</a><a href="#atoms">Build history</a><a href="/timeline">Timeline</a></div>
+<details id="connect" hidden><summary id="connection">Connect Forgejo to send messages</summary>
+<p>Use a <a href="https://git.ts.vpn.lmgx.site/user/settings/applications" target="_blank" rel="noopener noreferrer">Forgejo access token ↗</a> with issue read and write access only. Factory forwards it to Forgejo for each request. It stays in memory in this tab until you disconnect or reload.</p>
+<label>Issue token<input id="credential" type="password" autocomplete="off" spellcheck="false"></label>
+<button id="attach">Connect for this tab</button><button id="forget" class="quiet" hidden>Disconnect</button>
+<small id="authStatus" role="status"></small></details>
+<section data-view="conversation" hidden><div id="conversation">
+<div class="split"><a id="threadLink" target="_blank" rel="noopener noreferrer">Open in Forgejo ↗</a><button class="quiet" id="sync">Refresh thread</button></div>
+<h2 id="subject"></h2><small id="threadState"></small><div id="messages" role="log" aria-label="Conversation"></div>
+<p role="status" id="chatStatus"></p><div id="composer" hidden><label>Reply<textarea id="reply" rows="4" placeholder="Clarify requirements, ask a follow-up or provide feedback"></textarea></label>
+<button id="replyButton">Review reply</button></div>
+</div></section>
+<dialog id="confirm"><h2 id="confirmTitle"></h2><p id="preview"></p><small>Sending posts to Forgejo under your account and may start autonomous work.</small><button id="commit">Send</button><button class="quiet" id="cancel">Keep editing</button></dialog>
 <section data-view="work" hidden>
 <input type="search" id="requestSearch" aria-label="Search requests" placeholder="Search by request, issue or repository">
 <label><input id="evalRequests" type="checkbox"> Evaluation requests only</label>
@@ -117,11 +129,12 @@ button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inven
 <div class="grid"><article><h2>Factory experiments</h2><p id="study"></p><a href="#atoms?filter=Trials">Browse trials →</a></article>
 <article><h2>Skills Lab</h2><p id="skills"></p><a href="https://skills.ts.vpn.lmgx.site/">Benchmarks ↗</a> · <a href="https://skills.ts.vpn.lmgx.site/#updates">Revision comparisons ↗</a></article></div>
 <h2>Recent trials</h2><div id="trials"></div></section>
-<section data-view="ask" hidden><aside id="ask"><p>Prepare your request here, then submit it in Forgejo.</p>
+<section data-view="ask" hidden><aside id="ask"><p>Describe the outcome. Factory will follow up in the same conversation.</p>
 <label>Repository<input type="search" id="target" list="repositories" placeholder="Type a repository name" autocomplete="off"><datalist id="repositories"></datalist></label>
+<label>Title<input id="subjectInput" type="text" maxlength="255" placeholder="Short summary"></label>
 <label>Request<select id="kind"><option>Something changed or built</option><option>An answer to a question</option><option>A new app or project (its own repository)</option><option>Rollback request</option></select></label>
 <label>Access<select id="access"><option>Keep existing access</option><option>Private Headscale preview</option><option>Public preview proposal only</option></select></label>
 <label>What should happen?<textarea id="draft" rows="6" placeholder="Describe the outcome and how to verify it. Leave out secrets."></textarea></label>
-<button id="copy">Copy request</button><p id="feedback" role="status"></p><a id="open">Review in Forgejo ↗</a>
-<p><small>Choose the matching request type, paste the text and add a title. Submit with the factory label. Reply in the same issue for clarification. Rollbacks go through code review. Public access needs separate approval.</small></p></aside></section>
+<button id="create">Review request</button><p id="sendStatus" role="status"></p><details><summary>Submit manually through Forgejo</summary><button id="copy">Copy request</button><p id="feedback" role="status"></p><a id="open">Review in Forgejo ↗</a>
+<p><small>Choose the matching request type, paste the text and add a title. Submit with the factory label. Reply in the same issue for clarification. Rollbacks go through code review. Public access needs separate approval.</small></p></details></aside></section>
 <script src="/control.js"></script></html>

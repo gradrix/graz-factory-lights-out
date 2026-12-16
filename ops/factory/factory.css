@@ -1,0 +1,41 @@
+:root{color-scheme:light;--bg:#f4f6f7;--fg:#142d34;--muted:#52666e;--card:white;--line:#d6e0e3;--accent:#00665d}
+*{box-sizing:border-box}
+body{max-width:1180px!important;margin:auto;padding:24px;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+nav,header{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{border-bottom:1px solid var(--line);padding-bottom:16px}
+nav b,header h1{margin-right:auto}
+nav b{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.7px}
+nav b::before{content:"";width:28px;height:28px;background:linear-gradient(130deg,#13ab94,#005950);clip-path:polygon(0 0,100% 0,100% 26%,28% 26%,28% 40%,76% 40%,76% 65%,28% 65%,28% 100%,0 100%)}
+a{color:var(--accent);text-underline-offset:3px}
+nav a,.primary{padding:9px 13px;border-radius:8px;text-decoration:none;font-weight:600}
+nav [aria-current],nav a:hover,.tabs a:hover{background:#d6eae6;color:#12473f}
+.primary{color:white;background:var(--accent)}
+header{margin:24px 0 20px;gap:14px}
+h1{font-size:clamp(26px,4vw,34px);line-height:1.2;letter-spacing:-1px;margin:0}
+h2{font-size:20px;letter-spacing:-.4px}
+small,.muted{color:var(--muted);font-size:14px}
+article,aside,.card,.req,.run:first-child,.pathview{box-shadow:0 2px 4px #153d4806}
+article,.card,.req,aside{border-radius:14px;border:1px solid var(--line);background:white;padding:18px}
+.card .big{font-size:32px;font-variant-numeric:tabular-nums;color:#075b54}
+.card{font-size:14px}.cards{margin-bottom:24px}
+table{border-collapse:separate;border-spacing:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-variant-numeric:tabular-nums}
+body table td,body table th{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line)}
+table th{background:#e8eff0}table tr:last-child td{border-bottom:0}tr:hover td{background:#eaf5f3}
+.chart{background:repeating-linear-gradient(#edf2f2 0 1px,transparent 1px 25%);margin-bottom:12px}
+.chart span:hover{background:#132f36!important}
+summary,button{cursor:pointer}button:hover,.primary:hover{filter:brightness(.93)}
+:focus-visible{outline:3px solid #367cc8;outline-offset:3px}
+.message{white-space:pre-wrap;margin:8px 0 0}.bubble{max-width:90%;margin:12px 0}
+.bubble.factory{border-left:4px solid var(--accent)}.bubble.owner{margin-left:auto;background:#e6f4f1}
+#conversation,#connect,#ask{max-width:780px;margin:0 auto 18px}
+#connect{background:white;border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+input[type=password],input[type=text]{font:inherit;padding:12px;border:1px solid #9db8b5;border-radius:9px;width:100%;margin-bottom:12px}
+#messages{max-height:55vh;overflow:auto;scrollbar-gutter:stable}
+#chatStatus,#sendStatus{white-space:pre-wrap;color:#814114}
+dialog{max-width:min(560px,94vw);border:1px solid var(--line);border-radius:18px;padding:24px;color:var(--fg)}
+dialog::backdrop{background:#0b2838aa}#preview{max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:740px){
+ body{padding:14px}nav{gap:1px;justify-content:space-between}nav b{width:100%}nav a{font-size:13px;padding:9px 4px}
+ body table td,body table th{font-size:12px;padding:7px 4px}header{gap:10px;margin:18px 0}
+ .bubble{max-width:96%}.cards,.cols,.steprow{grid-template-columns:1fr}
+}

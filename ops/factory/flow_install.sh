@@ -11,7 +11,7 @@ BIND=${GFLO_FLOW_BIND:-100.64.0.5}
 PORT=${GFLO_FLOW_PORT:-18210}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 sha=$(git -C "$REPO" rev-parse --short HEAD)
-git -C "$REPO" archive HEAD ops/factory/flow.py ops/factory/control.{html,js} | ssh -o BatchMode=yes "$RIG" \
+git -C "$REPO" archive HEAD ops/factory/flow.py ops/factory/control.{html,js} ops/factory/factory.css | ssh -o BatchMode=yes "$RIG" \
   "rm -rf ~/gflo-flow/$sha && mkdir -p ~/gflo-flow/$sha && tar -x -C ~/gflo-flow/$sha && ln -sfn ~/gflo-flow/$sha ~/gflo-flow/current"
 start="systemd-run --user --unit gflo-flow --property=Restart=always --property=RestartSec=5 /usr/bin/python3 \$HOME/gflo-flow/current/ops/factory/flow.py serve --bind $BIND --port $PORT"
 ssh -o BatchMode=yes "$RIG" "systemctl --user stop gflo-flow 2>/dev/null; systemctl --user reset-failed gflo-flow 2>/dev/null; $start >/dev/null &&

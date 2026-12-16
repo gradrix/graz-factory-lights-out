@@ -719,6 +719,13 @@ def render_run(run, now):
     return '<div class="run">' + ''.join(parts) + '</div>'
 
 
+def navigation(active):
+    links = [('/#home','Home'),('/#work','Work'),('/#apps','Applications'),('/#research','Research'),('/gpu','GPU')]
+    return '<nav aria-label="Factory"><b>Factory</b>'+''.join(
+        '<a href="'+url+'"'+(' aria-current="page"' if label==active else '')+'>'+label+'</a>'
+        for url,label in links)+'</nav>'
+
+
 def render(data):
     now = data['at']
     inf = data['infra']
@@ -759,8 +766,8 @@ def render(data):
                     + runs + older + f'<details class="log"><summary>loop log</summary>{log}</details></div></details>')
     legend = ''.join(f'<span class="key" style="background:{c}">{e(LABELS.get(k, k))}</span>' for k, c in COLORS.items())
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style></head><body>
-<header><h1>Factory · <a href="/">Home</a></h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style><link rel="stylesheet" href="/factory.css"></head><body>{navigation("Work")}
+<header><h1>Request timeline</h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
 <section class="cards">{"".join(cards)}</section>
 <h2>Requests <small class="legend">{legend}</small></h2>{"".join(reqs) or "<div class=muted>nothing in the last days</div>"}
 <section class="cols"><div><h2>Services</h2><table>{services or "<tr><td>none</td></tr>"}</table>
@@ -822,7 +829,7 @@ def scheduler():
     quiet_count = sum(s["quiet"] for s in measured)
     bars = ''
     for s in samples:
-        color = '#64748b' if s['util'] is None else '#fbbf24' if s['quiet'] else '#38bdf8'
+        color = '#64748b' if s['util'] is None else '#fbbf24' if s['quiet'] else '#00887b'
         label = f'{clock(s["at"])} · {s["name"]} · {s["phase"]} · {s["util"]}% · {s["waiting"]} waiting'
         bars += f'<span title="{e(label)}" style="flex:1;background:{color};height:{max(7,s["util"] or 0)}%"></span>'
     latest = samples[-1].get("util") if samples and not stale else None
@@ -834,8 +841,8 @@ def scheduler():
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>GPU scheduler</title>
 <style>{CSS}
 body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;padding:6px;color:var(--muted);font-size:13px}}
-.pill{{white-space:normal}}td,th{{padding:6px}}@media(max-width:500px){{body{{padding:12px}}td,th{{font-size:12px;padding:4px}}}}.chart{{display:flex;align-items:end;height:108px;gap:1px}}.chart span:hover{{background:white!important}}
-</style></head><body><a href="/">← Factory</a><h1>GPU scheduler</h1>
+.pill{{white-space:normal}}td,th{{padding:6px}}@media(max-width:500px){{body{{padding:12px}}td,th{{font-size:12px;padding:4px}}}}.chart{{display:flex;align-items:end;height:108px;gap:1px}}
+</style><link rel="stylesheet" href="/factory.css"></head><body>{navigation("GPU")}<header><h1>GPU scheduler</h1><a class="primary" href="/#ask">+ New request</a></header>
 <div class="pill {"bad" if alarm else "ok"}">{e(alarm or "Monitoring")}</div>
 <small> Last sample {clock(data.get("at")) or "unavailable"} · refreshes every 30 s</small>
 <section class="cards">
@@ -855,6 +862,71 @@ body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;p
 {recent}</table></body></html>'''
 
 
+ORIGIN = 'https://factory.ts.vpn.lmgx.site'
+
+
+def forge_call(token, path, payload=None):
+    """Fixed HTTPS destination. Never follow a redirect with credentials or log a request."""
+    import http.client
+    conn = http.client.HTTPSConnection('git.ts.vpn.lmgx.site', timeout=12)
+    try:
+        conn.request('GET' if payload is None else 'POST', '/api/v1/repos/'+path,
+                     None if payload is None else json.dumps(payload),
+                     {'Authorization': 'token '+token, 'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        if response.status in (401,403,404):
+            raise PermissionError
+        if not 200 <= response.status < 300:
+            raise OSError
+        raw = response.read(4_194_305)
+        if len(raw)>4_194_304:
+            raise OSError
+        return json.loads(raw)
+    except (http.client.HTTPException, json.JSONDecodeError) as error:
+        raise OSError from error
+    finally:
+        conn.close()
+
+
+def conversation(data, token, call=forge_call):
+    repo, action = data.get('repo'), data.get('action')
+    if not isinstance(repo,str) or repo not in {a['repo'] for a in inventory()}:
+        raise ValueError('Choose a Factory repository.')
+    message = data.get('body')
+    if action in ('create','reply') and (not isinstance(message,str) or not message.strip() or '<!-- gflo:' in message):
+        raise ValueError('Write a message without Factory control markers.')
+    if action == 'create':
+        kind, title = data.get('kind'), data.get('title')
+        if kind not in ('question','change','project') or not isinstance(title,str) or not 1 <= len(title.strip()) <= 255:
+            raise ValueError('Choose a request type and a short title.')
+        labels = {item['name']:item['id'] for item in call(token,repo+'/labels?limit=50')}
+        if 'factory' not in labels or kind not in labels:
+            raise ValueError('Required labels missing. Review this repository in Forgejo.')
+        issue = call(token,repo+'/issues',dict(title=title.strip(),body=message,labels=[labels['factory'],labels[kind]]))
+        return dict(number=issue['number'], routed={'factory',kind} <= {l['name'] for l in issue.get('labels') or []})
+    n = data.get('number')
+    if type(n) is not int or n <= 0 or action not in ('read','reply'):
+        raise ValueError('Invalid conversation.')
+    path = f'{repo}/issues/{n}'
+    issue = call(token,path)
+    if issue.get('pull_request'):
+        raise ValueError('Use Forgejo to review a pull request.')
+    labels = {l['name'] for l in issue.get('labels') or []}
+    writable = issue['state']=='open' and 'factory' in labels and 'factory-proposed' not in labels
+    if action == 'reply':
+        if not writable:
+            raise ValueError('This thread is closed or awaiting review. Open it in Forgejo.')
+        if data.get('updated') != issue['updated_at']:
+            raise ValueError('The conversation changed. Refresh and review it before sending.')
+        call(token,path+'/comments',dict(body=message))
+        return dict(number=n)
+    def post(row):
+        return dict(author=row['user']['login'],body=row.get('body') or '',at=row['created_at'])
+    comments = call(token,path+'/comments')
+    return dict(number=n,title=issue['title'],state=issue['state'],updated=issue['updated_at'],writable=writable,
+                messages=[post(issue)]+[post(c) for c in comments],partial=len(comments)<issue.get('comments',0))
+
+
 class Cache:
     def __init__(self, ttl=10):
         self.ttl, self.at, self.data, self.lock = ttl, 0, None, threading.Lock()
@@ -870,10 +942,47 @@ def serve(bind, port):
     cache = Cache()
 
     class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            def send(status, value):
+                body = json.dumps(value).encode()
+                self.send_response(status)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Cache-Control','no-store')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            if (self.path != '/conversation' or self.headers.get('Origin') != ORIGIN or
+                    self.headers.get('Host') != ORIGIN.split('//')[1] or
+                    self.headers.get('Content-Type') != 'application/json' or 'Transfer-Encoding' in self.headers):
+                return send(403,dict(error='Use the secure Factory dashboard.'))
+            auth = self.headers.get('Authorization','')
+            if not re.fullmatch(r'Bearer [a-zA-Z0-9_-]{32,128}',auth):
+                return send(401,dict(error='Enter a Forgejo issue token.'))
+            try:
+                size = int(self.headers.get('Content-Length','0'))
+                if not 0 < size <= 131072:
+                    return send(413,dict(error='Messages must fit within 128 KiB.'))
+                self.connection.settimeout(15)
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data,dict):
+                    raise ValueError('Invalid request.')
+                result = conversation(data,auth[7:])
+            except PermissionError:
+                return send(403,dict(error='Check the repository, token and issue permissions.'))
+            except (json.JSONDecodeError,UnicodeError,RecursionError):
+                return send(400,dict(error='Invalid message format.'))
+            except ValueError as exc:
+                return send(400,dict(error=str(exc)))
+            except (OSError,KeyError,TypeError):
+                return send(502,dict(error='Could not confirm the result. Check Forgejo before retrying.'))
+            send(200,result)
+
         def do_GET(self):
             path = self.path.split('?')[0]
             if path == '/health':
                 body, kind = b'ok\n', 'text/plain'
+            elif path == "/factory.css":
+                body, kind = Path(__file__).with_name("factory.css").read_bytes(), "text/css"
             elif path == "/gpu":
                 body, kind = scheduler().encode(), "text/html; charset=utf-8"
             elif path in ('/', '/control', '/control.js'):
@@ -890,7 +999,7 @@ def serve(bind, port):
             self.send_response(200)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
                              ("; script-src 'self'; connect-src 'self'" if path in ('/', '/control') else ""))
             self.end_headers()
             self.wfile.write(body)

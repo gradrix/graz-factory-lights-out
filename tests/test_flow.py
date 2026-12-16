@@ -28,6 +28,41 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_chat_create_routes_only_with_known_labels(self):
+        from unittest.mock import Mock
+        write(self.flow.FACTORY/'loop/repos.txt','o/app\n')
+        create = dict(repo='o/app',action='create',title='Title',body='Message',kind='change')
+        labels = [dict(name='factory',id=7),dict(name='change',id=9)]
+        call = Mock(side_effect=[labels,dict(number=5,labels=labels)])
+        self.assertEqual(self.flow.conversation(create,'user',call),dict(number=5,routed=True))
+        call.assert_called_with('user','o/app/issues',dict(title='Title',body='Message',labels=[7,9]))
+        for changes in [dict(repo='other/app'),dict(repo='../app'),dict(kind='admin'),dict(body='<!-- gflo:reply -->')]:
+            with self.assertRaises(ValueError):
+                self.flow.conversation(dict(create,**changes),'user',call)
+        self.assertEqual(call.call_count,2)
+        with self.assertRaises(ValueError):
+            self.flow.conversation(create,'user',lambda *a:[])
+
+    def test_chat_reads_only_message_fields_and_checks_thread_before_post(self):
+        from unittest.mock import Mock
+        write(self.flow.FACTORY/'loop/repos.txt','o/app\n')
+        post = dict(user=dict(login='user',email='PRIVATE'),created_at='now',body='hello')
+        issue = dict(post,state='open',title='t',updated_at='v1',labels=[dict(name='factory')])
+        query = dict(repo='o/app',action='read',number=1)
+        result = self.flow.conversation(query,'token',Mock(side_effect=[issue,[post]]))
+        self.assertEqual(len(result['messages']),2)
+        self.assertNotIn('PRIVATE',str(result))
+        reply = dict(query,action='reply',body='ok',updated='v1')
+        for change in [dict(state='closed'),dict(labels=[]),dict(updated_at='v2'),dict(pull_request={'id':1}),
+                       dict(labels=issue['labels']+[dict(name='factory-proposed')])]:
+            call = Mock(return_value=dict(issue,**change))
+            with self.assertRaises(ValueError):
+                self.flow.conversation(reply,'token',call)
+            call.assert_called_once()
+        call = Mock(side_effect=[issue,{}])
+        self.flow.conversation(reply,'token',call)
+        call.assert_called_with('token','o/app/issues/1/comments',dict(body='ok'))
+
     def test_trial_progress_and_holdout_without_private_text(self):
         root = self.flow.FACTORY/'trial-1'
         write(root/'engine/record.json',dict(loop='atoms',request='PRIVATE',
@@ -357,6 +392,19 @@ class Flow(unittest.TestCase):
         self.assertEqual(urllib.request.urlopen(base + '/health').read(), b'ok\n')
         self.assertIn(b'Factory', urllib.request.urlopen(base + '/control').read())
         self.assertIn(b'clipboard', urllib.request.urlopen(base + '/control.js').read())
+        self.assertIn(b'--accent',urllib.request.urlopen(base+'/factory.css').read())
+        headers={'Content-Type':'application/json','Host':'factory.ts.vpn.lmgx.site','Origin':self.flow.ORIGIN}
+        for origin,expected in [('https://other.invalid',403),(self.flow.ORIGIN,401)]:
+            req=urllib.request.Request(base+'/conversation',b'{}',dict(headers,Origin=origin))
+            with self.assertRaises(urllib.error.HTTPError) as fail:
+                urllib.request.urlopen(req)
+            self.assertEqual(fail.exception.code,expected)
+        from unittest.mock import Mock
+        self.flow.conversation=Mock(return_value=dict(number=10))
+        req=urllib.request.Request(base+'/conversation',b'{"action":"read"}',dict(headers,Authorization='Bearer '+'a'*40))
+        with urllib.request.urlopen(req) as response:
+            self.assertEqual(response.headers['Cache-Control'],'no-store')
+            self.assertEqual(json.load(response),dict(number=10))
         page = urllib.request.urlopen(base + '/')
         self.assertIn("default-src 'none'", page.headers['Content-Security-Policy'])
         self.assertIn(b'Work now', page.read())

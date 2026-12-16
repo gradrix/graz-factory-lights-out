@@ -116,6 +116,7 @@ function draw() {
     add(card,'strong',run?.stale?'No recent activity':run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
     if (run?.workers?.length) add(card,'small',' · '+run.workers.join(', '))
     add(card,'h3',req.title)
+    add(add(card,'p'),'a','Conversation →',conversationLink(req.issue))
     if(run?.final?.summary)add(card,'p',run.final.summary)
     if(validPR(run?.pr))
       add(add(card,'p'),'a','View pull request ↗',run.pr)
@@ -157,7 +158,7 @@ async function refresh() {
 const number = n => n==null ? '—' : n.toLocaleString()
 const duration = s => s==null ? '—' : s<60 ? Math.round(s)+'s' : Math.floor(s/60)+'m '+Math.floor(s%60)+'s'
 const clock = t => t ? new Date(t*1000).toLocaleTimeString() : '—'
-const titles={home:'Work now',work:'Work',atoms:'Build history',build:'Build details',apps:'Applications',ask:'New request',research:'Research'}
+const titles={conversation:'Conversation',home:'Work now',work:'Work',atoms:'Build history',build:'Build details',apps:'Applications',ask:'New request',research:'Research'}
 const filters=['All','Active','Needs attention','Successful','Trials']
 let view,params,selectedAtom,pinned,historyLink='#atoms'
 function navigate(){
@@ -167,7 +168,7 @@ function navigate(){
   params=new URLSearchParams(query)
   pinned=params.get('id')
   selectedAtom=params.get('atom')
-  const work=['work','ask','atoms','build'].includes(view)
+  const work=['conversation','work','ask','atoms','build'].includes(view)
   for(const section of document.querySelectorAll('[data-view]'))section.hidden=section.dataset.view!==view
   get('workTabs').hidden=!work
   for(const a of document.querySelectorAll('nav a,.tabs a')){
@@ -182,6 +183,8 @@ function navigate(){
     get('search').value=params.get('q')||''
     historyLink=location.hash
   }
+  credentials()
+  openThread()
   get('back').href=historyLink
   draw()
   window.scrollTo(0,0)
@@ -333,6 +336,7 @@ function drawMonitor(){
     const card=add(result,'article')
     add(card,'small',b.title+' · '+new Date(b.run.start*1000).toLocaleString())
     add(card,'p',b.run.final?.summary||b.run.error||b.run.objective||'No review recorded.')
+    add(add(card,'p'),'a','Conversation →',conversationLink(b.title))
     if(validPR(b.run.pr))add(card,'a','View pull request ↗',b.run.pr)
     if(/^[\w.-]+\/[\w.-]+#\d+$/.test(b.title))add(add(card,'div'),'a','Open request ↗',forge+b.title.replace('#','/issues/'))
   }
@@ -500,6 +504,144 @@ function drawGraph(nodes,chosen,b){
   if(blocked)add(get('signals'),'small',blocked+' context requests')
   if(failures)add(get('signals'),'small',failures+' tool failures')
 }
+
+let issueToken='', thread='', threadData, version=0, pending, sending=false
+const drafts=new Map()
+const conversationLink=issue=>'#conversation?'+new URLSearchParams({issue})
+function credentials(){
+  get('connect').hidden=!['ask','conversation'].includes(view)
+  get('connection').textContent=issueToken?'Forgejo · token loaded for this tab':'Connect Forgejo to send messages'
+  get('forget').hidden=!issueToken
+  get('connect').open=!issueToken && view==='conversation'
+}
+get('attach').onclick=()=>{
+  const value=get('credential').value.trim()
+  if(!/^[a-zA-Z0-9_-]{32,128}$/.test(value)){get('authStatus').textContent='Check your token format.';return}
+  issueToken=value
+  get('credential').value=''
+  get('authStatus').textContent=''
+  credentials()
+  if(view==='conversation')openThread()
+}
+get('forget').onclick=()=>{
+  issueToken=''
+  get('credential').value=''
+  drafts.clear()
+  get('reply').value=''
+  credentials()
+  openThread()
+}
+async function chat(payload){
+  const res=await fetch('/conversation',{method:'POST',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+issueToken},body:JSON.stringify(payload)})
+  const result=await res.json()
+  if(!res.ok)throw Error(result.error||'Check Forgejo before retrying.')
+  return result
+}
+function openThread(){
+  version++
+  threadData=null
+  thread=''
+  get('composer').hidden=true
+  get('messages').replaceChildren()
+  get('subject').textContent=get('threadState').textContent=get('chatStatus').textContent=''
+  if(view!=='conversation')return
+  const id=params.get('issue')||''
+  const valid=/^[\w.-]+\/[\w.-]+#[1-9]\d*$/.test(id)
+  get('threadLink').hidden=!valid
+  if(!valid){get('chatStatus').textContent='Invalid request link.';return}
+  thread=id
+  get('reply').value=drafts.get(id)||''
+  get('threadLink').href=forge+id.replace('#','/issues/')
+  get('subject').textContent=id
+  if(issueToken)syncThread()
+  else get('chatStatus').textContent='Connect to load this conversation or open it in Forgejo.'
+}
+get('reply').oninput=()=>drafts.set(thread,get('reply').value)
+function address(){
+  const [repo,id]=thread.split('#')
+  return {repo,number:Number(id)}
+}
+async function syncThread(){
+  if(!thread||!issueToken||sending)return
+  const ticket=++version
+  try{
+    const result=await chat({...address(),action:'read'})
+    if(ticket!==version)return
+    const box=get('messages')
+    const follow=!threadData || box.scrollHeight-box.scrollTop-box.clientHeight<60
+    if(!threadData || JSON.stringify(threadData.messages)!==JSON.stringify(result.messages)){
+      const previous=box.scrollTop
+      box.replaceChildren()
+      for(const post of result.messages){
+        const bot=post.author==='factory'
+        const item=add(box,'article')
+        item.className='bubble '+(bot?'factory':'owner')
+        add(item,'small',post.author+' · '+new Date(post.at).toLocaleString())
+        add(item,'p',post.body.replace(/^<!-- gflo:[a-z]+ -->\s*/, '')).className='message'
+      }
+      box.scrollTop=follow?box.scrollHeight:previous
+    }
+    threadData=result
+    get('subject').textContent=result.title
+    get('threadState').textContent=thread+' · '+result.state+' · Synced '+new Date().toLocaleTimeString()
+    get('composer').hidden=!result.writable
+    get('chatStatus').textContent=result.partial?'Some messages are missing. Review the full thread in Forgejo.':
+      result.writable?'':'Read only. Manage this request in Forgejo.'
+  }catch(e){if(ticket===version)get('chatStatus').textContent=e.message}
+}
+get('sync').onclick=syncThread
+function review(payload,title,body){
+  if(!issueToken){get('connect').open=true;get('credential').focus();return}
+  pending=payload
+  get('preview').textContent=body
+  get('confirmTitle').textContent=title
+  get('confirm').showModal()
+}
+get('create').onclick=()=>{
+  const title=get('subjectInput').value.trim(), draft=get('draft').value.trim(), index=get('kind').selectedIndex
+  if(!title||!draft||get('open').hidden){get('sendStatus').textContent='Select a listed repository and enter a title and request.';return}
+  const body=(index===3?'Prepare a reviewed revert. Verify before deployment. ':'')+draft+
+    (index===1?'':'\n\n'+get('access').value+'. Do not expose publicly without separate approval.')
+  const kind=['change','question','project','change'][index]
+  review({action:'create',repo:target.value,title,body,kind},'New '+kind+' · '+target.value,title+'\n\n'+body)
+}
+get('replyButton').onclick=()=>{
+  const body=get('reply').value.trim()
+  if(body && threadData?.writable)review({...address(),action:'reply',updated:threadData.updated,body},'Reply to '+thread,body)
+}
+get('cancel').onclick=()=>get('confirm').close()
+get('commit').onclick=async()=>{
+  if(sending||!pending)return
+  const payload=pending
+  pending=null
+  sending=true
+  version++
+  get('commit').disabled=get('cancel').disabled=true
+  const creating=payload.action==='create'
+  const note=get(creating?'sendStatus':'chatStatus')
+  try{
+    const result=await chat(payload)
+    const issue=payload.repo+'#'+result.number
+    note.textContent=''
+    if(creating){
+      get('draft').value=get('subjectInput').value=''
+      if(result.routed===false)alert('Issue created, but Factory labels are missing. Check Forgejo before resubmitting.')
+      location.hash=conversationLink(issue)
+    }else{
+      drafts.delete(issue)
+      if(issue===thread)get('reply').value=''
+    }
+  }catch(error){note.textContent=error.message+' Check Forgejo before sending again.'}
+  finally{
+    sending=false
+    get('confirm').close()
+    get('commit').disabled=get('cancel').disabled=false
+  }
+  if(!creating&&!note.textContent)syncThread()
+}
+get('confirm').oncancel=e=>{if(sending)e.preventDefault()}
+setInterval(()=>{if(!document.hidden && view==='conversation' && !get('confirm').open)syncThread()},20000)
 
 navigate()
 refresh()
