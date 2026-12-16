@@ -37,20 +37,45 @@ worker() {
             python -m unittest "${modules[@]}"
         ' bash "$slot" <"$work/tree.tar"
 }
+started=$(date +%s)
+run_id="$started-$"
+report() {
+    [[ ${GFLO_CPU_REPORT:-0} == 1 ]] || return 0
+    # Send counters only. A monitoring outage must not change verification.
+    local slot=$1 host=$2 state=$3 elapsed=$4 tests=${5:-0} skipped=${6:-0}
+    printf '%s %s %s %s %s %s\n' "$sha" "$host" "$state" "$elapsed" "$tests" "$skipped" |
+        timeout 8 ssh -o BatchMode=yes -o ConnectTimeout=4 monster-gaming-pc.lan \
+          "umask 077; mkdir -p ~/factory/cpu-checks/$run_id &&
+           cd ~/factory/cpu-checks/$run_id && cat >.$slot && mv .$slot $slot" ||
+        echo "CPU status unavailable for shard $slot" >&2
+}
 run() {
     local slot=$1 host=$2 start=$SECONDS rc=0 log="$work/$1"
+    report "$slot" "$host" running 0
     echo "Starting shard $slot on $host" >&2
     worker "$slot" "$host" >"$log" 2>&1 || rc=$?
     if [[ $host != local && $rc != 0 ]] && ! grep -q '^modules=' "$log"; then
         echo "Remote worker unavailable ($rc), retrying shard $slot locally" >&2
         host=local
+        report "$slot" local running "$((SECONDS-start))"
         rc=0
         worker "$slot" local >"$log" 2>&1 || rc=$?
     fi
+    local tests skipped
+    tests=$(awk '/^Ran [0-9]+ tests / {print $2}' "$log" | tail -1)
+    skipped=$(sed -n 's/^OK .*skipped=\([0-9]*\).*/\1/p' "$log" | tail -1)
+    if ! grep -q '^modules=[1-9]' "$log" || ! grep -q '^OK' "$log" || [[ ! $tests =~ ^[1-9][0-9]*$ ]]; then
+        rc=1
+    fi
     echo "shard=$slot host=$host seconds=$((SECONDS-start)) exit=$rc"
-    if ((rc)); then grep -A6 -E "^(ERROR|FAIL):" "$log" | head -80 >&2 || true; tail -60 "$log" >&2; return "$rc"; fi
+    if ((rc)); then
+        report "$slot" "$host" failed "$((SECONDS-start))" "$tests"
+        grep -A6 -E "^(ERROR|FAIL):" "$log" | head -80 >&2 || true
+        tail -60 "$log" >&2
+        return "$rc"
+    fi
+    report "$slot" "$host" passed "$((SECONDS-start))" "$tests" "$skipped"
     grep -E '^(modules=|Ran [0-9]+ tests|OK)' "$log"
-    grep -q '^modules=[1-9]' "$log" && grep -q '^Ran [1-9][0-9]* tests' "$log" && grep -q '^OK' "$log"
 }
 echo "Checking $sha"
 run 0 local &

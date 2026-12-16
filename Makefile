@@ -26,3 +26,7 @@ doctor:
 
 cpu-check:  # verify public main across local and remote CPU workers
 	ops/factory/cpu_check.sh
+
+.PHONY: cpu-check-live
+cpu-check-live:
+	GFLO_CPU_REPORT=1 ops/factory/cpu_check.sh

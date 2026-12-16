@@ -28,12 +28,34 @@ get('copy').onclick=async () => {
     feedback.textContent='Copied. Choose “'+(rollback?'Something changed or built':get('kind').value)+'” in Forgejo.'
   } catch { feedback.textContent=body }
 }
+function drawCpu(check) {
+  const panel=get('cpu')
+  panel.replaceChildren()
+  panel.hidden=!check
+  if (!check) return
+  const head=add(panel,'div')
+  head.className='row'
+  add(head,'h2','CPU verification')
+  add(head,'small',(check.commit?.slice(0,8)||'Unknown revision')+' · '+new Date(check.started*1000).toLocaleString())
+  const row=add(panel,'div')
+  row.className='row'
+  check.workers.forEach((worker,i)=>{
+    const card=add(row,'article')
+    card.className=worker.status
+    const name=worker.host==='local'?'Controller':'Azure VM'
+    add(card,'b',name+' · '+worker.status+(worker.fallback?' · local fallback':''))
+    const elapsed=worker.status==='running'?Math.max(0,data.at-check.started):worker.seconds
+    const totals=worker.tests?number(worker.tests)+' tests · '+number(worker.skipped)+' skipped':''
+    add(card,'div','Shard '+(i+1)+' of 2'+(elapsed!=null?' · '+duration(elapsed):'')+(totals?' · '+totals:''))
+  })
+}
 function draw() {
   if (!data) return
   const monitor=location.hash==='#atoms'
   get('desk').hidden=monitor
   get('atoms').hidden=!monitor
   get('page').textContent=monitor?'Atom monitor':'Control desk'
+  drawCpu(data.cpu_check)
   if (monitor) drawMonitor()
   const experimental=get('experiments').checked
   const apps=data.inventory.filter(a=>a.experiment===experimental)

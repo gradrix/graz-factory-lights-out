@@ -50,9 +50,13 @@ border:1px solid #aebfbe;color:#1c3e44;background:#f8fbfb;box-shadow:0 2px 6px #
 #allocation{display:flex;gap:12px;flex-wrap:wrap;font-variant-numeric:tabular-nums;margin-top:10px}
 #allocation small{border-left:3px solid #91c6be;padding-left:9px}
 .chain span small{font-size:11px;margin-left:4px;color:inherit}
+#cpu{margin-bottom:20px}#cpu article{flex:1 1 270px;margin:0;padding:12px 16px}
+#cpu .passed{border-left:5px solid #00796b}#cpu .running{border-left:5px solid #2976b7}
+#cpu .failed,#cpu .stale,#cpu .missing{border-left:5px solid #c16932}
 </style>
 <nav><b>Factory</b><a href="#atoms">Atom monitor</a><a href="#ask">Ask</a><a href="#apps">Applications</a><a href="/">Timeline</a><a href="/gpu">GPU</a><a href="https://skills.ts.vpn.lmgx.site/#updates">Skills</a></nav>
 <header><h1 id="page">Control desk</h1><span id="status" role="status">Connecting…</span></header>
+<section id="cpu" hidden></section>
 <section id="atoms" hidden>
 <div class="console"><div class="row"><label for="build">BUILD</label><select id="build"></select></div>
 <div id="resource"></div><div id="counts"></div><div id="progress"></div></div>

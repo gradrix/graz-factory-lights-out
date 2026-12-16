@@ -18,6 +18,9 @@ case "$1" in
     archive) echo snapshot ;;
 esac
 """,
+                'ssh': """
+cat >>"$REPORTS"
+""",
                 'docker': """
 read -r data
 test "$data" = snapshot || exit 2
@@ -39,8 +42,16 @@ printf 'modules=2\\nRan 2 tests in 0s\\nOK\\n'
             calls.touch()
             env = dict(os.environ, PATH=d + ':' + os.environ['PATH'], MODE=mode,
                        PUBLIC='other' if mode == 'private' else 'aabb', CALLS=str(calls))
+            reports = root / 'reports'
+            env.update(GFLO_CPU_REPORT='1', REPORTS=str(reports))
             result = subprocess.run(['bash', 'ops/factory/cpu_check.sh'], env=env,
                                     capture_output=True, timeout=10)
+            if mode == 'online':
+                lines = reports.read_text().splitlines()
+                self.assertEqual(len(lines), 4)
+                self.assertRegex(reports.read_text(), r'aabb azure-vm passed [0-9]+ 2 0')
+            if mode == 'private':
+                self.assertFalse(reports.exists())
             return result.returncode, sorted(calls.read_text().splitlines())
 
     def test_only_published_head_can_run(self):

@@ -465,9 +465,38 @@ def projects():
     return rows
 
 
+def cpu_check(now):
+    """Latest controller run. Only accept the fixed aggregate wire format."""
+    folders = [p for p in (FACTORY/'cpu-checks').glob('*') if re.fullmatch(r'[0-9]{10}-[0-9]+', p.name)]
+    if not folders:
+        return None
+    folder = max(folders, key=lambda p: (int(p.name[:10]), mtime(p) or 0))
+    started = int(folder.name[:10])
+    result = dict(started=started, workers=[], commit=None)
+    for slot in ('0', '1'):
+        row = dict(status='missing', host='local' if slot == '0' else 'azure-vm')
+        result['workers'].append(row)
+        try:
+            with (folder/slot).open('rb') as stream:
+                raw = stream.read(180).decode('ascii').strip()
+        except (OSError, UnicodeError):
+            continue
+        if not re.fullmatch(r'[a-f0-9]{40} (local|azure-vm) (running|failed|passed)( [0-9]{1,8}){3}', raw):
+            continue
+        sha, host, state, elapsed, tests, skipped = raw.split()
+        if result['commit'] not in (None, sha) or int(skipped) > int(tests):
+            continue
+        result['commit'] = sha
+        if state == 'running' and now - started > (1400 if slot == '1' and host == 'local' else 700):
+            state = 'stale'
+        row.update(host=host, status=state, seconds=int(elapsed), tests=int(tests),
+                   skipped=int(skipped), fallback=slot == '1' and host == 'local')
+    return result
+
+
 def collect(now=None):
     now = now or time.time()
-    return {'at': now, 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': infra(now)}
+    return {'at': now, 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': infra(now)}
 
 
 # ---------------------------------------------------------------- page

@@ -28,6 +28,22 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_cpu_aggregates_stale_missing_and_fallback(self):
+        started = int(self.now)-800
+        folder = self.home/'factory/cpu-checks'/f'{started}-2'
+        sha = 'a'*40
+        write(folder/'0', f'{sha} local running 0 0 0')
+        write(folder/'1', f'{sha} local passed 123 567 12')
+        result = self.flow.cpu_check(self.now)
+        first, second = result['workers']
+        self.assertEqual(first['status'], 'stale')
+        self.assertTrue(second['fallback'])
+        self.assertEqual(second['skipped'], 12)
+        write(folder/'1', 'private debug text')
+        result = self.flow.cpu_check(self.now)
+        self.assertEqual(result['workers'][1]['status'], 'missing')
+        self.assertNotIn('private', str(result))
+
     def test_usage_does_not_pool_retries_or_show_errors(self):
         folder = self.home/'issue/42'
         row = dict(model='local', role='planner', attempt='issue/42', usage={'total_tokens':90})

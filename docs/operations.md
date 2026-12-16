@@ -1025,3 +1025,9 @@ If the remote process fails before reporting its module count, the controller
 retries that shard locally. A test failure or incomplete result after startup
 fails the run. Check both exit codes, test counts and skips. As with make
 check, Docker-dependent tests require separate rig verification.
+
+Use `make cpu-check-live` on the controller to also post aggregate status
+over SSH to the rig for /control. The latest run appears on the control desk
+and atom monitor. Reports contain only revision, worker, state, elapsed time
+and counts in ~/factory/cpu-checks. The view marks overdue running shards
+as stale. Reporting is best effort and independent of the test verdict.
