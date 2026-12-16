@@ -248,12 +248,17 @@ def main(argv=None):
             raise ValueError('config review must be "single" or "ensemble"')
         sandbox = Sandbox(config.get('image', DEFAULT_IMAGE))
         harness = config.get('worker', 'gflo')
-        if harness not in ('gflo', 'mini-swe-agent', 'codex'):
-            raise ValueError('config worker must be "gflo", "mini-swe-agent" or "codex"')
+        if harness not in ('gflo', 'pi', 'scoped', 'mini-swe-agent', 'codex'):
+            raise ValueError('config worker must be "gflo", "pi", "scoped", "mini-swe-agent" or "codex"')
         if harness == 'mini-swe-agent' and config.get('budget_file'):
             raise ValueError('Request invocation budgets require the gflo or codex worker')
         from .hosted import CodexWorker
-        worker = {'mini-swe-agent': MiniSweWorker, 'gflo': ModelWorker, 'codex': CodexWorker}[harness](config, sandbox)
+        if (config.get('skill_evidence') and not config.get('skill_file') and args.command == 'run'
+                and harness in ('pi', 'scoped', 'gflo') and json.loads(Path(args.task).read_text()).get('atom')):
+            from ops.factory.selection import select
+            config['skill_file'] = select(config)
+        from .pi_atom import AtomWorker
+        worker = {'pi': AtomWorker, 'scoped': AtomWorker, 'mini-swe-agent': MiniSweWorker, 'gflo': ModelWorker, 'codex': CodexWorker}[harness](config, sandbox)
         if args.command == 'documents':
             print(json.dumps(document_store.answer(args.id, worker, question=args.question), indent=2))
             return 0

@@ -191,6 +191,7 @@ def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
                        [*prefix, 'python', '/acceptance/check.py', *PYTEST[3:], *shlex.split(pytest_args)]],
             'test_command': [*prefix, *PYTEST, *specification], 'max_attempts': MAX_ATTEMPTS, 'max_turns': MAX_TURNS,
             'review_required': False,
+            'atom_read': atom.get('read', []),
             'atom': {key: atom[key] for key in ('id', 'test_path', 'files', 'max_lines')}}
     (out / 'task.json').write_text(json.dumps(task, indent=1) + '\n')
     return {'task': str(out / 'task.json'), 'tests': len(outcomes), 'atom_tests': len(mine),

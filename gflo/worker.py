@@ -114,6 +114,24 @@ class ModelWorker:
             detail = error.read(4096).decode(errors='replace')
             raise ModelHTTPError(error.code, detail) from None
 
+    def chat_body(self, messages, tools, streak=0):
+        reasoning = self.config.get('reasoning', 'none')
+        body = {'model': self.config['model'], 'messages': messages, 'tools': tools,
+                'tool_choice': 'auto', 'temperature': 0,
+                'max_tokens': min(65536, self.config.get('max_tokens', 4096) * 2 ** min(streak, 2)),
+                'reasoning_effort': reasoning,
+                'chat_template_kwargs': {'enable_thinking': reasoning != 'none'}}
+        # thinking cap per reply: config `thinking_budget` (default 1024, the benchmarks' setting; null: no cap, the
+        # factory's coder since 2026-12-14, with `max_tokens` raised so the thinking leaves room for the tool call)
+        budget = self.config.get('thinking_budget', 1024)
+        if reasoning != 'none' and budget:
+            # llama.cpp's name and vLLM's (vLLM ignores the first: 1544 thinking tokens against a cap of 16, 2026-12-15)
+            body.update(thinking_budget_tokens=budget, thinking_token_budget=budget)
+        return body
+
+    def system_prompt(self, task):
+        return SYSTEM + guidance(self.navigation, task) + skill_prompt(self.config)
+
     def __call__(self, workspace, task, previous, attempt):
         if self.config.get('budget_file') and Path(self.config['budget_file']).resolve().is_relative_to(Path(workspace).resolve()):
             raise ValueError('request budget must stay outside the model workspace')
@@ -122,7 +140,7 @@ class ModelWorker:
         trace = root / 'attempts' / str(attempt) / 'trajectory.jsonl'
         trace.parent.mkdir(parents=True, exist_ok=True)
         aids = self.navigation
-        messages = [{'role': 'system', 'content': SYSTEM + guidance(aids, task) + skill_prompt(self.config)},
+        messages = [{'role': 'system', 'content': self.system_prompt(task)},
                     {'role': 'user', 'content': task['objective'] + '\n' + runtime_context(task) + '\nAcceptance commands: ' + json.dumps(task['checks'])}]
         if previous:
             messages.append({'role': 'user', 'content': 'Previous attempt evidence. Repair the retained files:\n' + json.dumps(previous)})
@@ -191,18 +209,7 @@ class ModelWorker:
             remaining = 1800 - (time.monotonic() - started - (gpu_turn.paused() - paused_at))  # GPU given away: not ours
             if remaining <= 0:
                 return {'summary': '30-minute attempt budget exhausted', 'turns': turn - 1, 'limited': True}
-            reasoning = self.config.get('reasoning', 'none')
-            body = {'model': self.config['model'], 'messages': messages, 'tools': tools,
-                    'tool_choice': 'auto', 'temperature': 0,
-                    'max_tokens': min(65536, self.config.get('max_tokens', 4096) * 2 ** min(streak, 2)),
-                    'reasoning_effort': reasoning,
-                    'chat_template_kwargs': {'enable_thinking': reasoning != 'none'}}
-            # thinking cap per reply: config `thinking_budget` (default 1024, the benchmarks' setting; null: no cap, the
-            # factory's coder since 2026-12-14, with `max_tokens` raised so the thinking leaves room for the tool call)
-            budget = self.config.get('thinking_budget', 1024)
-            if reasoning != 'none' and budget:
-                # llama.cpp's name and vLLM's (vLLM ignores the first: 1544 thinking tokens against a cap of 16, 2026-12-15)
-                body.update(thinking_budget_tokens=budget, thinking_token_budget=budget)
+            body = self.chat_body(messages, tools, streak)
             # Never silently condense or discard instructions. Oversized requests fail visibly.
             record({'event': 'request', 'turn': turn, 'body': body})
             logging.info('Attempt %s, model turn %s/%s', attempt, turn, max_turns)

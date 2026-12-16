@@ -1,4 +1,5 @@
 """Private, read-only projection of Lab cells, Studio revisions and Factory reports."""
+import json
 from pathlib import Path
 from collections import Counter
 if __package__:
@@ -30,9 +31,18 @@ def factory_runs(root, read):
         if not all(report.get(k)==v for k,v in meta.items()):
             report = dict(meta, finding='Awaiting report')
             report['completed'] = sum(1 for _ in folder.glob('*/measurement.json'))
-            for f in folder.glob('pair-*/results.jsonl'):
-                report['completed'] += len(f.read_text().splitlines())
-        yield dict(report, run=folder.name)
+        trials = []
+        for path in sorted(folder.glob("pair-*/results.jsonl")):
+            for index, line in enumerate(path.read_text().splitlines()):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                trials.append(dict(pair=path.parent.name, number=index+1, **{key:row.get(key) for key in
+                    ("status", "attempts", "integrated", "steps", "calls", "minutes")}))
+        if "completed" in report:
+            report["completed"] += len(trials)
+        yield dict(report, run=folder.name, trials=trials)
 
 
 def snapshot(view):
@@ -82,4 +92,14 @@ def snapshot(view):
             queue.append({k:x.get(k) for k in ('name','lane','stage','priority','paused')})
     releases = [{k:r[k] for k in ('skill','model','version')} for r in studio.get('releases',[])]
     return dict(catalog=sorted(catalog-{'none'}), studio=skills, cells=sorted(trials,key=lambda c:c['started'] or '',reverse=True),
-                factory=factory, lease=view.lease(), play=view.PLAY_URL, releases=releases, queue=queue)
+                workers=list(worker_runs(root,view.read_json)), factory=factory, lease=view.lease(), play=view.PLAY_URL, releases=releases, queue=queue)
+
+
+def worker_runs(root, read):
+    """Skill-free controls have their own denominator and no candidate revision."""
+    for path in sorted((root/'factory').glob('*/factory-report.json')):
+        report = read(path, {})
+        if ('skill' in report and report['skill'] is None and report.get('protocol')
+                and report.get('harness') in ('pi', 'scoped', 'gflo') and report.get('target')):
+            yield {k:report.get(k) for k in ('protocol','harness','completed','target','accepted',
+                                             'first_pass','tokens_per_success')}

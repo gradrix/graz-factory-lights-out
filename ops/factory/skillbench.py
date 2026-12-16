@@ -7,23 +7,28 @@ from ops.factory import replay
 from ops.skilllab import evidence
 
 
-def benchmark(out, coder, skill, repeats=3, run_queue=None):
+def benchmark(out, coder, skill, repeats=3, run_queue=None, split="search"):
     out, skill = Path(out).resolve(), Path(skill).resolve()
     config = json.loads(Path(coder).read_text())
     evidence.local_only(config)
     config.pop('skill_file', None)
+    config.pop('skill_evidence', None)
     if not (skill/'SKILL.md').is_file() or config['model'].startswith('codex:'):
         raise ValueError('Expected a local coder and a skill directory')
     config.setdefault('sampling', {})
     atoms = json.loads((out/'atoms.json').read_text())
     keys = [a['key'] for a in atoms]
+    if split not in ("search","confirm") or any("chain" in a and len(a["chain"]) < 2 for a in atoms):
+        raise ValueError("Invalid split or chain")
     if repeats < 2 or not keys or len(keys) != len(set(keys)):
         raise ValueError('Need distinct atoms and repeated trials')
     revision = evidence.digest([evidence.tree(skill)])
     root = Path(__file__).resolve().parents[2]
     protocol = evidence.digest([config, atoms, repeats, evidence.tree(root/'gflo'),
                                 evidence.tree(root/'ops/factory')])
-    identity = dict(role='coder', model=config['model'], skill=skill.name, revision=revision,
+    from ops.factory.selection import profile
+    identity = dict(split=split, profile=profile(config), cases=[evidence.digest(a.get('chain',a.get('atom'))) for a in atoms],
+                    harness=config.get('worker','gflo'), chains=sum('chain' in a for a in atoms), role='coder', model=config['model'], skill=skill.name, revision=revision,
                     protocol=protocol, repeats=repeats, tasks=len(keys))
     manifest = out/'pair.json'
     if not manifest.exists() and list(out.glob('pair-*')):
@@ -40,6 +45,9 @@ def benchmark(out, coder, skill, repeats=3, run_queue=None):
                 replay.run(out, f'pair-{seed}-{arm}', out/f'{arm}.json', seed=seed, only=i, run_queue=run_queue,
                            environment_store=str(Path.home()/'gflo-bench'/'envs'))
     rows = []
+    timings = {}
+    signals = {"unmet":set(), "retries":set()}
+    cases = dict(zip(keys, identity["cases"]))
     for seed in range(repeats):
         for arm in ('none', 'skill'):
             path = out/f'pair-{seed}-{arm}'/'results.jsonl'
@@ -47,7 +55,16 @@ def benchmark(out, coder, skill, repeats=3, run_queue=None):
             if sorted(r['key'] for r in records) != sorted(keys):
                 raise ValueError('Incomplete replay')
             for r in records:
+                counts = timings.setdefault(arm, dict(minutes=0, first_pass=0, retries=0, integrated=0))
+                counts["minutes"] = round(counts["minutes"] + r["minutes"], 2)
+                counts["first_pass"] += int(r["status"] == "accepted" and r["attempts"] == r["steps"])
+                counts["retries"] += max(0, (r["attempts"] or 0) - min(r["steps"], r["integrated"] + 1))
+                counts["integrated"] += r.get("integrated") or 0
                 ok = r['status'] == 'accepted'
+                if arm == "none" and r["status"] == "exhausted":
+                    signals["unmet"].add(cases[r["key"]])
+                elif arm == "none" and ok and (r["attempts"] or 0) > r["steps"]:
+                    signals["retries"].add(cases[r["key"]])
                 measured = r.get('usage_complete') and r['prompt_tokens'] and r['completion_tokens']
                 rows.append(dict(task=r['key'], arm=arm, passed=ok, score=int(ok), skill_opened=False,
                                  reward_valid=r['status'] in ('accepted','exhausted'),
@@ -55,7 +72,9 @@ def benchmark(out, coder, skill, repeats=3, run_queue=None):
                                  tokens_out=r['completion_tokens'] if measured else None))
     if evidence.digest([evidence.tree(skill)]) != revision or json.loads((out/'atoms.json').read_text()) != atoms:
         raise ValueError('Inputs changed')
-    report = dict(identity, **evidence.assess(rows, 'skill', repeats))
+    report = dict(identity, execution=timings, **evidence.assess(rows, 'skill', repeats))
+    if split == "search":
+        report["signals"] = {key:sorted(values) for key,values in signals.items()}
     evidence.publish(out, report)
     return report
 
@@ -65,5 +84,6 @@ if __name__ == '__main__':
     parser.add_argument('out')
     parser.add_argument('coder')
     parser.add_argument('skill')
+    parser.add_argument("--split", choices=["search","confirm"], default="search")
     parser.add_argument('--repeats', type=int, default=3)
     print(json.dumps(benchmark(**vars(parser.parse_args())), indent=2))

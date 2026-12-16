@@ -237,6 +237,17 @@ EVENTS = {'contract_violation': 'protect-manifests', 'retries': 'diagnose-retrie
 
 def _factory(lab):
     """Optional factory-events.jsonl entries have an opaque run ID and one EVENTS category."""
+    for path in (lab/"factory").glob("*/factory-report.json"):
+        try:
+            report = json.loads(path.read_text())
+        except (ValueError, OSError):
+            continue
+        if report.get("split") != "search" or report.get("finding") == "Incomplete":
+            continue
+        for category, cases in report.get("signals", {}).items():
+            if category in EVENTS:
+                for case in cases:
+                    yield EVENTS[category], case
     for row in _rows(lab/'factory-events.jsonl'):
         category, run = row.get('category'), row.get('run')
         if isinstance(category, str) and category in EVENTS and isinstance(run, str) and run.strip():

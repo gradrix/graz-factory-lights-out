@@ -1,0 +1,133 @@
+import subprocess
+import os
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from gflo.pi_atom import AtomWorker
+
+
+class AtomSession(unittest.TestCase):
+    def test_scoped_tools_and_independent_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)/'workspace'
+            root.mkdir()
+            (root/'link').symlink_to(Path(d)/'outside')
+            sandbox = Mock()
+            sandbox.verify.return_value = {'passed': True}
+            worker = AtomWorker({'endpoint':'http://127.0.0.1', 'model':'fake', 'worker':'pi' if os.getenv('GFLO_TEST_PI') else 'scoped'}, sandbox)
+            calls = [('read', {'path':'secret'}), ('write', {'path':'link','text':'bad'}),
+                     ('write', {'path':'a','text':'ok'}), ('check', {})]
+            def reply(i, name, args):
+                call = {'id':str(i),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}
+                return {'choices':[{'message':{'role':'assistant','tool_calls':[call]}}]}
+            worker.request = Mock(side_effect=[reply(i,*c) for i,c in enumerate(calls)] +
+                                  [{'choices':[{'message':{'role':'assistant','content':'done'}}]}])
+            task = dict(atom=dict(files=['a','link'], test_path='test'), objective='make a', checks=[], max_turns=5)
+            result = worker(root,task,None,1)
+            self.assertEqual(result['summary'],'done')
+            self.assertFalse((Path(d)/'outside').exists())
+            self.assertEqual((root/'a').read_text(),'ok')
+            sandbox.verify.assert_called_once()
+            sandbox.execute.assert_not_called()
+            trace = (Path(d)/'attempts/1/trajectory.jsonl').read_text()
+            self.assertIn('outside atom scope',trace)
+
+    def test_only_accepted_dependencies_in_scope(self):
+        from gflo.queue import inputs
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/'api').write_text('v2')
+            steps = [dict(id=k, atom=dict(files=[k])) for k in ('api','secret','next')]
+            steps[-1]['atom']['read'] = ['api']
+            done = {k:dict(status='accepted',commit=k+'2') for k in ('api','secret')}
+            subprocess.run(['git', 'init', '-q', d], check=True)
+            subprocess.run(['git', '-C', d, 'add', 'api'], check=True)
+            subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'api'], check=True)
+            done['api']['commit'] = 'HEAD'
+            result = inputs(root,steps,done,steps[-1])
+            self.assertEqual([x['commit'] for x in result],['HEAD'])
+            (root/'api').write_text('v3')
+            with self.assertRaises(ValueError):
+                inputs(root,steps,done,steps[-1])
+            subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'update'], check=True)
+            done['api']['commit'] = 'HEAD^'
+            done['update'] = dict(status='accepted', commit='HEAD')
+            updated = [steps[0], dict(id='update', atom=dict(files=['api'])), steps[-1]]
+            self.assertEqual(inputs(root,updated,done,steps[-1])[0]['producer'], 'update')
+            done['api']['commit'] = None
+            self.assertEqual(inputs(root,steps,done,steps[-1]),[])
+
+    def test_delivery_needs_every_commit(self):
+        from ops.factory.replay import delivery
+        done = {'a':dict(status='accepted',commit='x',attempts=2),'b':dict(status='accepted')}
+        self.assertNotEqual(delivery(['a','b'],done)['status'],'accepted')
+        done['b'].update(commit='y',attempts=1)
+        self.assertEqual(delivery(['a','b'],done),dict(status='accepted',attempts=3,integrated=2))
+
+    def test_select_requires_disjoint_confirmation_and_exact_revision(self):
+        from ops.factory.selection import select, profile
+        from ops.skilllab import evidence
+        with tempfile.TemporaryDirectory() as d:
+            skill = Path(d)/'guide'
+            skill.mkdir()
+            (skill/'SKILL.md').write_text('Check')
+            cfg = dict(model='qwen4',worker='pi')
+            data = dict(role='coder',skill='guide',revision=evidence.digest([evidence.tree(skill)]),
+                        profile=profile(cfg),finding='Quality candidate',tasks=20,repeats=3,
+                        cases=[str(i) for i in range(20)],passed=dict(low90=.01),tokens_per_success=[100,90])
+            for name in ('search','confirm'):
+                (Path(d)/name).write_text(json.dumps(dict(data,split=name)))
+            cfg['skill_evidence'] = [dict(skill=str(skill), search=d+'/search',confirm=d+'/confirm')]
+            self.assertIsNone(select(cfg))
+            data['cases'] = ['h'+str(i) for i in range(20)]
+            (Path(d)/'confirm').write_text(json.dumps(dict(data,split='confirm')))
+            self.assertEqual(select(cfg),str(skill))
+            (skill/'SKILL.md').write_text('Changed')
+            self.assertIsNone(select(cfg))
+
+    def test_only_distinct_search_failures_generate(self):
+        from ops.skilllab.discovery import discover
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)/'factory/run'
+            folder.mkdir(parents=True)
+            report = dict(split='search',finding='Pilot only',signals={'unmet':['a','a']})
+            path = folder/'factory-report.json'
+            path.write_text(json.dumps(report))
+            self.assertFalse(discover(Path(d)))
+            report['signals']['unmet'].append('b')
+            path.write_text(json.dumps(report))
+            self.assertEqual(discover(Path(d))[0]['name'],'check-deliverables')
+            report['split']='confirm'
+            path.write_text(json.dumps(report))
+            self.assertFalse(discover(Path(d)))
+
+    def test_trace_exposes_only_execution_metadata(self):
+        from ops.skilllab.workbench import factory_runs
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)/'factory/run'
+            folder.mkdir(parents=True)
+            (folder/'pair.json').write_text(json.dumps(dict(skill='demo', revision='rev', harness='pi')))
+            arm = folder/'pair-0-none'
+            arm.mkdir()
+            (arm/'results.jsonl').write_text(json.dumps(dict(key='private',status='accepted',attempts=2,integrated=2)))
+            report = next(factory_runs(Path(d), lambda p, default:json.loads(p.read_text()) if p.exists() else default))
+            self.assertEqual(report['trials'][0]['integrated'],2)
+            self.assertNotIn('private',json.dumps(report))
+
+    def test_worker_study_separate_from_skills(self):
+        from ops.skilllab.workbench import worker_runs, factory_runs
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)/'factory/run'
+            folder.mkdir(parents=True)
+            data = dict(protocol='abc', harness='pi', skill=None, completed=2, target=6, accepted=2,
+                        first_pass=1, tokens_per_success=100, private='secret')
+            (folder/'factory-report.json').write_text(json.dumps(data))
+            def read(path, default):
+                return json.loads(path.read_text()) if path.exists() else default
+            self.assertFalse(list(factory_runs(Path(d),read)))
+            row = next(worker_runs(Path(d),read))
+            self.assertEqual(row['completed'],2)
+            self.assertNotIn('private',row)

@@ -106,6 +106,10 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
         queue = {'repo': str(repo), 'base': git(repo, 'rev-parse', 'HEAD'), 'steps': fingerprint(spec, steps), 'done': {}}
     if queue.get('steps') != fingerprint(spec, steps):
         raise ValueError(f'The steps or test settings in {spec_path} changed since this queue started; use a new --out directory')
+    if any(step.get('atom') for step in steps):
+        contract = hashlib.sha256(json.dumps([s.get('atom') for s in steps], sort_keys=True).encode()).hexdigest()
+        if queue.setdefault('atom_contract', contract) != contract:
+            raise ValueError('Atom definition changed during queue')
     clone = integration(repo, out, queue['base'])
     pending = [done for done in queue['done'].values() if done.get('status') == 'accepted' and not done.get('commit')]
     if git(clone, 'status', '--porcelain', '--untracked-files=no') and not pending:
@@ -139,8 +143,19 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
                         queue_path.write_text(json.dumps(queue, indent=1) + '\n')
                         shutil.rmtree(directory, ignore_errors=True)
                         continue
+                    shutil.rmtree(directory, ignore_errors=True)
                     queue['done'][step['id']] = {'status': 'not built', 'detail': str(error)[:300]}
                     break
+            if step.get("atom"):
+                task_path = directory/"task.json"
+                task = json.loads(task_path.read_text())
+                incoming = inputs(clone, steps, queue["done"], step)
+                if "inputs" in task and task["inputs"] != incoming:
+                    raise ValueError("Atom inputs changed on resume")
+                if "inputs" not in task:
+                    temp = task_path.with_suffix(".tmp")
+                    temp.write_text(json.dumps(dict(task, inputs=incoming), indent=1))
+                    temp.replace(task_path)
             run = [*command, '--state', str(state), '--config', str(config), 'run', str(directory / 'task.json'),
                    '--environment-store', str(environment_store)] + (['--environment', environment] if environment else [])
             completed = subprocess.run(run, capture_output=True, text=True)
@@ -189,3 +204,23 @@ def queue_report(queue, steps, clone):
         lines += ['', f'Step {stopped[0]} ended without acceptance or integration, so the later steps did not run. '
                   'Revise its objective, then remove its entry from queue.json and its directory under steps/ to retry it.']
     return '\n'.join(lines) + '\n'
+
+
+def inputs(clone, steps, done, current):
+    """Publish only integrated source artifacts consumed by this atom, newest producer wins."""
+    atom = current['atom']
+    wanted = set(atom.get('read', [])) | set(atom.get('files', []))
+    artifacts = {}
+    for step in reversed(steps[:steps.index(current)]):
+        result = done.get(step['id'], {})
+        if result.get('status') != 'accepted' or not result.get('commit'):
+            continue
+        for path in wanted.intersection((step.get("atom") or {}).get("files", [])) - artifacts.keys():
+            source = clone/path
+            if source.is_file() and source.resolve() == source and source.is_relative_to(clone):
+                blob = git(clone, 'rev-parse', '--verify', result['commit'] + ':' + path)
+                if git(clone, 'hash-object', '--no-filters', '--', path) != blob:
+                    raise ValueError(f'Artifact changed after integration: {path}')
+                artifacts[path] = dict(version=1, producer=step['id'], commit=result['commit'], path=path,
+                                       sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    return [artifacts[p] for p in sorted(artifacts)]

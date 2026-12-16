@@ -47,6 +47,7 @@ def pairs(out, role, config, skill, repeats, items, run, snapshots=None):
                     local = dict(config, sampling=dict(config.get('sampling') or {}, seed=seed))
                     local.pop('skill_file', None)
                     local.pop('role_skills', None)
+                    local.pop('skill_evidence', None)
                     if arm == 'skill':
                         local['skill_file'] = str(skill.resolve())
                     start = time.monotonic()

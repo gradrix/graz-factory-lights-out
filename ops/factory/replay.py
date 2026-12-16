@@ -69,6 +69,19 @@ def coder_tokens(state):
     return {'usage_complete': complete and calls > 0, 'calls': calls, 'prompt_tokens': prompt, 'completion_tokens': completion}
 
 
+def delivery(ids, done):
+    attempts = integrated = 0
+    status = 'accepted'
+    for key in ids:
+        result = done.get(key, {})
+        attempts += result.get('attempts') or 0
+        if result.get('status') != 'accepted' or not result.get('commit'):
+            status = 'exhausted' if result.get('status') == 'exhausted' else 'incomplete'
+            break
+        integrated += 1
+    return dict(status=status, attempts=attempts, integrated=integrated)
+
+
 def run(out, arm, coder, seed=None, environment_store=None, run_queue=None, only=None):
     out, atoms = Path(out), json.loads((Path(out) / 'atoms.json').read_text())
     config = json.loads(Path(coder).read_text())
@@ -88,14 +101,16 @@ def run(out, arm, coder, seed=None, environment_store=None, run_queue=None, only
         work.mkdir(parents=True)
         subprocess.run(['git', 'clone', '-q', item['integration'], str(repo)], check=True)
         git(repo, 'checkout', '-q', '-B', 'replay', item['start'])
+        atoms_in_run = item["chain"] if "chain" in item else [item["atom"]]
         spec = {'repo': str(repo), 'pytest_args': item['pytest_args'], 'env': item['env'],
-                'steps': [{'id': item['atom']['id'], 'objective': item['atom']['behaviour'], 'atom': item['atom']}]}
+                "steps": [dict(id=a["id"], objective=a["behaviour"], atom=a) for a in atoms_in_run]}
         (work / 'spec.json').write_text(json.dumps(spec, indent=1) + '\n')
         started = time.monotonic()
         (run_queue or queue_run)(work / 'spec.json', work / 'queue', folder / 'coder.json', work / 'state', environment_store)
         state = work / 'queue' / 'queue.json'
-        done = (json.loads(state.read_text())['done'].get(item['atom']['id']) if state.exists() else None) or {}
-        row = {'key': item['key'], 'arm': arm, 'seed': seed, 'status': done.get('status', 'not run'),
+        outcomes = json.loads(state.read_text())["done"] if state.exists() else {}
+        done = delivery([a["id"] for a in atoms_in_run], outcomes) if "chain" in item else outcomes.get(item["atom"]["id"], {})
+        row = {"steps": len(atoms_in_run), "integrated": done.get("integrated", int(bool(done.get("commit")))), 'key': item['key'], 'arm': arm, 'seed': seed, 'status': done.get('status', 'not run'),
                'attempts': done.get('attempts'), 'minutes': round((time.monotonic() - started) / 60, 1),
                'original': item['original'], **coder_tokens(work / 'state')}
         with results.open('a') as handle:

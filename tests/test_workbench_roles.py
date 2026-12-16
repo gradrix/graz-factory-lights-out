@@ -30,9 +30,10 @@ class RolePairs(unittest.TestCase):
             (skill/'SKILL.md').write_text('Check')
             seen = []
             def run(item, config, folder):
+                self.assertNotIn('skill_evidence', config)
                 seen.append(('skill_file' in config,config['sampling']['seed']))
                 return dict(scored=True, correct=True)
-            args = (root/'paired', 'researcher', {'model':'qwen4-35b'}, skill, 2, {'x':{},'y':{}}, run)
+            args = (root/'paired', 'researcher', {'model':'qwen4-35b','skill_evidence':[{}]}, skill, 2, {'x':{},'y':{}}, run)
             report = rolepairs.pairs(*args)
             self.assertEqual(report['score']['tasks'],2)
             self.assertEqual(seen, [(False,0),(True,0),(True,0),(False,0),(True,1),(False,1),(False,1),(True,1)])

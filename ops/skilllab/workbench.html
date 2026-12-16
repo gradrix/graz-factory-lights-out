@@ -20,12 +20,21 @@ progress{accent-color:#147d73;max-width:100%}span{background:#e5f3f1;color:#075b
 <section id="status">Reading experiments…</section>
 <details><summary>Queue and GPU waits</summary><div id="queue"></div></details><h2 id="skills">Evidence by skill</h2>
 <section><label>Skill <select id="skill"></select></label><label>Model <select id="model"></select></label><label>Role <select id="role"></select></label><label>Suite <select id="suite"></select></label></section>
-<div id="results"></div><h2 id="factory">Factory · isolated comparisons</h2><a href="https://factory.ts.vpn.lmgx.site/">Open delivery timeline ↗</a>
+<div id="results"></div><div id="workers"></div><h2 id="factory">Factory · isolated comparisons</h2><a href="https://factory.ts.vpn.lmgx.site/">Open delivery timeline ↗</a>
 <div id="reports"></div><h2>Studio releases</h2><div id="releases"></div></main>
 <script>
 const $=id=>document.getElementById(id), q=encodeURIComponent
 const esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const pp=x=>(100*x).toFixed(1), suite=c=>c.cell.slice(0,-c.arm.length-1)
+function execution(r){
+ const names={pi:'Pi agent',scoped:'Scoped control',gflo:'Native worker'}
+ const header=r.harness?'<p>'+esc(names[r.harness]||r.harness)+' · '+esc(r.split||'pilot')+' · '+Number(r.chains||0)+' multi-atom task'+(r.chains===1?'':'s')+'</p>':''
+ const totals=Object.entries(r.execution||{}).map(([arm,t])=>'<p>'+esc(arm==='none'?'Baseline':'Skill')+' · '+Number(t.first_pass)+' first-pass deliveries · '+Number(t.retries)+' retries · '+Number(t.minutes)+' min elapsed</p>').join('')
+ const trials=(r.trials||[]).map(t=>'<li>'+esc(t.pair)+' · trial '+Number(t.number)+' · '+esc(t.status)+
+  (t.steps?' · '+Number(t.integrated)+' of '+Number(t.steps)+' integrated':'')+
+  ' · '+esc(t.attempts)+' attempts · '+esc(t.calls)+' calls · '+esc(t.minutes)+' min</li>').join('')
+ return header+totals+(trials?'<details><summary>Execution history</summary><ul>'+trials+'</ul></details>':'')
+}
 function metrics(c){
  const m=c.score
  return m?'<p>Baseline '+pp(m.base_mean)+'% → skill '+pp(m.arm_mean)+'% · '+pp(m.diff)+' pp · 90% interval '+pp(m.low90)+' to '+pp(m.high90)+' pp · '+m.tasks+' tasks'+
@@ -39,6 +48,11 @@ function pairs(c){
  Object.entries(c.pairs).map(([name,p])=>'<div class="pair"><div>'+esc(name)+'</div><div>'+links(c.control,p.none)+'</div><div>'+links(c.cell,p.skill)+'</div></div>').join('')+'</details>'
 }
 function show(d){
+ const workers=d.workers||[]
+ $('workers').innerHTML=workers.length?'<h2>Factory workers · no optional skills</h2><p>Compare workers within the same study. Counts include completed trials only.</p><section>'+
+ workers.map(w=>'<aside><strong>'+esc(({pi:'Pi agent',scoped:'Scoped control',gflo:'Native worker'})[w.harness])+'</strong>Study '+esc(w.protocol.slice(0,8))+
+ '<p>'+Number(w.completed)+' / '+Number(w.target)+' trials · '+Number(w.accepted)+' accepted · '+Number(w.first_pass)+' on first attempt</p>'+
+ (w.tokens_per_success?Math.round(w.tokens_per_success).toLocaleString()+' tokens per success':'Token cost unavailable')+'</aside>').join('')+'</section>':''
  $('builds').href=d.play
  const open=d.cells.filter(c=>!c.done)
  $('queue').innerHTML=d.lease.waiting.map(w=>'<p>'+esc(w.name)+' · '+esc(w.cls)+(w.parked?' · parked':' · waiting')+'</p>').join('')+
@@ -63,7 +77,7 @@ function show(d){
    `<article><div class="line"><b>${esc(r.skill)} · ${esc(r.role)}</b><span>${esc(r.finding)}</span></div>
    <small>${esc(r.run)} · ${esc(r.model)} · ${esc(r.revision.slice(0,12))} · ${Number(r.tasks)} task${r.tasks===1?'':'s'} × ${Number(r.repeats)} repeats per arm</small>
    ${r.completed!=null?'<p>'+Number(r.completed)+' / '+(2*r.tasks*r.repeats)+' measurements recorded</p>':''}
-   ${metrics(r)}
+   ${metrics(r)}${execution(r)}
    ${Object.entries(r.by_label||{}).map(([k,v])=>esc(k)+': '+(v?pp(v.diff)+' pp':'missing')).join(' · ')}
    ${Object.entries(r.delivery||{}).map(([k,v])=>esc(k)+': '+Number(v.repairs)+' repairs, '+Number(v.interventions)+' interventions').join(' · ')}
    </article>`).join('')||'<p>No matching Factory replay. Pi scores alone cannot establish Factory performance.</p>'
