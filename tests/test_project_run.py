@@ -57,6 +57,24 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build()
 
+    def test_extension_keeps_prior_probe_out_of_planning_and_gates_on_both(self):
+        import hashlib
+        digest = hashlib.sha256(self.case['oracle'].encode()).hexdigest()
+        self.verify.side_effect = [dict(passed=False,timed_out=False),dict(passed=True,digest=digest)]
+        parent = self.build()
+        child = self.root/'child'
+        verify = Mock(side_effect=[dict(passed=False,timed_out=False),dict(passed=True),dict(passed=False)])
+        result = project.build(child,dict(request='extend',oracle='assert extension'),self.config,self.registry,
+                    lambda *a:self.planner,self.execute,verify,parent=self.root,prior_case=self.case)
+        self.assertEqual(result['status'],'failed_holdout')
+        self.assertEqual(result['base'],parent['memory'][-1]['commit'])
+        self.assertIn(result['base'],self.inputs[-1][0])
+        self.assertNotIn('private_check',str(self.inputs)+str(self.planner.request.call_args))
+        self.assertNotIn('assert extension',str(self.inputs)+str(self.planner.request.call_args))
+        self.assertEqual(loop.git(child/'repo','remote'),'')
+        with self.assertRaises(ValueError):
+            project.inherit(child,self.root,dict(oracle='changed'))
+
     def test_stopped_stage_does_not_promote_or_continue(self):
         self.execute = Mock(return_value=dict(status='stopped'))
         data = self.build()

@@ -14,6 +14,8 @@ TOOLS = [
     schema('request_context', 'When blocked, report a missing file, interface or capability and why. '
            'One request per attempt. Finish normally. The planner sees it on failure. No access is granted.',
            need='string', evidence='string'),
+    schema('symbols', 'Search Python definitions, importers and dependencies inside declared files. '
+           'Use a name or short topic. An empty query lists modules. Follow pointers with lines.',query='string'),
     schema('search', 'Find a literal substring across declared files. Returns up to 20 path and line matches.',
            query='string'),
     schema('lines', 'Read up to 80 lines of a declared file from a 1-based line number. Use read for long lines.',
@@ -35,6 +37,17 @@ def paths(task):
 def navigate(task, read, name, args):
     if not isinstance(args, dict):
         return dict(error='Expected an object')
+    if name == 'symbols':
+        if set(args) != {'query'} or not isinstance(args['query'],str) or len(args['query'])>160:
+            return dict(error='Expected a short query')
+        from .code_graph import symbols
+        files = {}
+        for path in paths(task):
+            if path.endswith('.py'):
+                row = read(path)
+                if 'text' in row:
+                    files[path] = row['text']
+        return dict(modules=symbols(files,args['query']),scope='declared files only')
     if name == 'lines':
         start = args.get('start')
         if (set(args) != {'path','start'} or type(start) is not int or start < 1

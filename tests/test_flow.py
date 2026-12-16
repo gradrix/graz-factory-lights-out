@@ -64,6 +64,31 @@ class Flow(unittest.TestCase):
         self.assertTrue(first['container'] and first['pending'] and first['untimed'])
         self.assertEqual(first['tools'],[dict(name='python',failed=True,turn=1),dict(name='other',failed=False,turn=1)])
         self.assertEqual(project['stages'][1]['status'],'waiting')
+    def test_repair_and_dependency_edges_do_not_disclose_paths(self):
+        root = self.flow.FACTORY/'projects/build'
+        write(root/'record.json',dict(outline=['one','two'],current=1,status='building'))
+        stages = root/'stages'
+        step = dict(id='make',atom=dict(files=['PRIVATE.py']))
+        write(stages/'0/engine/queue-spec.json',dict(steps=[step]))
+        write(stages/'0/engine/queue/queue.json',dict(done={'make':dict(status='exhausted')}))
+        write(stages/'0/engine/queue-r2-spec.json',dict(steps=[dict(step,id='fix')]))
+        write(stages/'0/engine/record.json',dict(rounds=[dict(queue='queue-r2',after=dict(atom='make'))]))
+        write(stages/'0/engine/queue-r2/queue.json',dict(done={'fix':dict(status='accepted',commit='abc')}))
+        write(stages/'1/engine/queue-spec.json',dict(steps=[dict(id='use',atom=dict(read=['PRIVATE.py']))]))
+        item, = self.flow.projects()
+        self.assertEqual(item['stages'][0]['rounds'][-1]['repair_of'],'make')
+        self.assertEqual(item['stages'][1]['rounds'][0]['steps'][0]['incoming'],['0/queue-r2/fix'])
+        self.assertNotIn('PRIVATE',str(item))
+
+    def test_measured_tool_and_model_call_times(self):
+        path = write(self.home/'trace','\n'.join(map(json.dumps,[
+            dict(event='response',body=dict(usage={'prompt_tokens':5}),active_s=3.1),
+            dict(event='tool',call=dict(name='symbols'),active_s=.05)])))
+        metrics = self.flow.model_use(path)
+        self.assertEqual(metrics['tools'][0]['seconds'],.05)
+        self.assertEqual(metrics['model_s'],3.1)
+        self.assertFalse(metrics['untimed'])
+
     def test_worker_runtime_from_observed_attempts(self):
         for attempt, extra in [('1', ''), ('2', '{"event":"container"}\n')]:
             write(self.home / 'state/task/attempts' / attempt / 'trajectory.jsonl',

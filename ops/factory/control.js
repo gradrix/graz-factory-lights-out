@@ -123,12 +123,20 @@ function drawMonitor(){
   for(const el of [rail,focus,counts,select]) el.replaceChildren()
   for(const b of builds) add(select,'option',b.title+' · '+b.status).value=b.key
   get('progress').replaceChildren()
-  const b=builds.find(row=>row.key===previous)||builds[0]
+  const b=builds.find(row=>row.key===previous)||builds.find(row=>['planning','building','running'].includes(row.status))||builds[0]
+  for(const id of ['signals','allocation']) get(id).replaceChildren()
   const g=data.infra.gpu, holder=data.infra.lease?.holder
   get('resource').textContent='Rig · '+(g?g.name+' · '+g.util+'% GPU · '+g.mem_used+' / '+g.mem_total+' MiB · '+g.temp+' °C':'GPU telemetry unavailable')+
      ' · Lease '+(holder?.name||'idle')+(holder?.idle?' (lent)':'')
-  if(!b){add(focus,'p','No recorded builds in this window.');return}
+  if(!b){get('graph').replaceChildren();add(focus,'p','No recorded builds in this window.');return}
   select.value=b.key
+  if(b.parent)add(get('signals'),'strong','From '+b.parent)
+  for(const [key,label] of [['holdout','Independent test'],['regression','Prior contract']]){
+    if(typeof b[key]==='boolean')add(get('signals'),'strong',label+(b[key]?' passed':' failed'))
+  }
+  for(const [role,r] of Object.entries(b.roles||{})){
+    add(get('allocation'),'small',role+' · '+r.calls+' calls · '+number(r.tokens)+' tokens'+(r.errors?' · '+r.errors+' errors':''))
+  }
   const all=b.stages.flatMap(m=>m.rounds.flatMap(r=>r.steps))
   for(const a of all){
     const segment=add(get('progress'),'div')
@@ -164,15 +172,16 @@ function drawMonitor(){
         const id=[b.key,i,round.name,a.id].join('/')
         const button=add(rail,'button',a.id)
         button.className=a.status==='running'?'working':a.status==='accepted'?'ok':a.status==='exhausted'?'bad':''
-        add(button,'small',a.status+' · '+a.traces.length+' attempts · '+number(a.generated+a.prompt)+' tokens')
+        add(button,'small',a.status+' · '+a.traces.length+(a.traces.length===1?' attempt · ':' attempts · ')+number(a.generated+a.prompt)+' tokens')
         button.onclick=()=>{selectedAtom=id;drawMonitor();if(innerWidth<=740)focus.scrollIntoView({block:'start'})}
-        const item={id,a,button}
+        const item={id,a,button,i,j,repair:round.repair_of}
         nodes.push(item)
         if(id===selectedAtom)chosen=item
       }
     })
   })
   chosen??=nodes.find(row=>row.a===active)
+  drawGraph(nodes,chosen,b)
   if(!chosen){add(focus,'p','Select a build with recorded atoms.');return}
   for(const n of nodes)n.button.setAttribute('aria-pressed',String(n===chosen))
   const a=chosen.a
@@ -199,10 +208,75 @@ function drawMonitor(){
     let turn
     for(const tool of t.tools){
       if(tool.turn!==turn){turn=tool.turn;add(chain,'span','T'+turn).className='turn'}
-      add(chain,'span',tool.name+(tool.failed?' ×':'')).className=tool.failed?'fail':
+      const tag=add(chain,'span',tool.name+(tool.failed?' ×':''))
+      if(tool.seconds!=null)add(tag,'small',tool.seconds.toFixed(2)+'s')
+      tag.className=tool.failed?'fail':
         ['write','edit'].includes(tool.name)?'change':['python','check'].includes(tool.name)?'verify':''
     }
   }
   add(focus,'small','T = model turn · × = tool failure. GPU utilization and memory are rig-wide. Tool inputs and outputs are private.')
 }
 const openGoals=new Set()
+
+function drawGraph(nodes,chosen,b){
+  const graph=get('graph')
+  const x=graph.scrollLeft,y=graph.scrollTop,same=graph.dataset.build===b.key
+  graph.dataset.build=b.key
+  graph.replaceChildren()
+  if(!nodes.length){add(graph,'small','Waiting for the first planned atom.');return}
+  const board=add(graph,'div'),ns='http://www.w3.org/2000/svg'
+  const svg=document.createElementNS(ns,'svg')
+  board.append(svg)
+  const map=new Map(), latest=new Map(), slots=new Map()
+  let offset=0,stage=-1,right=0,bottom=0
+  for(const n of nodes){
+    if(n.i!==stage){offset=right;stage=n.i;latest.clear()}
+    const edges=(n.a.incoming||[]).map(id=>[map.get(id),false])
+    for(const id of n.a.parents||[]){
+      if(!edges.some(([p])=>p===latest.get(id)))edges.push([latest.get(id),false])
+    }
+    if(n.repair)edges.push([latest.get(n.repair),true])
+    n.column=offset
+    for(const [p] of edges)if(p)n.column=Math.max(n.column,p.column+1)
+    right=Math.max(right,n.column+1)
+    const lane=slots.get(n.column)||0
+    slots.set(n.column,lane+1)
+    n.x=12+242*n.column;n.y=12+96*lane
+    bottom=Math.max(bottom,n.y+88)
+    for(const [p,repair] of edges){
+      if(!p)continue
+      const path=document.createElementNS(ns,'path'),start=p.x+190,end=n.x,mid=(start+end)/2
+      path.setAttribute('d','M'+start+' '+(p.y+38)+' C'+mid+' '+(p.y+38)+' '+mid+' '+(n.y+38)+' '+end+' '+(n.y+38))
+      path.setAttribute('stroke',repair?'#b65026':'#247a71')
+      path.setAttribute('stroke-width',p===chosen||n===chosen?'3':'1.5')
+      path.setAttribute('fill','none')
+      if(repair)path.setAttribute('stroke-dasharray','5 4')
+      svg.append(path)
+    }
+    const card=add(board,'button')
+    card.style.left=n.x+'px';card.style.top=n.y+'px'
+    card.className=n.a.status
+    card.setAttribute('aria-pressed',String(n===chosen))
+    card.title=n.a.id+' · '+n.a.status
+    add(card,'small','M'+(n.i+1)+' · '+(n.j?'Repair '+n.j:'Initial')+' · '+n.a.status)
+    add(card,'b',n.a.id)
+    add(card,'small',n.a.traces.length+(n.a.traces.length===1?' attempt · ':' attempts · ')+number(n.a.prompt+n.a.generated)+' tokens')
+    card.onclick=()=>n.button.click()
+    map.set(n.a.ref,n);latest.set(n.a.id,n)
+  }
+  board.style.width=(right*242-28)+'px';board.style.height=bottom+'px'
+  svg.setAttribute('width','100%');svg.setAttribute('height','100%')
+  if(same){graph.scrollLeft=x;graph.scrollTop=y}
+  if(chosen&&!selectedAtom&&graph.dataset.follow!==chosen.id){
+    graph.dataset.follow=chosen.id
+    graph.scrollLeft=chosen.x-graph.clientWidth+214
+    graph.scrollTop=chosen.y-12
+  }
+  const fails=nodes.filter(n=>n.a.status==='exhausted').length
+  const tools=nodes.flatMap(n=>n.a.traces.flatMap(t=>t.tools))
+  const blocked=tools.filter(t=>t.name==='request_context'&&!t.failed).length
+  const failures=tools.filter(t=>t.failed).length
+  if(fails)add(get('signals'),'small',fails+(fails===1?' exhausted atom':' exhausted atoms'))
+  if(blocked)add(get('signals'),'small',blocked+' context requests')
+  if(failures)add(get('signals'),'small',failures+' tool failures')
+}

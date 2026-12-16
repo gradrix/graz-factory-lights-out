@@ -67,7 +67,7 @@ class ContextTest(unittest.TestCase):
         for hidden in ('stale copy','secret','Shell commands','/opt/deps'):
             self.assertNotIn(hidden,prompt)
         self.assertEqual({fn['function']['name'] for fn in body['tools']},
-                         {'lines','search','request_context','python','read','write','edit','check'})
+                         {'lines','symbols','search','request_context','python','read','write','edit','check'})
 
     def test_request_records_evidence_without_expanding_access(self):
         worker = AtomWorker(dict(endpoint='http://127.0.0.1',model='fake',atom_context=True,

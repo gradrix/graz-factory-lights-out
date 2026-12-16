@@ -153,7 +153,7 @@ class AtomWorker(ModelWorker):
         guide = ''
         if contextual:
             messages[1]['content'] = atom_context.brief(task, read, attempt, limit)
-            guide = ('Find interfaces with search then lines. Check runs the frozen project suite and scope guard. '
+            guide = ('Find interfaces and callers with symbols, or search literal text. Follow with lines. Check runs the frozen project suite and scope guard. '
                      'If blocked, report the exact missing file, capability or conflicting requirement with evidence. ')
             if scripts:
                 guide += ('Use python to probe assumptions with independent examples against current file snapshots. '
@@ -192,6 +192,7 @@ class AtomWorker(ModelWorker):
                     return dict(context, summary='Atom budget exhausted', turns=turns, tool_calls=calls, limited=True)
                 if event['op'] == 'tool':
                     calls += 1
+                    call_start = time.monotonic() - gpu_turn.paused()
                     if contextual and event['name'] == 'request_context':
                         result = atom_context.context_request(event['args'])
                         if 'request_context' in result:
@@ -200,7 +201,7 @@ class AtomWorker(ModelWorker):
                             else:
                                 context.update(result)
                                 result = dict(recorded=True, access_granted=False)
-                    elif contextual and event['name'] in ('lines','search'):
+                    elif contextual and event['name'] in ('lines','search','symbols'):
                         result = atom_context.navigate(task, read, event['name'], event['args'])
                     elif scripts and event['name'] == 'python':
                         files = {}
@@ -213,7 +214,8 @@ class AtomWorker(ModelWorker):
                         result = public_docs.lookup(event['args'], cache)
                     else:
                         result = tool(Path(workspace).resolve(), task, self.sandbox, event['name'], event['args'])
-                    record(dict(event='tool', turn=turns, call=event, result=result))
+                    record(dict(event='tool', turn=turns, call=event, result=result,
+                                active_s=round(max(0,time.monotonic()-gpu_turn.paused()-call_start),3)))
                     continue
                 turns += 1
                 messages.extend(event['results'])
@@ -223,8 +225,10 @@ class AtomWorker(ModelWorker):
                 record(dict(event='request', turn=turns, body=body))
                 self.observe('model_wait', attempt=attempt, turn=turns, max_turns=limit,
                              timeout_s=timeout, model=self.config['model'])
+                call_start = time.monotonic() - gpu_turn.paused()
                 response = self.request('/v1/chat/completions', body, timeout=timeout)
-                record(dict(event='response', turn=turns, body=response))
+                record(dict(event='response', turn=turns, body=response,
+                            active_s=round(max(0,time.monotonic()-gpu_turn.paused()-call_start),3)))
                 self.observe('model_response', attempt=attempt, turn=turns, usage=response.get('usage', {}))
                 choice = response['choices'][0]
                 if choice.get('finish_reason') == 'length':

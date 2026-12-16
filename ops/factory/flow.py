@@ -63,7 +63,7 @@ def mtime(path):
 _MODEL = {}
 
 
-KNOWN_TOOLS = {'read','write','edit','check','lines','search','python','docs','request_context',
+KNOWN_TOOLS = {'symbols','read','write','edit','check','lines','search','python','docs','request_context',
                'run','map','question','finish','list','patch'}
 
 
@@ -92,8 +92,10 @@ def model_use(trajectory):
                     res = event.get('result')
                     failed = isinstance(res,dict) and bool(res.get('error') or res.get('exit_code')
                              or res.get('passed') is False or res.get('timed_out'))
-                    use['tools'].append(dict(name=name if name in KNOWN_TOOLS else 'other',
-                                             turn=use['turns'], failed=failed))
+                    tool = dict(name=name if name in KNOWN_TOOLS else 'other', turn=use['turns'],failed=failed)
+                    if isinstance(event.get('active_s'),(int,float)):
+                        tool['seconds'] = event['active_s']
+                    use['tools'].append(tool)
                 elif kind == 'response':
                     use['pending'] = False
                     use['turns'] += 1
@@ -101,14 +103,17 @@ def model_use(trajectory):
                     timings = body.get('timings') or {}
                     usage = body.get('usage') or {}
                     use['missing'] += int(not timings and not usage)
-                    use['untimed'] |= not bool(timings)
+                    if not timings and isinstance(event.get('active_s'),(int,float)):
+                        use['model_s'] += event['active_s']
+                    else:
+                        use['untimed'] |= not bool(timings)
                     use['generated'] += usage.get('completion_tokens',timings.get('predicted_n',0))
                     use['prompt'] += usage.get('prompt_tokens',timings.get('prompt_n',0))
                     use['generate_s'] += timings.get('predicted_ms',0) / 1000
                     use['prompt_s'] += timings.get('prompt_ms',0) / 1000
     except (OSError,ValueError,TypeError,AttributeError):
         use['missing'] += 1
-    use['model_s'] = use['generate_s'] + use['prompt_s']
+    use['model_s'] += use['generate_s'] + use['prompt_s']
     if len(_MODEL) >= 2000:
         _MODEL.clear()
     _MODEL[trajectory] = stamp,use
@@ -145,10 +150,16 @@ def step_metrics(state):
     return total
 
 
-def queue_rounds(engine):
+def queue_rounds(engine, producers=None, stage=0):
     """Every change-queue round of a run, in order: its steps with status, attempts, times and where the time went."""
     rounds = []
-    for spec_path in sorted(engine.glob('queue*-spec.json'), key=lambda p: mtime(p) or 0):
+    producers = {} if producers is None else producers
+    history = (read_json(engine/'record.json',{}) or {}).get('rounds',[])
+    repairs = {r['queue']:r.get('after',{}).get('atom') for r in history if r.get('queue')}
+    def round_number(path):
+        match = re.fullmatch(r'queue-r(\d+)-spec.json', path.name)
+        return int(match[1]) if match else 0
+    for spec_path in sorted(engine.glob('queue*-spec.json'), key=round_number):
         name = spec_path.name.removesuffix('-spec.json')
         spec = read_json(spec_path, {}) or {}
         done = (read_json(engine / name / 'queue.json', {}) or {}).get('done') or {}
@@ -172,7 +183,12 @@ def queue_rounds(engine):
                 previous = end
             ended = (engine / name / 'queue.json').exists()  # a finished round's unbuilt steps were not reached
             atom = step.get('atom') or {}
-            steps.append({'id': sid, 'traces':metrics['traces'], 'untimed':metrics['untimed'],
+            ref = f'{stage}/{name}/{sid}'
+            incoming = sorted({producers[p] for p in atom.get('files',[])+atom.get('read',[]) if p in producers})
+            if result.get('status')=='accepted' and result.get('commit'):
+                for path in atom.get('files',[]):
+                    producers[path] = ref
+            steps.append({'id': sid, 'ref':ref,'incoming':incoming, 'traces':metrics['traces'], 'untimed':metrics['untimed'],
                           'parents':[p['id'] for p in (atom.get('handoff') or {}).get('upstream',[])],
                           'writes':len(atom.get('files',[])), 'reads':len(atom.get('read',[])), 'objective': (step.get('objective') or '')[:600], 'objective_cut':len(step.get('objective') or '')>600,
                           'status': result.get('status') or ('running' if start else 'not reached' if ended else 'waiting'),
@@ -184,7 +200,7 @@ def queue_rounds(engine):
                           'check_s': round(metrics['check_s']), 'setup_s': round(setup), 'turns': metrics['turns'],
                           'generated': metrics['generated'], 'prompt': metrics['prompt'],
                           'generate_tps': round(metrics['generated'] / metrics['generate_s']) if metrics['generate_s'] else None})
-        rounds.append({'name': name, 'steps': steps})
+        rounds.append({'name': name, 'repair_of':repairs.get(name), 'steps': steps})
     return rounds
 
 
@@ -420,17 +436,27 @@ def projects():
             continue
         data = read_json(path,{}) or {}
         calls = (read_json(root/'request-budget.json',{}) or {}).get('calls',[])
-        stages = []
+        stages, producers = [], {}
+        roles = {}
+        for call in calls:
+            name = call.get('role') or 'unknown'
+            role = roles.setdefault(name,dict(calls=0,tokens=0,errors=0))
+            role['calls'] += 1
+            role['tokens'] += (call.get('usage') or {}).get('total_tokens',0)
+            role['errors'] += int(call.get('status')=='error')
         last = mtime(path) or 0
         for i,goal in enumerate(data.get('outline',[])):
             folder = root/'stages'/str(i)/'engine'
             record = read_json(folder/'record.json',{}) or {}
-            rounds = queue_rounds(folder)
+            rounds = queue_rounds(folder, producers, i)
             status = record.get('status') or ('accepted' if i<len(data.get('memory',[])) else
                       'building' if data.get('current')==i else 'waiting')
             stages.append(dict(goal=str(goal)[:350]+('…' if len(str(goal))>350 else ''),status=status,rounds=rounds))
             last = max(last,mtime(folder/'record.json') or 0)
-        rows.append(dict(name=root.name,status=data.get('status','unknown'),stages=stages,
+        rows.append(dict(name=root.name,status=data.get('status','unknown'),stages=stages,roles=roles,
+                         parent=(data.get('parent') or {}).get('name'),
+                         regression=(data.get('regression') or {}).get('passed'),
+                         holdout=(data.get('independent') or {}).get('passed'),
                          started=data.get('started'),finished=data.get('finished'),
                          updated=max(last,mtime(root/'request-budget.json') or 0),
                          role=(calls[-1].get('role') if calls and calls[-1].get('status')=='incomplete' else None),

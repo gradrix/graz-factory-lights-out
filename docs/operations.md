@@ -976,3 +976,34 @@ criterion list and changed file list becomes project history for the next
 milestone. Repeat the command with identical inputs to resume a checkpoint.
 An independent sandbox check runs after the final stage. This is an evaluation
 path and does not change the default issue workflow.
+
+### Inspecting and extending a project
+
+Open /control#atoms and select the project. Follow the stage, repair and file
+links to locate a failing attempt. File links indicate shared paths, not proven
+causation. Inspect the corresponding private verification record, trajectory
+and Git diff before assigning cause. Active time excludes recorded GPU waits
+where available. It is elapsed time, not measured GPU compute.
+
+Under a Factory lease on an immutable local runner, try dispatch_trial.json
+as a fresh project or extend a verified dashboard with an isolated clone.
+
+```sh
+~/.local/bin/gpu-lease run --class factory --name factory:history -- \
+  python3 ops/factory/project_run.py ~/factory/projects/history \
+  ops/factory/history_trial.json ~/factory/hybrid.json \
+  --parent ~/factory/projects/pulse --prior-case ops/factory/dashboard_trial.json
+```
+
+Only one generation of extension is supported. Both independent probes must
+pass. The worker receives accepted project history without the probe scripts.
+No candidate is published.
+
+The planner ranks tracked Python modules using definitions, docs and import
+edges. The index reads up to 2,000 files and 8 MiB from HEAD. Full source
+stays within 80 files and 120,000 bytes. Large local project trials also
+ask the planner for up to four paths from the catalog. Normal builds retain
+static ranking. Workers can call symbols on their scoped files, including edits.
+Run PYTHONPATH=. python3 ops/factory/navigation_bench.py in a disposable
+checkout to compare source inclusion against path order on CPU. Record HEAD
+and the Python version. Inclusion alone does not demonstrate a correct fix.
