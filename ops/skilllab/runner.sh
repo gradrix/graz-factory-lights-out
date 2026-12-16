@@ -27,10 +27,20 @@ while [ ! -e "$LAB/STOP" ]; do
   case $kind in
     cell)
       log "cell $(jq -c '{split, arm, out}' <<<"$action")"
+      snapshot=$(jq -r '.snapshot // ""' <<<"$action")
+      cell_code=$(readlink -f "$CODE")
+      if [ -n "$snapshot" ]; then
+        if [[ ! $snapshot =~ ^code-[0-9a-f]{7,40}$ ]] || [ -L "$LAB/$snapshot" ] || [ ! -f "$LAB/$snapshot/ops/skilllab/cell.sh" ]; then
+          log "missing or invalid cell snapshot $snapshot; restore it before resuming"
+          sleep 300
+          continue
+        fi
+        cell_code=$LAB/$snapshot
+      fi
       skills=(); [ "$(jq -r '.skills // ""' <<<"$action")" ] && skills=(--skills "$(jq -r .skills <<<"$action")")
       [ "$(jq -r '.suite // ""' <<<"$action")" ] && skills+=(--suite "$(jq -r .suite <<<"$action")")
       [ "$(jq -r '.model // ""' <<<"$action")" ] && skills+=(--model "$(jq -r .model <<<"$action")")
-      bash "$CODE/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
+      bash "$cell_code/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
         --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" "${skills[@]}" >> "$LAB/runner.log" 2>&1 ||
         { rc=$?; if [ "$rc" = 76 ]; then log "cell stopped: setup broken (state/health-alert); retry in 1 h"; sleep 3600
           else log "cell stopped (exit $rc); it resumes after a pause"; sleep 300; fi; }

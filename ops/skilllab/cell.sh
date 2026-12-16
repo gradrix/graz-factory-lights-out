@@ -13,7 +13,7 @@
 # SKILLS_NIGHT, default 00-08 Europe/Vilnius, owner's choice 2026-12-14; batch otherwise; SKILLS_CLASS forces one), and
 # an interrupted cell resumes: tasks with OUT/done/<task> are skipped, an unfinished task is run again from scratch.
 set -u
-CODE=$(cd "$(dirname "$0")/../.." && pwd)
+CODE=$(cd "$(dirname "$0")/../.." && pwd -P)
 LAB=${SKILLS_LAB:-$HOME/skills-lab}
 # model: qwen4-35b-nvfp4 is qwen4 in vLLM (ops/models/vllm_serve.sh, since 2026-12-15); qwen4-35b was the llama.cpp
 # router's GGUF build (UD-Q4_K_XL), a different quantization, so its results stay apart under its own name.

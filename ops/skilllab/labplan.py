@@ -23,6 +23,7 @@ ends with the cell line. The task lists are LAB/lists/<experiment>-<split>.txt, 
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -279,6 +280,18 @@ def next_overall(lab_dir, lane=''):
     blocked = []
     for x in pending(lab_dir, lane):
         action = next_action(lab_dir, x)
+        if action['action'] == 'cell':
+            # A deployment may replace LAB/code between tasks. Keep the same implementation
+            # as the control, including when a previously started cell is resumed.
+            control = cell_of(lab_dir, x, action['split'], 'none')
+            pins = {code for folder in (control, Path(action['out']))
+                    if (code := lab_json(folder/'cell.json').get('code'))
+                    and re.fullmatch(r'code-[0-9a-f]{7,40}', code)}
+            if len(pins) > 1:
+                blocked.append(f"{x['name']}: cell and baseline have different snapshots")
+                continue
+            if pins:
+                action['snapshot'] = pins.pop()
         save(lab_dir, x)
         if action['action'] == 'blocked':
             blocked.append(action['why'])

@@ -32,7 +32,19 @@ if [ "$deployed" != "code-$sha" ]; then
   if [ -n "$(git -C "$REPO" diff --name-only "${deployed#code-}" HEAD -- ops/skilllab ops/skills 2>/dev/null || echo changed)" ]; then
     "$REPO/ops/skilllab/view_install.sh" >> "$STATE/steward.log" 2>&1 && log "view reinstalled"
   fi
-  rig 'ls -dt ~/skills-lab/code-* | tail -n +6 | xargs -r rm -rf'  # keep the last five
+  # Keep the five newest snapshots plus any still referenced by retained trials.
+  rig 'bash -s' <<'KEEP' || log "snapshot cleanup skipped"
+set -eu
+cd ~/skills-lab
+shopt -s nullglob
+cells=(runs/*/cell.json)
+pins=$(jq -r '.code // empty' "${cells[@]}" </dev/null)
+while read -r dir; do
+  [[ $dir =~ ^code-[0-9a-f]{7,40}$ && ! -L $dir ]] || continue
+  [[ $dir != "$(basename "$(readlink -f code)")" ]] || continue
+  grep -Fxq "$dir" <<<"$pins" || rm -rf -- "$dir"
+done < <(ls -dt code-* | tail -n +6)
+KEEP
 fi
 for lane in "" build; do  # the main runner and the build lane (ops/skilllab/tasks/build experiments)
   rig "L=~/skills-lab; P=\$L/runner${lane:+-$lane}.pid; [ -e \$L/STOP ] && exit 0; [ -s \$P ] && kill -0 \$(cat \$P) 2>/dev/null && exit 0

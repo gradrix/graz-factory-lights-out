@@ -307,3 +307,22 @@ class ScreenChain(unittest.TestCase):
         rows = [{'task': 'a', 'score': None}, {'task': 'b', 'score': 0.0, 'reward_valid': False},
                 {'task': 'c', 'score': 0.5}, {'task': 'd', 'score': 1.0}]
         self.assertEqual(plan.headroom(rows), ['c'])
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_followup_uses_control_snapshot_and_resume_rejects_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp)
+            plan.save(lab, dict(name='pilot', arms=['skill'], n=1, k=2, stage='search'))
+            baseline = Path(plan.next_overall(lab)['out'])
+            baseline.mkdir(parents=True)
+            (baseline/'cell.json').write_text('{"code":"code-abcdef1"}')
+            self.assertEqual(plan.next_overall(lab)['snapshot'], 'code-abcdef1')
+            (baseline/'rows.jsonl').touch()
+            (baseline/'harbor.log').write_text('cell none exit 0, 2 rows\n')
+            action = plan.next_overall(lab)
+            self.assertEqual((action['arm'], action['snapshot']), ('skill', 'code-abcdef1'))
+            arm = Path(action['out'])
+            arm.mkdir()
+            (arm/'cell.json').write_text('{"code":"code-9999999"}')
+            self.assertEqual(plan.next_overall(lab)['action'], 'idle')
