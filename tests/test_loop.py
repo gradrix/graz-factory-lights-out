@@ -77,6 +77,20 @@ class FakeFinal:
 
 
 class LoopTests(unittest.TestCase):
+    def test_local_atom_planner_uses_local_client_and_tracked_files(self):
+        from unittest.mock import Mock
+        (self.repo/'private.py').write_text('untracked')
+        planner = Mock()
+        planner.request.return_value = {'choices':[{'message':{'content':plan('alpha')}}]}
+        clients = {'planner':planner, 'qa':FakeFinal('accept')}
+        record = loop.run('Make the app answer.', self.repo, self.root/'out',
+                          config={'model':'local-a','worker':'pi'},registry=REGISTRY,
+                          run_steps=FakeQueue(), client_for=lambda role, config: clients[role])
+        self.assertEqual(record['status'],'delivered')
+        prompt = planner.request.call_args.args[1]['messages'][1]['content']
+        self.assertIn('app.py',prompt)
+        self.assertNotIn('private.py',prompt)
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.repo = self.root / 'repo'
