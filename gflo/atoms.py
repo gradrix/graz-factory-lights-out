@@ -196,13 +196,15 @@ def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
     (acceptance / 'atom.json').write_text(json.dumps({'files': {path: hashlib.sha256((repo / path).read_bytes()).hexdigest()
                                                                 for path in specification}}) + '\n')
     targeted = shlex.join([*prefix, *PYTEST, *specification])
+    source = inline(repo, atom)
     objective = PROMPT.format(behaviour=atom['behaviour'].strip(), test_path=atom['test_path'], files=', '.join(atom['files']),
-                              max_lines=atom['max_lines'], targeted=targeted, test_code=test.read_text(), inlined=inline(repo, atom))
+                              max_lines=atom['max_lines'], targeted=targeted, test_code=test.read_text(), inlined=source)
     task = {'repo': str(repo), 'acceptance': 'acceptance', 'profile': 'python-project', 'objective': objective,
             'checks': [['python', '/acceptance/guard.py'],
                        [*prefix, 'python', '/acceptance/check.py', *PYTEST[3:], *shlex.split(pytest_args)]],
             'test_command': [*prefix, *PYTEST, *specification], 'max_attempts': MAX_ATTEMPTS, 'max_turns': MAX_TURNS,
             'review_required': False,
+            'atom_brief_chars': len(objective) - len(source),
             'atom_read': atom.get('read', []),
             'atom': {key: atom[key] for key in ('id', 'test_path', 'files', 'max_lines')}}
     if atom.get('handoff'):

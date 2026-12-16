@@ -80,6 +80,9 @@ class LoopTests(unittest.TestCase):
     def test_local_atom_planner_uses_local_client_and_tracked_files(self):
         from unittest.mock import Mock
         (self.repo/'private.py').write_text('untracked')
+        (self.repo/'catalog.py').write_text('omitted_content' * 10000)
+        git(self.repo, 'add', 'catalog.py')
+        git(self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'catalog')
         planner = Mock()
         planner.request.return_value = {'choices':[{'message':{'content':plan('alpha')}}]}
         clients = {'planner':planner, 'qa':FakeFinal('accept')}
@@ -87,10 +90,17 @@ class LoopTests(unittest.TestCase):
                           config={'model':'local-a'},registry=REGISTRY,
                           run_steps=FakeQueue(), client_for=lambda role, config: clients[role])
         self.assertEqual(record['status'],'delivered')
-        self.assertEqual(json.loads((self.root/'out/coder-config.json').read_text())['worker'], 'pi')
+        coder = json.loads((self.root/'out/coder-config.json').read_text())
+        self.assertEqual(coder['worker'], 'pi')
+        self.assertTrue(coder['atom_context'] and coder['scratch_python'])
         prompt = planner.request.call_args.args[1]['messages'][1]['content']
         self.assertIn('app.py',prompt)
         self.assertNotIn('private.py',prompt)
+        self.assertIn('catalog.py',prompt)
+        self.assertNotIn('omitted_content',prompt)
+        self.assertIn('search, lines',prompt)
+        self.assertIn('offline stdlib',prompt)
+        self.assertNotIn('fixed public catalog',prompt)
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())

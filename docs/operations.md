@@ -881,3 +881,20 @@ Avoid rejecting tests by source patterns inferred from a failed example.
 Treat a task used to change the harness as a regression case. For a transfer
 claim, freeze the harness and compare it on unseen requests with independent
 checks, including failed attempts, GPU time and tokens per verified success.
+
+### Pi worker context
+
+The Factory atom loop enables `atom_context` and `scratch_python` for Pi coders.
+Set either to false in the controller config to disable it. Direct worker and
+benchmark configs retain their previous defaults. The initial plan and repair
+rounds receive the same tool inventory as the worker. A local planner can also
+see a bounded list of eligible tracked paths omitted from the source snapshot.
+
+Each attempt includes its current file inventory, short files, immutable test,
+turn limit and verifier runtime when bound. Use `search` for literal matches and
+`lines` for 1-based pages. Full `read` remains available for declared files.
+Retries rebuild these views from retained edits. Existing task records without
+a source boundary retain their original objective. The scratch Python tool uses
+current snapshots in a separate offline container with no project dependencies.
+Use `check` to verify in the project environment. A scratch result never counts
+as acceptance. Tool availability is recorded in the scope event in the trajectory.

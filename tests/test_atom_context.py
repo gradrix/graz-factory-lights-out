@@ -1,0 +1,70 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from gflo import atom_context
+from gflo.pi_atom import AtomWorker, tool
+
+
+class ContextTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()/'workspace'
+        self.root.mkdir()
+        (self.root/'lib').write_text('needle\n'*100 + 'tail\n')
+        (self.root/'private').write_text('needle secret')
+        (self.root/'alias').symlink_to('private')
+        (self.root/'guard').write_text('fixed')
+        (self.root/'a').write_text('retained change')
+        self.task = dict(atom=dict(id='sample',files=['a'],test_path='guard'),
+                         atom_read=['lib','alias','new'], objective='goal\nstale copy',
+                         atom_brief_chars=5, checks=[], max_turns=8,
+                         environment=dict(profile='python-project',runtime='3.12', image='image'))
+
+    def navigate(self, name, **args):
+        return atom_context.navigate(self.task, lambda p:tool(self.root,self.task,None,'read',dict(path=p)), name,args)
+
+    def test_scoped_navigation(self):
+        result = self.navigate('search',query='needle')
+        self.assertEqual(len(result['matches']),20)
+        self.assertTrue(result['truncated'])
+        self.assertEqual(result['matches'][-1]['line'],20)
+        self.assertEqual(self.navigate('search',query='secret')['matches'],[])
+        self.assertEqual(self.navigate('search',query='.*')['matches'],[])
+        self.assertEqual(self.navigate('lines',path='lib',start=1)['next_line'],81)
+        self.assertEqual(self.navigate('lines',path='lib',start=101)['lines'],['tail'])
+        for path in ('private','alias','../private','new'):
+            self.assertIn('error',self.navigate('lines',path=path,start=1))
+        for start in (0,-1,True,'12',None):
+            self.assertIn('error',self.navigate('lines',path='lib',start=start))
+        (self.root/'lib').write_text('a'*50000)
+        self.assertLess(len(str(self.navigate('lines',path='lib',start=1))),1200)
+
+    def test_retry_uses_live_files_and_real_tools(self):
+        worker = AtomWorker(dict(endpoint='http://127.0.0.1',model='fake',atom_context=True,
+                                 scratch_python=True,worker='pi' if os.getenv('GFLO_TEST_PI') else 'scoped'), Mock())
+        def reply(i,name,args):
+            call = dict(id=str(i),type='function',function=dict(name=name,arguments=json.dumps(args)))
+            return dict(choices=[dict(message=dict(role='assistant',tool_calls=[call]))])
+        worker.request = Mock(side_effect=[
+            reply(1,'search',dict(query='tail')), reply(2,'lines',dict(path='lib',start=101)),
+            reply(3,'edit',dict(path='a',old='change',new='edit')),
+            reply(4,'python',dict(code='print(1)')),
+            dict(choices=[dict(message=dict(role='assistant',content='done'))])])
+        with patch('gflo.pi_atom.scratchpad.execute',return_value=dict(output='1')) as script:
+            worker(self.root,self.task,dict(error='previous evidence'),2)
+        snapshot = script.call_args.args[1]
+        self.assertEqual(snapshot['a'],'retained edit')
+        self.assertEqual(set(snapshot),{'a','lib','guard'})
+        body = worker.request.call_args.args[1]
+        prompt = str(body['messages'])
+        for expected in ('retained change','3.12','previous evidence','immutable_test','next_line','tail'):
+            self.assertIn(expected,prompt)
+        for hidden in ('stale copy','secret','Shell commands','/opt/deps'):
+            self.assertNotIn(hidden,prompt)
+        self.assertEqual({fn['function']['name'] for fn in body['tools']},
+                         {'lines','search','python','read','write','edit','check'})

@@ -111,6 +111,9 @@ class AtomTests(unittest.TestCase):
         for text in ('calc.double(n) returns twice n.', 'assert double(3) == 6', '--- calc.py ---\ndef half(n):',
                      '--- README.md ---\nA calculator.', 'Change only these files (create them if they do not exist): calc.py'):
             self.assertIn(text, task['objective'])
+        brief = task['objective'][:task['atom_brief_chars']]
+        self.assertIn('assert double(3) == 6', brief)
+        self.assertNotIn('--- calc.py ---', brief)
         # the acceptance recipe, run for real: red now, green once the behaviour exists
         def check():
             script = (acceptance / 'check.py').read_text().replace('/acceptance/', str(acceptance) + '/').replace(
