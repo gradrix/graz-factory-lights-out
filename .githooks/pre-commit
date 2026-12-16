@@ -3,6 +3,14 @@
 # Other checkouts retain the local working-tree suite.
 if git diff --cached --name-only | grep -qE '^(gflo|tests|ops)/.*\.(py|sh)$'; then
   if [ "$(git config --local --bool --get gflo.azureCheck)" = true ]; then
+    # Prefer parallel local workers below half load when all five containers fit.
+    if [ -z "$GFLO_CPU_PLACEMENT" ] && awk -v cpus="$(nproc)" '
+      FILENAME == "/proc/loadavg" {load=$1}
+      $1 == "MemAvailable:" {available=$2}
+      END {exit !(cpus >= 5 && load < cpus/2 && available >= 12*1024*1024)}
+    ' /proc/loadavg /proc/meminfo; then
+      export GFLO_CPU_PLACEMENT=local
+    fi
     exec "$(git rev-parse --show-toplevel)/ops/factory/cpu_check.sh" --staged
   fi
   exec "$(git rev-parse --show-toplevel)/ops/check.sh"

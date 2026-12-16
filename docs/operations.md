@@ -1041,3 +1041,9 @@ Enable this path for the installed pre-commit hook in a trusted checkout
 with `git config --local gflo.azureCheck true`. Set it to false to restore
 the local working-tree check. Workers use low relative CPU shares so other
 services take precedence under contention. Public HEAD checks are unchanged.
+
+The opted-in commit hook prefers parallel local execution when the Linux
+controller has at least five CPUs, one-minute load below half its CPU count
+and at least 12 GiB available. These are conservative starting thresholds.
+Set GFLO_CPU_PLACEMENT to local or distributed to override placement.
+Explicit make targets default to distributed execution.

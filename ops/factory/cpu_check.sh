@@ -2,6 +2,8 @@
 # Public HEAD by default. The controller can explicitly verify the staged tree before publication.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+placement=${GFLO_CPU_PLACEMENT:-distributed}
+case "$placement" in distributed|local) ;; *) echo "Invalid CPU placement" >&2; exit 2 ;; esac
 case "${1:-}" in
     --staged)
         sha=$(git write-tree)
@@ -78,6 +80,7 @@ slots=${GFLO_CPU_SHARDS:-5}
 [[ $slots == 2 || $slots == 5 ]] || exit 2
 started=$(date +%s)
 run_id="$started-${BASHPID}-$slots"
+if [[ $placement == local ]]; then run_id+="-local"; fi
 report() {
     [[ ${GFLO_CPU_REPORT:-0} == 1 ]] || return 0
     # Send counters only. A monitoring outage must not change verification.
@@ -121,7 +124,9 @@ pids=()
 run 0 local &
 pids+=("$!")
 for ((slot=1;slot<slots;slot++)); do
-    run "$slot" azure-vm &
+    host=azure-vm
+    if [[ $placement == local ]]; then host=local; fi
+    run "$slot" "$host" &
     pids+=("$!")
 done
 status=0

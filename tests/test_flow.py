@@ -48,6 +48,8 @@ class Flow(unittest.TestCase):
         workers = self.flow.cpu_check(self.now)['workers']
         self.assertEqual(len(workers), 5)
         self.assertTrue(workers[4]['fallback'])
+        latest.rename(latest.with_name(latest.name+'-local'))
+        self.assertFalse(self.flow.cpu_check(self.now)['workers'][4]['fallback'])
 
     def test_usage_does_not_pool_retries_or_show_errors(self):
         folder = self.home/'issue/42'

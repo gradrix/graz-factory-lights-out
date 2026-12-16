@@ -46,6 +46,7 @@ printf 'suite= discovery 4\\nRan 2 tests in 0s\\nOK\\n'
             calls.touch()
             env = dict(os.environ, PATH=d + ':' + os.environ['PATH'], MODE=mode,
                        PUBLIC='other' if mode == 'private' else 'aabb', CALLS=str(calls))
+            env['GFLO_CPU_PLACEMENT'] = 'local' if mode == 'local' else 'distributed'
             reports = root / 'reports'
             env.update(GFLO_CPU_SHARDS='5' if mode == 'wide' else '2', GFLO_CPU_REPORT='1', REPORTS=str(reports))
             command = ["bash", "ops/factory/cpu_check.sh"]
@@ -65,6 +66,7 @@ printf 'suite= discovery 4\\nRan 2 tests in 0s\\nOK\\n'
         self.assertEqual(self.run_case("staged"), (0, ["--host", "run"]))
 
     def test_only_published_head_can_run(self):
+        self.assertEqual(self.run_case('local'), (0, ['run', 'run']))
         self.assertEqual(self.run_case('wide'), (0, ['--host'] * 4 + ['run']))
         self.assertEqual(self.run_case('private'), (1, []))
         self.assertEqual(self.run_case('online'), (0, ['--host', 'run']))
