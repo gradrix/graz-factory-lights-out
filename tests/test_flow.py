@@ -85,6 +85,20 @@ class Flow(unittest.TestCase):
         self.assertEqual(first['end'],11.5)
         self.assertEqual(second['overlap'],'speculative')
 
+    def test_project_role_costs_keep_models_and_only_time_complete_pairs(self):
+        root = self.flow.FACTORY/'projects/demo'
+        write(root/'record.json',dict(status='building'))
+        write(root/'request-budget.json',dict(calls=[
+            dict(role='planner',model='qwen4-35b',started=1,finished=4,status='done',usage=dict(total_tokens=30)),
+            dict(role='planner',model='qwen4-35b',started=4,finished=5.5,status='error'),
+            dict(role='planner',model='other',started=6,status='incomplete'),
+            dict(role='qa',status='done')]))
+        project, = self.flow.projects()
+        self.assertEqual(project['roles']['planner'],dict(models=['qwen4-35b','other'],calls=3,
+                         tokens=30,seconds=4.5,timed=2,errors=1))
+        self.assertEqual(project['roles']['qa']['models'],['unknown'])
+        self.assertEqual(project['roles']['qa']['timed'],0)
+
     def test_project_monitor_locates_live_atom_and_hides_arguments(self):
         root = self.flow.FACTORY/'projects/demo'
         write(root/'record.json',dict(outline=['one','two'],current=0,status='building',

@@ -178,7 +178,9 @@ function drawMonitor(){
     if(typeof b[key]==='boolean')add(get('signals'),'strong',label+(b[key]?' passed':' failed'))
   }
   for(const [role,r] of Object.entries(b.roles||{})){
-    add(get('allocation'),'small',role+' · '+r.calls+' calls · '+number(r.tokens)+' tokens'+(r.errors?' · '+r.errors+' errors':''))
+    const timing=r.timed?' · '+duration(r.seconds)+' across '+r.timed+' timed calls':''
+    add(get('allocation'),'small',role+' · '+(r.models||[]).join(', ')+' · '+r.calls+' calls · '+
+      number(r.tokens)+' tokens'+timing+(r.errors?' · '+r.errors+' errors':''))
   }
   const all=b.stages.flatMap(m=>m.rounds.flatMap(r=>r.steps))
   for(const a of all){

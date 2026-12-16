@@ -454,7 +454,14 @@ def projects():
         roles = {}
         for call in calls:
             name = call.get('role') or 'unknown'
-            role = roles.setdefault(name,dict(calls=0,tokens=0,errors=0))
+            role = roles.setdefault(name,dict(calls=0,tokens=0,errors=0,models=[],timed=0,seconds=0))
+            model = str(call.get('model') or 'unknown')[:80]
+            if model not in role['models']:
+                role['models'].append(model)
+            start, end = call.get('started'), call.get('finished')
+            if isinstance(start,(int,float)) and isinstance(end,(int,float)) and end >= start:
+                role['seconds'] += end-start
+                role['timed'] += 1
             role['calls'] += 1
             role['tokens'] += (call.get('usage') or {}).get('total_tokens',0)
             role['errors'] += int(call.get('status')=='error')
