@@ -107,7 +107,8 @@ case "$last" in
   *"/limit-resumes && rm -f "*) echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/limit-resumes"; rm -f "$FAKE/limit-at" ;;
   *"hosted: ("*) cat "$FAKE/start-profile.json" 2>/dev/null || echo '{}' ;;
   *"> "*"/resumes") echo "$last" | sed -E 's/^echo ([0-9]+) .*/\1/' > "$FAKE/resumes" ;;
-  *factory/loop*) [ -f "$FAKE/rigdown" ] && exit 255; cat >> "$FAKE/shipped" ;;
+  *factory/loop/repos.tmp*) [ -f "$FAKE/rigdown" ] && exit 255; cat > "$FAKE/catalog" ;;
+  *factory/loop/round.json*) [ -f "$FAKE/rigdown" ] && exit 255; cat >> "$FAKE/shipped" ;;
   *nohup*) ;;
   *"request.py earlier"*) cat "$FAKE/earlier" 2>/dev/null || echo "[]" ;;
   *plan.json*) cat > "$FAKE/plan.json" ;;
@@ -1099,11 +1100,13 @@ class IssueLoop(unittest.TestCase):
                    thread=[owner('retry (Posted by Claude for the owner.)'), owner('Retry: fixed. (Posted by Codex on the owner\'s behalf)'),
                            owner('please also the hallway')])
         self.run_loop()
+        self.assertEqual((self.fake / "catalog").read_text().splitlines(), ["o/lab"])
         rounds, events = self.shipped()
         self.assertEqual((rounds[0]['rc'], rounds[0]['failed_at'], rounds[0]['interventions']), (0, None, {'o/lab#1': 2}))
         self.assertEqual([(e['issue'], e['text'].split()[0]) for e in events], [('o/lab#1', 'building')])
         self.change({'phase': 'engine'}, alive='alive')
         self.run_loop()
+        self.assertEqual((self.fake / "catalog").read_text().splitlines(), ["o/lab"])
         rounds, events = self.shipped()
         self.assertEqual(events, [])  # "running" is not an event
         (self.fake / 'rigdown').write_text('')

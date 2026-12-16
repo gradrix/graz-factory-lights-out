@@ -120,6 +120,21 @@ def pi(messages, record, schema):
                     record(dict(event='container', name=name, image=image))
                     started = True
                 data = yield event
+        except GeneratorExit:
+            # A planner handoff can end a turn while Pi awaits a tool result. Finish the
+            # protocol without executing queued tools or requesting another inference.
+            stop = time.monotonic() + 2
+            try:
+                while event['op'] in ('tool', 'model') and time.monotonic() < stop:
+                    reply = (dict(error='Turn ended by controller') if event['op'] == 'tool'
+                             else dict(role='assistant', content='Turn ended by controller'))
+                    print(json.dumps(reply), file=proc.stdin, flush=True)
+                    if not select.select([proc.stdout], [], [], max(0, stop-time.monotonic()))[0]:
+                        break
+                    event = json.loads(proc.stdout.readline())
+            except (BrokenPipeError, ValueError):
+                pass
+            raise
         finally:
             proc.stdin.close()
             try:
