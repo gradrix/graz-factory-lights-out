@@ -39,27 +39,27 @@ def atom(**changes):
 
 
 class TestPreflight(unittest.TestCase):
-    def test_bad_fixtures_are_sent_back_before_coding(self):
-        for body, why in [('sys.setswitchinterval(0.0)', 'strictly positive'),
-                          ('expected = {"units": 2}\n    assert {x for x in results} == {expected}', 'cannot contain'),
-                          ('assert {{}}', 'cannot contain'), ('assert (', 'syntax')]:
-            problem = atoms.check_atom(atom(test_code='import sys\ndef test_fixture():\n    '+body))
-            self.assertIn(why,problem)
+    def test_invalid_python_before_coding(self):
+        for body in ('assert (', 'break'):
+            self.assertIn('syntax', atoms.check_atom(atom(test_code='def test_fixture():\n    '+body)))
 
-    def test_pytest_decorator_needs_binding(self):
-        code = "@pytest.mark.parametrize('x', [1])\ndef test_one(x): assert x"
-        self.assertIn('missing import or binding for pytest', atoms.test_problem(code))
-        for prefix in ('import pytest', 'from helpers import pytest', 'import helpers; pytest = helpers.pytest'):
-            self.assertIsNone(atoms.test_problem(prefix+'\n'+code))
+    def test_valid_programs_are_not_rejected_by_source_patterns(self):
+        # Trusted regression examples only. Generated tests only run inside the sandbox.
+        examples = [
+            'from unittest.mock import Mock\ndef test_timer():\n'
+            '    sys = Mock()\n    sys.setswitchinterval(0)\n    sys.setswitchinterval.assert_called_once_with(0)',
+            'def test_keys():\n    key = []\n    key, value = ("a", 1)\n    assert {key} == {"a"}',
+            'def test_optional():\n    assert "plugin" not in vars() or plugin.enabled',
+        ]
+        for code in examples:
+            with self.subTest(code=code):
+                scope = {}
+                exec(code, scope)
+                next(fn for name, fn in scope.items() if name.startswith('test_'))()
+                self.assertIsNone(atoms.check_atom(atom(test_code=code)))
 
-    def test_module_access_checks_bindings(self):
-        code = 'def test_export(tmp_path): readings.main(tmp_path.name)'
-        self.assertIn('binding for readings', atoms.test_problem(code))
-        for prefix in ('import app as readings', 'from app import *', 'readings = object()'):
-            self.assertIsNone(atoms.test_problem(prefix+'\n'+code))
-
-    def test_valid_concurrency_assertion(self):
-        self.assertIsNone(atoms.test_problem('import sys\ndef test_fixture():\n    sys.setswitchinterval(1e-6)\n    assert {r[0] for r in results} == {200}'))
+    def test_import_of_feature_to_be_built_is_allowed(self):
+        self.assertIsNone(atoms.check_atom(atom()))
 
 
 @unittest.skipUnless(importlib.util.find_spec('pytest'), 'pytest needed: the red and green runs are real')

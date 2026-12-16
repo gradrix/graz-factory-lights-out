@@ -875,3 +875,9 @@ On exhaustion, the planner receives the failed test and bounded worker reports.
 After two revisions a specialist test reviewer can authorize one additional
 revision by identifying a contradiction and quoting the fixture. The original
 acceptance criteria, independent probe and request budget still apply.
+
+Generated Python tests must compile. Runtime behavior is assessed in the sandbox.
+Avoid rejecting tests by source patterns inferred from a failed example.
+Treat a task used to change the harness as a regression case. For a transfer
+claim, freeze the harness and compare it on unseen requests with independent
+checks, including failed attempts, GPU time and tokens per verified success.

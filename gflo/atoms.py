@@ -14,8 +14,6 @@ and 24k tokens of context; the 6 it failed were open-ended steps ("isolate", "re
 measures the suite, and leaves the atom's own tests out of the tolerated failures, so the usual no-new-failures check
 accepts the step only when they pass.
 """
-import ast
-import builtins
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -52,63 +50,11 @@ lines); do not refactor or touch anything else. Target test command for referenc
 
 
 def test_problem(code):
-    """Diagnose broken fixtures before paying for a coder. Never execute the test here."""
+    """Only reject invalid Python here. The sandbox decides runtime behavior."""
     try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError) as error:
+        compile(code, '<atom test>', 'exec', dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError, OverflowError) as error:
         return f'invalid test syntax: {error}'
-
-    def diagnostic(node, reason):
-        line = code.splitlines()[node.lineno-1].strip()
-        return f'test line {node.lineno}: {reason}: {line[:160]}'
-
-    # Conservative across scopes. Any possible binding suppresses the warning.
-    bound = set(vars(builtins)) | {'__file__', '__cached__', '__annotations__'}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.alias):
-            bound.add(node.asname or node.name.split('.')[0])
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            bound.add(node.id)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
-                               ast.MatchAs, ast.MatchStar)):
-            bound.add(node.name)
-        elif isinstance(node, ast.MatchMapping):
-            bound.add(node.rest)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('exec','globals'):
-            bound.add('*')
-    if '*' not in bound:
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                    and node.value.id not in bound and not node.value.id.startswith('__')):
-                return diagnostic(node, f'missing import or binding for {node.value.id}')
-
-    for block in ast.walk(tree):
-        if not isinstance(block, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        literals = {}
-        for statement in block.body:
-            if isinstance(statement, ast.Assign):
-                for name in statement.targets:
-                    if isinstance(name, ast.Name):
-                        literals[name.id] = statement.value
-            if isinstance(statement, ast.Expr):
-                call = statement.value
-                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                        and call.func.attr == 'setswitchinterval' and isinstance(call.func.value, ast.Name)
-                        and call.func.value.id == 'sys' and len(call.args)==1
-                        and isinstance(call.args[0], ast.Constant) and call.args[0].value == 0):
-                    return diagnostic(call, 'the Python thread switch interval must be strictly positive')
-            if isinstance(statement, ast.Assert):
-                for expr in ast.walk(statement.test):
-                    if isinstance(expr, ast.Set):
-                        for item in expr.elts:
-                            value = literals.get(item.id) if isinstance(item, ast.Name) else item
-                            if isinstance(value, (ast.Dict, ast.List, ast.Set)):
-                                return diagnostic(expr, 'a set cannot contain a dict, list or set; compare values directly')
-            if not isinstance(statement, (ast.Assign, ast.Assert)):
-                literals.clear()
     return None
 
 
