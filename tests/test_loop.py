@@ -360,6 +360,16 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(record['steps']['done']),len(names))
         self.assertEqual([c['criterion'] for c in record['verification']['criteria']],wanted)
 
+    def test_source_picker_constrains_decoding_to_indexed_files(self):
+        from unittest.mock import Mock
+        client = Mock()
+        client.request.return_value = {'choices':[{'message':{'content':'{"paths":["z.py"]}'}}]}
+        paths = loop.select_sources(client, dict(model='local-a'), 'test', {'z.py':[], 'a.py':[]})
+        self.assertEqual(paths, ['z.py'])
+        fmt = client.request.call_args.args[1]['response_format']
+        items = fmt['json_schema']['schema']['properties']['paths']['items']
+        self.assertEqual(items['enum'], ['a.py', 'z.py'])
+
     def test_plan_contract_and_combined_correction(self):
         from unittest.mock import Mock
         client = Mock()

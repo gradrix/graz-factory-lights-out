@@ -14,6 +14,7 @@ and 24k tokens of context; the 6 it failed were open-ended steps ("isolate", "re
 measures the suite, and leaves the atom's own tests out of the tolerated failures, so the usual no-new-failures check
 accepts the step only when they pass.
 """
+import ast
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -57,6 +58,37 @@ def test_problem(code):
     return None
 
 
+def _test_inventory(source):
+    """Count pytest assertions per test, including methods and async tests."""
+    tree = ast.parse(source)
+    result = {}
+    def visit(body, prefix=''):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, prefix + node.name + '.')
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test'):
+                name = prefix + node.name
+                if name in result:
+                    raise ValueError('duplicate test name')
+                result[name] = sum(isinstance(item, ast.Assert) for item in ast.walk(node))
+    visit(tree.body)
+    return result
+
+
+def update_problem(repo, path, source):
+    file = Path(repo) / path
+    if file.resolve() != Path(repo).resolve() / path:
+        return f'unsafe test path {path}'
+    try:
+        before = _test_inventory(file.read_bytes())
+        after = _test_inventory(source)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return f'cannot compare test definitions in {path}'
+    for name, count in before.items():
+        if after.get(name, -1) < count:
+            return f'{path} lost test or assertions in {name}. Preserve existing checks and update expectations in place.'
+
+
 def check_atom(atom, repo=None):
     """None when ATOM is a well-formed atom (and, with REPO, its test file is new there); otherwise the problem."""
     if not isinstance(atom, dict):
@@ -92,6 +124,11 @@ def check_atom(atom, repo=None):
                 f'(at most {FILE_BYTES} bytes each)')
     if repo is not None and any(not (Path(repo) / p).is_file() for p in updates):
         return f'{atom["id"]}: update_tests names a file that does not exist'
+    if repo is not None:
+        for path, source in updates.items():
+            issue = update_problem(repo, path, source)
+            if issue:
+                return f'{atom["id"]}: {issue}'
     if repo is not None and (Path(repo) / test_path).exists():
         return f'{atom["id"]}: {test_path} exists already; an atom adds a new test file'
     return None
@@ -257,6 +294,7 @@ An atom is one behaviour the coder can finish in a few edits:
 - "max_lines": a positive integer estimating the lines the change needs.
 - "update_tests" (optional): when the behaviour supersedes what existing tests assert, {{path: full new content}} for at
   most {MAX_UPDATES} existing test files (up to {FILE_BYTES} bytes each); the coder cannot change tests, so the specification's update is yours.
+  Preserve every existing test and its assertions. Update only expectations superseded by the request.
 
 Keep the code base small: reuse what exists, prefer the simplest design that passes, and when the goal allows, let an
 atom delete or replace code rather than add beside it. Do not plan atoms for work the code already does (its test would

@@ -39,6 +39,24 @@ def atom(**changes):
 
 
 class TestPreflight(unittest.TestCase):
+    def test_planner_cannot_drop_unrelated_assertions_during_a_test_update(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        repo = Path(temp.name)
+        (repo / 'tests').mkdir()
+        path = 'tests/test_calc.py'
+        original = ('class TestCases:\n    async def test_sequence(self):\n'
+                    '        assert first()\n        assert last()\n'
+                    'def test_other():\n    helper()\n')
+        (repo / path).write_text(original)
+        def problem(content):
+            return atoms.check_atom(atom(update_tests={path: content}), repo)
+        self.assertIsNone(problem(original.replace('first()', 'first() == 1')))
+        self.assertIn('TestCases.test_sequence', problem(original.replace('        assert first()\n', '')
+                                                        + '    assert another()\n'))
+        self.assertIn('test_other', problem(original.split('def test_other')[0]))
+        self.assertIn('cannot compare', problem('def test_('))
+
     def test_large_plans_and_tests_keep_their_content(self):
         big = atom(behaviour='contract '*600, max_lines=900,
                    test_code='def test_example(): assert True\n#'+'x'*50000)
