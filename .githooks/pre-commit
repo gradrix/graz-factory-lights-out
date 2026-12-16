@@ -1,6 +1,9 @@
 #!/bin/sh
-# Run the fast container suite when Python or shell files change. It tests the working tree, not only the
-# staged snapshot. Enable with: git config core.hooksPath .githooks
+# Opt in per checkout with git config --local gflo.azureCheck true.
+# Other checkouts retain the local working-tree suite.
 if git diff --cached --name-only | grep -qE '^(gflo|tests|ops)/.*\.(py|sh)$'; then
+  if [ "$(git config --local --bool --get gflo.azureCheck)" = true ]; then
+    exec "$(git rev-parse --show-toplevel)/ops/factory/cpu_check.sh" --staged
+  fi
   exec "$(git rev-parse --show-toplevel)/ops/check.sh"
 fi

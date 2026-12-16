@@ -1033,3 +1033,11 @@ over SSH to the rig for /control. The latest run appears on the control desk
 and atom monitor. Reports contain only revision, worker, state, elapsed time
 and counts in ~/factory/cpu-checks. The view marks overdue running shards
 as stale. Reporting is best effort and independent of the test verdict.
+
+For pre-publication checks run `ops/factory/cpu_check.sh --staged`. This
+sends the staged Git tree to the same workers, including unpublished tracked
+source. Ignored and unstaged changes are excluded. Never stage secrets.
+Enable this path for the installed pre-commit hook in a trusted checkout
+with `git config --local gflo.azureCheck true`. Set it to false to restore
+the local working-tree check. Workers use low relative CPU shares so other
+services take precedence under contention. Public HEAD checks are unchanged.

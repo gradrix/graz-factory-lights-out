@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# Parallel public-main verification. Only an already published tree can leave this host.
+# Public HEAD by default. The controller can explicitly verify the staged tree before publication.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-sha=$(git rev-parse HEAD)
-published=$(git ls-remote https://github.com/gradrix/graz-factory-lights-out.git refs/heads/main)
-[[ ${published%%[[:space:]]*} == "$sha" ]] || { echo "HEAD must match public main" >&2; exit 1; }
+case "${1:-}" in
+    --staged)
+        sha=$(git write-tree)
+        echo "Verifying staged Git tree"
+        ;;
+    "")
+        sha=$(git rev-parse HEAD)
+        published=$(git ls-remote https://github.com/gradrix/graz-factory-lights-out.git refs/heads/main)
+        [[ ${published%%[[:space:]]*} == "$sha" ]] || { echo "HEAD must match public main" >&2; exit 1; }
+        ;;
+    *) echo "Usage: cpu_check.sh [--staged]" >&2; exit 2 ;;
+esac
 image=$(grep -o 'python:3[^ ]*' ops/check.sh)
 [[ $image =~ ^python:3\.12@sha256:[a-f0-9]{64}$ ]]
 work=$(mktemp -d)
@@ -26,7 +35,7 @@ worker() {
         command=(remote_docker)
     fi
     "${command[@]}" run -i --rm --network none --read-only --cap-drop ALL \
-        --security-opt no-new-privileges --init --pids-limit 1024 --memory "$memory" --cpus 2 \
+        --security-opt no-new-privileges --init --pids-limit 1024 --memory "$memory" --cpus 2 --cpu-shares 128 \
         --user 65534:65534 --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m -w /tmp \
         -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=.:tests "$image" \
         timeout 600 bash -ec '

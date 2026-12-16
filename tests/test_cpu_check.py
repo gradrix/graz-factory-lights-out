@@ -13,9 +13,10 @@ class CpuCheck(unittest.TestCase):
             for name, body in {
                 'git': """
 case "$1" in
+    write-tree) echo staged-tree ;;
+    archive) if [ "$MODE" = staged ] && [ "$2" != staged-tree ]; then exit 1; fi; echo snapshot ;;
     rev-parse) echo aabb ;;
-    ls-remote) echo "${PUBLIC:-aabb} refs/heads/main" ;;
-    archive) echo snapshot ;;
+    ls-remote) test "$MODE" != staged || exit 1; echo "${PUBLIC:-aabb} refs/heads/main" ;;
 esac
 """,
                 'ssh': """
@@ -47,7 +48,10 @@ printf 'suite= discovery 4\\nRan 2 tests in 0s\\nOK\\n'
                        PUBLIC='other' if mode == 'private' else 'aabb', CALLS=str(calls))
             reports = root / 'reports'
             env.update(GFLO_CPU_SHARDS='5' if mode == 'wide' else '2', GFLO_CPU_REPORT='1', REPORTS=str(reports))
-            result = subprocess.run(['bash', 'ops/factory/cpu_check.sh'], env=env,
+            command = ["bash", "ops/factory/cpu_check.sh"]
+            if mode == "staged":
+                command.append("--staged")
+            result = subprocess.run(command, env=env,
                                     capture_output=True, timeout=10)
             if mode == 'online':
                 lines = reports.read_text().splitlines()
@@ -56,6 +60,9 @@ printf 'suite= discovery 4\\nRan 2 tests in 0s\\nOK\\n'
             if mode == 'private':
                 self.assertFalse(reports.exists())
             return result.returncode, sorted(calls.read_text().splitlines())
+
+    def test_staged_verification_archives_the_index_without_public_lookup(self):
+        self.assertEqual(self.run_case("staged"), (0, ["--host", "run"]))
 
     def test_only_published_head_can_run(self):
         self.assertEqual(self.run_case('wide'), (0, ['--host'] * 4 + ['run']))
