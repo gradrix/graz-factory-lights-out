@@ -38,6 +38,18 @@ def atom(**changes):
     return value
 
 
+class TestPreflight(unittest.TestCase):
+    def test_bad_fixtures_are_sent_back_before_coding(self):
+        for body, why in [('sys.setswitchinterval(0.0)', 'strictly positive'),
+                          ('expected = {"units": 2}\n    assert {x for x in results} == {expected}', 'cannot contain'),
+                          ('assert {{}}', 'cannot contain'), ('assert (', 'syntax')]:
+            problem = atoms.check_atom(atom(test_code='def test_fixture():\n    '+body))
+            self.assertIn(why,problem)
+
+    def test_valid_concurrency_assertion(self):
+        self.assertIsNone(atoms.test_problem('def test_fixture():\n    sys.setswitchinterval(1e-6)\n    assert {r[0] for r in results} == {200}'))
+
+
 @unittest.skipUnless(importlib.util.find_spec('pytest'), 'pytest needed: the red and green runs are real')
 class AtomTests(unittest.TestCase):
     def setUp(self):

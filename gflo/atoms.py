@@ -14,6 +14,7 @@ and 24k tokens of context; the 6 it failed were open-ended steps ("isolate", "re
 measures the suite, and leaves the atom's own tests out of the tolerated failures, so the usual no-new-failures check
 accepts the step only when they pass.
 """
+import ast
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -49,6 +50,45 @@ lines); do not refactor or touch anything else. Target test command for referenc
 {inlined}"""
 
 
+def test_problem(code):
+    """Diagnose broken fixtures before paying for a coder. Never execute the test here."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError) as error:
+        return f'invalid test syntax: {error}'
+
+    def diagnostic(node, reason):
+        line = code.splitlines()[node.lineno-1].strip()
+        return f'test line {node.lineno}: {reason}: {line[:160]}'
+
+    for block in ast.walk(tree):
+        if not isinstance(block, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        literals = {}
+        for statement in block.body:
+            if isinstance(statement, ast.Assign):
+                for name in statement.targets:
+                    if isinstance(name, ast.Name):
+                        literals[name.id] = statement.value
+            if isinstance(statement, ast.Expr):
+                call = statement.value
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == 'setswitchinterval' and isinstance(call.func.value, ast.Name)
+                        and call.func.value.id == 'sys' and len(call.args)==1
+                        and isinstance(call.args[0], ast.Constant) and call.args[0].value == 0):
+                    return diagnostic(call, 'the Python thread switch interval must be strictly positive')
+            if isinstance(statement, ast.Assert):
+                for expr in ast.walk(statement.test):
+                    if isinstance(expr, ast.Set):
+                        for item in expr.elts:
+                            value = literals.get(item.id) if isinstance(item, ast.Name) else item
+                            if isinstance(value, (ast.Dict, ast.List, ast.Set)):
+                                return diagnostic(expr, 'a set cannot contain a dict, list or set; compare values directly')
+            if not isinstance(statement, (ast.Assign, ast.Assert)):
+                literals.clear()
+    return None
+
+
 def check_atom(atom, repo=None):
     """None when ATOM is a well-formed atom (and, with REPO, its test file is new there); otherwise the problem."""
     if not isinstance(atom, dict):
@@ -64,6 +104,9 @@ def check_atom(atom, repo=None):
     code = atom.get('test_code')
     if not isinstance(code, str) or 'def test' not in code or len(code) > MAX_TEST_CHARS:
         return f'{atom["id"]}: test_code must hold pytest test functions, at most {MAX_TEST_CHARS} characters'
+    problem = test_problem(code)
+    if problem:
+        return f'{atom["id"]}: {problem}'
     for key, limit, least in (('files', MAX_FILES, 1), ('read', MAX_READ, 0)):
         value = atom.get(key, [])
         if not isinstance(value, list) or not least <= len(value) <= limit or not all(isinstance(p, str) and relative(p) for p in value):
