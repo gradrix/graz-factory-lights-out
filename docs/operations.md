@@ -1098,3 +1098,35 @@ against the shared budget. Ordinary resumes retain the exclusive runner lock.
 The atom monitor and queue.json show whether a run or only preparation was
 reused. Launch lead measures worker startup before predecessor completion.
 Measure end-to-end savings separately with serial controls on the same base.
+
+### On-demand runtimes
+
+`project_probe` defaults to the current project's prepared sandbox. Its optional
+`runtime` selects a disposable stock Python or Node sandbox from the controller's
+pinned images. Each decision applies to a single tool call. Use
+`"probe_runtimes": []` to allow only the project runtime, or disable
+`project_probe` entirely. The existing network, time, mount and resource
+restrictions apply to every choice. No image pulls, new packages or network
+permissions are granted. A grant authorizes an attempt and the exit code
+reports whether the command worked. Only fixed labels reach the atom monitor.
+
+### Solo Pi comparison
+
+Run from a frozen tree on the rig with the same verified dispatch seed,
+local coder configuration and prepared Python environment as the Factory trial.
+
+```sh
+bash ops/factory/controls/run.sh OUT DISPATCH_PROJECT CODER_CONFIG_JSON FROZEN_TASK_JSON
+python3 ops/factory/controls/report.py OUT
+```
+
+The two controls change run order and use a separate lease for each arm.
+The solo worker uses the pinned Pi core with an offline writable shell, a
+controller-managed continuation summary when reply space drops below 32K,
+and feedback from the public suite. It has no separate planning or QA models.
+The skill arm adds only the bundled factory-solo instructions. Each project
+starts clean and sees the request. The controller runs the hidden feature
+and dispatch regression probes after delivery. Inspect changes to existing
+tests before counting a win. Record incomplete runs and missing usage.
+Treat a single sweep as directional. Repeat on new tasks before changing
+default routing. This does not benchmark stock Pi CLI extensions.

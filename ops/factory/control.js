@@ -255,6 +255,7 @@ function drawMonitor(){
     for(const tool of t.tools){
       if(tool.turn!==turn){turn=tool.turn;add(chain,'span','T'+turn).className='turn'}
       const tag=add(chain,'span',tool.name+(tool.failed?' ×':''))
+      if(tool.decision)add(tag,'small',[tool.runtime,tool.decision].filter(Boolean).join(' · '))
       if(tool.seconds!=null)add(tag,'small',tool.seconds.toFixed(2)+'s')
       tag.className=tool.failed?'fail':
         ['write','edit'].includes(tool.name)?'change':['python','check'].includes(tool.name)?'verify':''

@@ -30,7 +30,7 @@ def tool_schema(config):
     if config.get('atom_context') is True:
         schema.extend(atom_context.TOOLS)
         if config.get('project_probe') is True:
-            schema.append(scratchpad.PROJECT)
+            schema.append(scratchpad.project_schema(config))
     return schema
 
 
@@ -222,7 +222,7 @@ class AtomWorker(ModelWorker):
                                 files[path] = row['text']
                         if event['name'] == 'project_probe':
                             gpu_turn.step_aside()
-                            result = scratchpad.project(event['args'],files,self.sandbox)
+                            result = scratchpad.project(event['args'],files,self.sandbox,self.config)
                         else:
                             result = scratchpad.execute(event['args'],files)
                     elif docs and event['name'] == 'docs':

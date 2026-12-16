@@ -35,20 +35,38 @@ def local(args, files):
     return _run(files, Sandbox(DEFAULT_IMAGE), ['python','-B','-c',args['code']], 10)
 
 
-PROJECT = dict(type='function',function=dict(name='project_probe',
-    description='Run an offline shell script on read-only snapshots of declared files with the prepared project '
-                'dependencies. Use python -m pytest -p no:cacheprovider for focused tests, or node for Node projects. '
+def runtimes(config):
+    """The operator may narrow the built-in catalog. No model-supplied image or mount."""
+    allowed = config.get('probe_runtimes', ['python', 'node'])
+    if not isinstance(allowed, list) or not all(item in ('python', 'node') for item in allowed):
+        raise ValueError('probe_runtimes must be a list of python or node')
+    return ['project', *dict.fromkeys(allowed)]
+
+
+def project_schema(config):
+    return dict(type='function',function=dict(name='project_probe',
+        description='Request one offline shell run on read-only copies of declared files. Default runtime project '
+                'includes prepared dependencies. Use python -m pytest -p no:cacheprovider for focused tests. '
+                'Alternate runtimes are clean pinned images without project dependencies. '
                 'Only installed commands work. No internet, credentials or other project files. Use /tmp for scratch. '
                 'Report missing capabilities via request_context. Use check for authoritative verification.',
-    parameters=dict(type='object',properties={'script':dict(type='string')},required=['script'],additionalProperties=False)))
+        parameters=dict(type='object',properties={'script':dict(type='string'),
+            'runtime':dict(type='string',enum=runtimes(config))},required=['script'],additionalProperties=False)))
 
 
-def project(args, files, sandbox):
+def project(args, files, sandbox, config=None):
     """The controller chooses the bound project sandbox. Never mount the live workspace or acceptance."""
-    if (not isinstance(args,dict) or set(args) != {'script'} or not isinstance(args['script'],str)
+    if (not isinstance(args,dict) or set(args)-{'script','runtime'} or not isinstance(args.get('script'),str)
             or not args['script'].strip() or len(args['script'].encode()) > 16000 or '\x00' in args['script']):
-        return {'error':'Expected a nonempty shell script up to 16 KB'}
-    return _run(files, sandbox, ['/bin/sh','-c',args['script']], 20)
+        return dict(error='Expected a nonempty script up to 16 KB and optional runtime only', decision='denied')
+    runtime = args.get('runtime', 'project')
+    if runtime not in runtimes(config or {}):
+        return dict(error='Runtime unavailable by policy. Use request_context to explain the need.', decision='denied')
+    if runtime != 'project':
+        from .prepare import NODE_IMAGE
+        sandbox = Sandbox(NODE_IMAGE if runtime == 'node' else DEFAULT_IMAGE)
+    result = _run(files, sandbox, ['/bin/sh','-c',args['script']], 20)
+    return dict(result, runtime=runtime, decision='denied' if 'error' in result else 'granted')
 
 
 def _run(files, sandbox, command, timeout):

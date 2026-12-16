@@ -94,6 +94,11 @@ def model_use(trajectory):
                     failed = isinstance(res,dict) and bool(res.get('error') or res.get('exit_code')
                              or res.get('passed') is False or res.get('timed_out'))
                     tool = dict(name=name if name in KNOWN_TOOLS else 'other', turn=use['turns'],failed=failed)
+                    if name == 'project_probe' and isinstance(res, dict):
+                        if res.get('decision') in ('granted','denied'):
+                            tool['decision'] = res['decision']
+                        if res.get('runtime') in ('project','node','python'):
+                            tool['runtime'] = res['runtime']
                     if isinstance(event.get('active_s'),(int,float)):
                         tool['seconds'] = event['active_s']
                     use['tools'].append(tool)

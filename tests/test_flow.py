@@ -85,6 +85,15 @@ class Flow(unittest.TestCase):
         self.assertEqual(first['end'],11.5)
         self.assertEqual(second['overlap'],'speculative')
 
+    def test_project_probe_exposes_only_fixed_broker_labels(self):
+        trace = write(self.flow.FACTORY/'trial/trajectory.jsonl',''.join(json.dumps(dict(
+            event='tool',call=dict(name='project_probe',args='PRIVATE'),result=result))+'\n'
+            for result in [dict(runtime='node',decision='granted'),dict(runtime='PRIVATE',decision='denied')]))
+        tools = self.flow.model_use(trace)['tools']
+        self.assertEqual(tools[0]['runtime'],'node')
+        self.assertEqual(tools[1]['decision'],'denied')
+        self.assertNotIn('PRIVATE', json.dumps(tools))
+
     def test_project_role_costs_keep_models_and_only_time_complete_pairs(self):
         root = self.flow.FACTORY/'projects/demo'
         write(root/'record.json',dict(status='building'))

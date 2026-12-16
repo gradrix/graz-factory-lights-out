@@ -15,6 +15,28 @@ class ScratchpadTests(unittest.TestCase):
                 self.assertIn('error',scratchpad.execute({'code':'pass'},{path:'data'}))
             sandbox.assert_not_called()
 
+    def test_runtime_grants_are_single_use_and_restricted(self):
+        from gflo.prepare import NODE_IMAGE
+        with patch.object(scratchpad, 'Sandbox') as launch:
+            bound = launch.return_value
+            bound.execute.return_value = dict(exit_code=0,timed_out=False,output='ok')
+            for invalid in [dict(runtime='custom'),dict(runtime='node',image='untrusted'),
+                            dict(runtime='node',network=True),dict(runtime=['node'])]:
+                result = scratchpad.project(dict(script='ls',**invalid),{},bound)
+                self.assertEqual(result['decision'],'denied')
+            restricted = dict(probe_runtimes=[])
+            self.assertEqual(scratchpad.runtimes(restricted),['project'])
+            self.assertEqual(scratchpad.project(dict(script='ls',runtime='node'),{},bound,restricted)['decision'],'denied')
+            launch.assert_not_called()
+            bound.execute.assert_not_called()
+            result = scratchpad.project(dict(script='node -v',runtime='node'),{},bound)
+            self.assertEqual((result['runtime'],result['decision']),('node','granted'))
+            launch.assert_called_once_with(NODE_IMAGE)
+            self.assertEqual(scratchpad.project(dict(script='ls'),{},bound)['runtime'],'project')
+            self.assertEqual(launch.call_count,1)
+        with self.assertRaises(ValueError):
+            scratchpad.runtimes(dict(probe_runtimes=['arbitrary']))
+
     def test_project_probe_rejects_bad_requests(self):
         with patch.object(scratchpad, 'Sandbox') as sandbox:
             for args in ({}, {'script':' '}, {'script':'bad\x00'}, {'script':'ls','mount':'/'}):
