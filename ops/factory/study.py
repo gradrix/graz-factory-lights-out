@@ -78,14 +78,21 @@ def matched(rows):
     return selected
 
 
+def plan_schema(data):
+    properties = {name:dict(type='string',minLength=1) for name in FIELDS[1:]}
+    properties['evidence'] = dict(type='array',minItems=1,items=dict(type='string',enum=sorted(data)))
+    return dict(type='object',additionalProperties=False,required=list(FIELDS),properties=properties)
+
+
 def check(plan, evidence):
     if not isinstance(plan,dict) or set(plan)!=set(FIELDS):
         return 'Return all requested fields only'
     ids = plan['evidence']
     if not isinstance(ids,list) or not ids or not all(isinstance(k,str) and k in evidence for k in ids):
         return 'Use existing evidence IDs'
-    if any(not isinstance(plan[k],str) or not plan[k].strip() for k in FIELDS[1:]):
-        return 'Return nonempty text fields'
+    for name in FIELDS[1:]:
+        if not isinstance(plan[name],str) or not plan[name].strip():
+            return f'{name} must be a nonempty string, not an array or object'
 
 
 def key(data):
@@ -133,7 +140,8 @@ def run(args, data):
             caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Historical runs may have ambiguous acceptance criteria. Report only association.',
             annotations=read(args.lab/'annotations.json'))
         with Budget.from_config(config).deadline():
-            plan = engine.ask_json(worker,config,SYSTEM,json.dumps(payload),lambda value:check(value,data),'study')
+            plan = engine.ask_json(worker,config,SYSTEM,json.dumps(payload),lambda value:check(value,data),'study',
+                                   schema=plan_schema(data))
             (job/'plan.json').write_text(json.dumps(plan,indent=2))
             work = job/'candidate'
             with tempfile.TemporaryDirectory() as temp:

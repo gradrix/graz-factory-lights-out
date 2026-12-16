@@ -53,3 +53,8 @@ class StudyTests(unittest.TestCase):
         self.assertIsNone(study.check(plan,{'real':{}}))
         self.assertTrue(study.check(plan,{}))
         self.assertTrue(study.check(dict(plan,experiment=''),{'real':{}}))
+        self.assertIn('experiment',study.check(dict(plan,experiment=['text']),{'real':{}}))
+        schema=study.plan_schema({'real':{}})
+        self.assertEqual(schema['properties']['evidence']['items']['enum'],['real'])
+        self.assertEqual(schema['properties']['experiment']['type'],'string')
+        self.assertEqual(set(schema['required']),set(study.FIELDS))
