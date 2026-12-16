@@ -46,6 +46,12 @@ class TestPreflight(unittest.TestCase):
             problem = atoms.check_atom(atom(test_code='def test_fixture():\n    '+body))
             self.assertIn(why,problem)
 
+    def test_pytest_decorator_needs_binding(self):
+        code = "@pytest.mark.parametrize('x', [1])\ndef test_one(x): assert x"
+        self.assertIn('missing import pytest', atoms.test_problem(code))
+        for prefix in ('import pytest', 'from helpers import pytest', 'pytest = helpers.pytest'):
+            self.assertIsNone(atoms.test_problem(prefix+'\n'+code))
+
     def test_valid_concurrency_assertion(self):
         self.assertIsNone(atoms.test_problem('def test_fixture():\n    sys.setswitchinterval(1e-6)\n    assert {r[0] for r in results} == {200}'))
 

@@ -61,6 +61,17 @@ def test_problem(code):
         line = code.splitlines()[node.lineno-1].strip()
         return f'test line {node.lineno}: {reason}: {line[:160]}'
 
+    # Decorators execute at collection time. Allow indirect bindings and star imports.
+    bound = any((isinstance(n, ast.alias) and (n.asname or n.name.split('.')[0]) in ('pytest', '*'))
+                or (isinstance(n, ast.Name) and n.id == 'pytest' and isinstance(n.ctx, ast.Store))
+                or getattr(n, 'name', None) == 'pytest' for n in ast.walk(tree))
+    if not bound:
+        for definition in tree.body:
+            for decorator in getattr(definition, 'decorator_list', ()):
+                for node in ast.walk(decorator):
+                    if isinstance(node, ast.Name) and node.id == 'pytest':
+                        return diagnostic(node, 'missing import pytest before decorator')
+
     for block in ast.walk(tree):
         if not isinstance(block, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
