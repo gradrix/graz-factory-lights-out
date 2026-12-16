@@ -1,0 +1,53 @@
+"""Distribution policy without a daemon, git checkout or network."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+class CpuCheck(unittest.TestCase):
+    def run_case(self, mode):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name, body in {
+                'git': """
+case "$1" in
+    rev-parse) echo aabb ;;
+    ls-remote) echo "${PUBLIC:-aabb} refs/heads/main" ;;
+    archive) echo snapshot ;;
+esac
+""",
+                'docker': """
+read -r data
+test "$data" = snapshot || exit 2
+echo "$1" >>"$CALLS"
+if [ "$1" = --host ]; then
+    case "$MODE" in
+        offline) exit 125 ;;
+        failed) echo modules=2; exit 1 ;;
+        empty) exit 0 ;;
+    esac
+fi
+printf 'modules=2\\nRan 2 tests in 0s\\nOK\\n'
+""",
+            }.items():
+                script = root / name
+                script.write_text('#!/bin/sh\n' + body)
+                script.chmod(0o755)
+            calls = root / 'calls'
+            calls.touch()
+            env = dict(os.environ, PATH=d + ':' + os.environ['PATH'], MODE=mode,
+                       PUBLIC='other' if mode == 'private' else 'aabb', CALLS=str(calls))
+            result = subprocess.run(['bash', 'ops/factory/cpu_check.sh'], env=env,
+                                    capture_output=True, timeout=10)
+            return result.returncode, sorted(calls.read_text().splitlines())
+
+    def test_only_published_head_can_run(self):
+        self.assertEqual(self.run_case('private'), (1, []))
+        self.assertEqual(self.run_case('online'), (0, ['--host', 'run']))
+
+    def test_offline_worker_falls_back_but_test_failures_stand(self):
+        self.assertEqual(self.run_case('offline'), (0, ['--host', 'run', 'run']))
+        for mode in ('failed', 'empty'):
+            self.assertEqual(self.run_case(mode), (1, ['--host', 'run']))

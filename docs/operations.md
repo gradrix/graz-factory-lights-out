@@ -1007,3 +1007,21 @@ static ranking. Workers can call symbols on their scoped files, including edits.
 Run PYTHONPATH=. python3 ops/factory/navigation_bench.py in a disposable
 checkout to compare source inclusion against path order on CPU. Record HEAD
 and the Python version. Inclusion alone does not demonstrate a correct fix.
+
+### Distributed CPU verification
+
+Run `make cpu-check` from the controller after publishing GFLO main. This
+opt-in job verifies the public commit at HEAD. It ignores uncommitted changes
+and refuses unpublished commits. Use `make check` for local edits.
+
+Two disposable Docker workers split the top-level test modules alphabetically,
+alternating between the controller and the configured Azure VM SSH alias.
+Both receive the same Git archive over stdin and use the pinned check image.
+Each has two CPUs, 2 GiB of RAM, temporary storage, a read-only root and no
+container network or host mounts. The controller needs GitHub access and
+Docker over SSH. No service is installed. No GPU lease is needed.
+
+If the remote process fails before reporting its module count, the controller
+retries that shard locally. A test failure or incomplete result after startup
+fails the run. Check both exit codes, test counts and skips. As with make
+check, Docker-dependent tests require separate rig verification.

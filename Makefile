@@ -1,4 +1,4 @@
-.PHONY: test check rig-check rig-gate rig-bench coverage doctor
+.PHONY: cpu-check test check rig-check rig-gate rig-bench coverage doctor
 
 test:  # host Python: rig/runtime only; use `make check` on the development machine
 	python3 -m unittest discover -s tests -v
@@ -23,3 +23,6 @@ coverage:
 
 doctor:
 	python3 -m gflo doctor
+
+cpu-check:  # verify public main across local and remote CPU workers
+	ops/factory/cpu_check.sh
