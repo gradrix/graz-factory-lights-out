@@ -181,17 +181,26 @@ class AtomWorker(ModelWorker):
         start, paused = time.monotonic(), gpu_turn.paused()
         turns = calls = 0
         result = None
+        context = {}
         try:
             while True:
                 event = agent.send(result)
                 remaining = 1800 - (time.monotonic()-start-(gpu_turn.paused()-paused))
                 if event['op'] == 'done':
-                    return dict(summary=message.get('content') or '', turns=turns, tool_calls=calls)
+                    return dict(context, summary=message.get('content') or '', turns=turns, tool_calls=calls)
                 if remaining <= 0 or calls >= limit*4 or (event['op']=='model' and turns >= limit):
-                    return dict(summary='Atom budget exhausted', turns=turns, tool_calls=calls, limited=True)
+                    return dict(context, summary='Atom budget exhausted', turns=turns, tool_calls=calls, limited=True)
                 if event['op'] == 'tool':
                     calls += 1
-                    if contextual and event['name'] in ('lines','search'):
+                    if contextual and event['name'] == 'request_context':
+                        result = atom_context.context_request(event['args'])
+                        if 'request_context' in result:
+                            if context:
+                                result = dict(error='Already recorded. No permission change.')
+                            else:
+                                context.update(result)
+                                result = dict(recorded=True, access_granted=False)
+                    elif contextual and event['name'] in ('lines','search'):
                         result = atom_context.navigate(task, read, event['name'], event['args'])
                     elif scripts and event['name'] == 'python':
                         files = {}
@@ -219,14 +228,14 @@ class AtomWorker(ModelWorker):
                 self.observe('model_response', attempt=attempt, turn=turns, usage=response.get('usage', {}))
                 choice = response['choices'][0]
                 if choice.get('finish_reason') == 'length':
-                    return dict(summary='Truncated reply', turns=turns, limited=True)
+                    return dict(context, summary='Truncated reply', turns=turns, limited=True)
                 message = {k:v for k,v in choice['message'].items()
                            if k in ('role','content','tool_calls','reasoning','reasoning_content')}
                 for call in message.get('tool_calls') or []:
                     try:
                         json.loads(call['function']['arguments'])
                     except (KeyError, TypeError, ValueError):
-                        return dict(summary='Malformed atom tool call', turns=turns, limited=True)
+                        return dict(context, summary='Malformed atom tool call', turns=turns, limited=True)
                 messages.append(message)
                 result = message
         finally:

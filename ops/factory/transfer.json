@@ -1,0 +1,17 @@
+[
+  {
+    "id": "overlay",
+    "request": "Extend app.py with overlay(base, changes) for JSON objects. Keep version(). Use a single atom. Return a new dictionary by recursively merging nested dictionaries. A null in changes deletes the key if present. Arrays and scalars replace. A dictionary replacing a non-dictionary starts from an empty object. Neither input may change. The result shares no mutable children with either input. Include public tests.",
+    "oracle": "from app import overlay, version\nimport copy\na={'a':{'b':2,'c':[3]},'d':1,'z':[9]}\nb={'a':{'b':None,'new':[4]},'d':{'a':None,'n':False},'x':None}\nold=copy.deepcopy((a,b))\nr=overlay(a,b)\nassert r=={'a':{'c':[3],'new':[4]},'d':{'n':False},'z':[9]}\nr['a']['new'].clear()\nr['z'][0]=0\nr['a']['c'].append(1)\nassert old==(a,b)\nassert overlay({'a':[1]}, {'a':[]})=={'a':[]}\nassert version()=='1'"
+  },
+  {
+    "id": "calendar",
+    "request": "In app.py implement free_slots(start, end, busy, minimum) for integer minutes. Keep version(). Use one atom with public tests. Given start < end and positive minimum, return all maximal free half-open intervals in [start,end) of length at least minimum, sorted as a list of tuples. Busy is a list of unsorted pairs with left <= right. Clip them to the window and ignore empty intervals. Leave busy unchanged.",
+    "oracle": "from app import free_slots, version\nfrom itertools import groupby\nimport random\nrng=random.Random(301)\nfor _ in range(50):\n    busy=[tuple(sorted(rng.choices(range(-5,25),k=2))) for _ in range(rng.randrange(9))]\n    prior=busy.copy()\n    minimum=rng.randint(1,5)\n    free=[t for t in range(18) if not any(a<=t<b for a,b in busy)]\n    groups=[list(v) for _,v in groupby(enumerate(free),lambda p:p[1]-p[0])]\n    assert free_slots(0,18,busy,minimum)==[(g[0][1],g[-1][1]+1) for g in groups if len(g)>=minimum]\n    assert busy==prior\nassert version()=='1'"
+  },
+  {
+    "id": "stream",
+    "request": "Add app.records(chunks), a lazy generator yielding nonempty LF-delimited UTF-8 strings from an iterable of bytes chunks. Strip one carriage return immediately before each LF. Preserve spaces and an unterminated final record verbatim. Malformed UTF-8 must raise UnicodeDecodeError. Keep version(). Use one atom and public tests.",
+    "oracle": "from app import records, version\nraw='é\\n\\n☀️\\r\\n \\nend\\r'.encode()\nfor cut in range(len(raw)+1):\n    assert list(records(iter([raw[:cut],b'',raw[cut:]])))==['é','☀️',' ','end\\r']\ndef feed():\n    yield b'a\\n'\n    raise AssertionError('read ahead')\nassert next(records(feed()))=='a'\ntry: list(records([b'\\xff']))\nexcept UnicodeDecodeError: pass\nelse: raise AssertionError('invalid byte')\nassert version()=='1'"
+  }
+]

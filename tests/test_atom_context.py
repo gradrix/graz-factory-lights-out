@@ -67,4 +67,18 @@ class ContextTest(unittest.TestCase):
         for hidden in ('stale copy','secret','Shell commands','/opt/deps'):
             self.assertNotIn(hidden,prompt)
         self.assertEqual({fn['function']['name'] for fn in body['tools']},
-                         {'lines','search','python','read','write','edit','check'})
+                         {'lines','search','request_context','python','read','write','edit','check'})
+
+    def test_request_records_evidence_without_expanding_access(self):
+        worker = AtomWorker(dict(endpoint='http://127.0.0.1',model='fake',atom_context=True,
+                                 worker='pi' if os.getenv('GFLO_TEST_PI') else 'scoped'), Mock())
+        args = dict(need='private',evidence='contract omitted')
+        call = dict(id='one',type='function',function=dict(name='request_context',arguments=json.dumps(args)))
+        worker.request = Mock(side_effect=[dict(choices=[dict(message=dict(role='assistant',tool_calls=[call]))]),
+                                           dict(choices=[dict(message=dict(role='assistant',content='blocked'))])])
+        result = worker(self.root,self.task,None,1)
+        self.assertEqual(result['request_context'],args)
+        self.assertEqual(result['summary'],'blocked')
+        self.assertNotIn('private',atom_context.paths(self.task))
+        self.assertNotIn('secret',str(result))
+        self.assertIn('error',atom_context.context_request(dict(need='x',evidence='')))

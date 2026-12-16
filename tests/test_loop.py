@@ -139,6 +139,24 @@ class LoopTests(unittest.TestCase):
         self.assertIn('Previous failed fixture',self.prompts[3])
         review.assert_called_once()
 
+    def test_one_late_integration_repair_then_stop_on_failure(self):
+        from unittest.mock import patch
+        calls = []
+        def plan_round(prompt, workspace, out):
+            calls.append(prompt)
+            return plan(['one','two','three','four'][len(calls)-1])
+        with patch.object(loop.team,'specialists'), patch.object(loop.team,'integration',
+                return_value=dict(passed=False,output='incorrect result')), patch.object(
+                loop.team,'diagnose_integration',return_value=dict(kind='implementation',reason='wrong API')) as review:
+            record = loop.run('Build a tool.',self.repo,self.root/'out',
+                              config={'model':'local-a','specialists':True},registry=REGISTRY,
+                              run_steps=FakeQueue(fail={'one','two'}),client_for=lambda *a:None,plan=plan_round)
+        self.assertIn('wrong API',calls[-1])
+        self.assertEqual(len(calls),4)
+        self.assertEqual(record['status'],'stopped')
+        self.assertEqual(record['outcome']['stopped_at'],'integration test')
+        review.assert_called_once()
+
     def test_handoffs_limit_context_to_interfaces(self):
         plan = [dict(id=name, behaviour='contract '+name, files=[name], test_code='private test')
                 for name in ('api','other','handler','client')]

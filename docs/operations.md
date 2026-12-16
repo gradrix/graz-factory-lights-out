@@ -898,3 +898,37 @@ a source boundary retain their original objective. The scratch Python tool uses
 current snapshots in a separate offline container with no project dependencies.
 Use `check` to verify in the project environment. A scratch result never counts
 as acceptance. Tool availability is recorded in the scope event in the trajectory.
+
+### Paired Factory evaluation
+
+Run from an immutable checkout on the rig. The runner constructs a local-only
+Pi configuration from the loopback endpoint, key path, image and sampling
+settings. It drops hosted role overrides. Use a fresh private output directory.
+
+```sh
+~/.local/bin/gpu-lease run --class factory --name factory:paired -- \
+  python3 ops/factory/factory_bench.py ~/factory/paired-01 \
+  ops/factory/transfer.json ~/factory/hybrid.json --repeats 2
+```
+
+Each JSON case has a unique id, request and independent Python oracle. Supply
+trusted evaluation cases. Both arms extend an isolated seed with app.version()
+returning "1". Each oracle must fail on that seed. It runs offline in Docker,
+outside the model conversation. The specialist arm adds a blind test designer,
+integration checks and conditional reviews. Both arms use scoped Pi context,
+offline Python and a final hidden check. No publishing or deployment occurs.
+
+The output includes the suite, schedule, source and registry fingerprint,
+per-run evidence, JSONL results and aggregate paired outcomes. Failed attempts
+contribute to cost. Missing usage suppresses tokens per success. Active time
+includes CPU work and excludes recorded lease pauses. It is not GPU kernel time.
+Check completed rows against the manifest before comparing interrupted runs.
+Keep unseen cases private. Cases used for tuning become regressions.
+
+Pi workers can report one missing context item per attempt with request_context.
+The planner receives this evidence when the atom fails. Only another validated
+plan can change the next worker's declared files. All contextual Pi builds
+receive producer and consumer handoffs. In local specialist mode, if earlier
+repairs exhausted the ordinary allowance before the first integration failure,
+a reviewer may justify one further round by citing an added line and explaining
+the implementation error. The original probe, QA and wall deadline still apply.

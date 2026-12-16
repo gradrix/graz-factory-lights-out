@@ -114,6 +114,23 @@ class TeamTests(unittest.TestCase):
             (path/'worker.json').write_text(json.dumps(dict(summary='first' if i==1 else '')))
         self.assertEqual(team.diagnoses(self.record.out,'abc'),['first'])
 
+    def test_diagnosis_rejects_invented_lines_and_reuses_same_evidence(self):
+        client = Mock()
+        self.record.save('base','original')
+        probe = dict(commit='candidate',digest='probe')
+        client.request.side_effect = [dict(choices=[dict(message=dict(content=json.dumps(
+            dict(kind='implementation',line=line,reason='missing return'))))])
+            for line in ['invented','return None']]
+        with patch.object(engine,'patch_view',return_value=('+++ b/src.py\n+return None',[])):
+            for _ in range(2):
+                review = team.diagnose_integration(self.config,self.registry,lambda *a:client,
+                                                   self.record,'task','.',probe)
+                self.assertEqual(review['line'],'return None')
+            timeout = team.diagnose_integration(self.config,self.registry,lambda *a:client,
+                                                self.record,'task','.',dict(probe,digest='other',timed_out=True))
+            self.assertEqual(timeout['kind'],'timeout')
+        self.assertEqual(client.request.call_count,2)
+
     def test_cost_attribution(self):
         path = self.record.out/'ledger.json'
         client = client_for('planner',dict(model='q',budget_file=str(path),budget_attempt='abc',endpoint='http://127.0.0.1'))

@@ -9,11 +9,21 @@ def schema(name, description, **types):
 
 
 TOOLS = [
+    schema('request_context', 'When blocked, report a missing file, interface or capability and why. '
+           'One request per attempt. Finish normally. The planner sees it on failure. No access is granted.',
+           need='string', evidence='string'),
     schema('search', 'Find a literal substring across declared files. Returns up to 20 path and line matches.',
            query='string'),
     schema('lines', 'Read up to 80 lines of a declared file from a 1-based line number. Use read for long lines.',
            path='string', start='integer'),
 ]
+
+
+def context_request(args):
+    if (not isinstance(args,dict) or set(args) != {'need','evidence'}
+            or not all(isinstance(v,str) and v.strip() and len(v)<=500 for v in args.values())):
+        return dict(error='Expected need and evidence, each 1 to 500 characters')
+    return dict(request_context=args)
 
 
 def paths(task):
