@@ -948,3 +948,31 @@ tests). The Pi file boundary of 256000 bytes also applies to generated test
 files and the independent probe. Repository snapshots and diagnostic excerpts
 are bounded. A complete plan with all its tests still has to fit a model
 response and its repairs have to fit the context window and request deadline.
+
+### Atom monitor and milestone trials
+
+Open /control#atoms on the private Factory host. Select a project or recent
+issue run, then an atom to inspect individual attempts in reverse order.
+Turn numbers group observed tools. Failed tool results and final verification
+are separate. The view refreshes every 15 seconds. A pending model call can
+include a scheduler wait. GPU and VRAM readings describe the rig. The desk
+reports observed worker times and tokens, with gaps for missing telemetry.
+It never renders tool arguments, tool results or private probe code.
+
+For an isolated local trial use an immutable snapshot on the rig and a fresh
+folder under ~/factory/projects. Keep the case and model configuration outside
+the seed checkout. No Forgejo ticket, PR, service deployment or live inventory
+access is needed.
+
+```sh
+~/.local/bin/gpu-lease run --class factory --name factory:pulse -- \
+  python3 ops/factory/project_run.py ~/factory/projects/pulse \
+  ops/factory/dashboard_trial.json ~/factory/hybrid.json
+```
+
+The runner accepts only the local model profile from factory_bench. One
+outline drives sequential atom builds and a shared budget. Each accepted head,
+criterion list and changed file list becomes project history for the next
+milestone. Repeat the command with identical inputs to resume a checkpoint.
+An independent sandbox check runs after the final stage. This is an evaluation
+path and does not change the default issue workflow.

@@ -9,10 +9,39 @@ aside{align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:20px;margin-top:12px
 label,small,summary,#status{font-size:14px;color:#466167}summary{cursor:pointer}select,textarea,button{display:block;width:100%;font:inherit;border:1px solid #9db8b5;padding:10px;border-radius:8px;margin:4px 0 14px;background:white;color:inherit}
 button{background:#00665d;color:white;cursor:pointer}strong{background:#dfefeb;border-radius:6px;padding:3px 8px;font-size:14px}textarea{resize:vertical}
 @media(max-width:740px){main{display:flex;flex-direction:column}aside,section{width:100%}body{padding:14px}nav{gap:10px}h1{font-size:26px}}
+
+[hidden]{display:none!important}.console{background:#102f35;color:#e8f5f2;padding:20px;border-radius:16px;margin-bottom:18px}
+.console label,.console small{color:#abd2cb}.console select{background:#20464c;flex:1;min-width:0;margin:0;border-color:#457175}
+#resource{font:13px/1.6 ui-monospace,monospace;color:#92e7d4;margin:14px 0;overflow-wrap:anywhere}
+#counts{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}#counts b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
+.monitor{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:22px;align-items:start}
+#rail button{background:white;color:inherit;text-align:left;border-color:#ccdcd9;margin:6px 0;overflow-wrap:anywhere;border-left:5px solid #9db8b5}
+#rail button[aria-pressed=true]{background:#e2f5ef;outline:2px solid #007366}
+#rail button.ok{border-left-color:#008568}#rail button.bad{border-left-color:#b2482d}#rail button.working{border-left-color:#2786bd}
+#rail small{display:block;margin:10px 0}#rail h3{margin:18px 0 2px}#rail button small{margin:3px 0}
+#focus{position:sticky;top:10px}#focus section{border-top:1px solid #d3e2df;padding:14px 0 0;margin-top:14px}
+#focus strong{display:inline-block;margin-bottom:8px}.bad strong,#focus .bad strong{background:#fce5de;color:#91301b}
+.chain{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}.chain span{font:13px/1.5 ui-monospace,monospace;background:#eff3f4;
+padding:4px 8px;border-radius:6px}.chain span.change{background:#e7e5ff;color:#413993}.chain span.verify{background:#d8f4e9;color:#12573f}
+.chain span.fail{background:#fde7e1;color:#9a3016}.chain span.turn{background:#234950;color:white}
+.meter{height:8px;border-radius:8px;background:#4176a5;overflow:hidden;margin:12px 0 5px}.meter div{background:#00947e;height:100%}
+@media(max-width:740px){.monitor{display:block}#focus{position:static;margin-top:16px}#counts{grid-template-columns:1fr 1fr}.console{padding:14px}}
+
+#progress{display:flex;gap:4px;margin-top:18px}#progress div{flex:1;background:#49626a;height:6px;border-radius:4px}
+#progress .accepted,#progress .satisfied{background:#70d9b8}#progress .exhausted,#progress .failed{background:#ff9677}
+#progress .running{background:#84bdff}#rail button.working{box-shadow:inset 3px 0 #2786bd}
+#rail button.working small{font-weight:bold;color:#185184}
+#focus .chain{line-height:1.75}#focus section small{display:inline-block}
+#rail details{overflow-wrap:anywhere}#rail summary{color:#00665d}
 </style>
-<nav><b>Factory</b><a href="#ask">Ask</a><a href="#apps">Applications</a><a href="/">Timeline</a><a href="/gpu">GPU</a><a href="https://skills.ts.vpn.lmgx.site/#updates">Skills</a></nav>
-<header><h1>Control desk</h1><span id="status" role="status">Connecting…</span></header>
-<main><section><label><input id="experiments" type="checkbox"> Show evaluation repositories only</label>
+<nav><b>Factory</b><a href="#atoms">Atom monitor</a><a href="#ask">Ask</a><a href="#apps">Applications</a><a href="/">Timeline</a><a href="/gpu">GPU</a><a href="https://skills.ts.vpn.lmgx.site/#updates">Skills</a></nav>
+<header><h1 id="page">Control desk</h1><span id="status" role="status">Connecting…</span></header>
+<section id="atoms" hidden>
+<div class="console"><div class="row"><label for="build">BUILD</label><select id="build"></select></div>
+<div id="resource"></div><div id="counts"></div><div id="progress"></div></div>
+<div class="monitor"><div id="rail"></div><article id="focus"></article></div>
+</section>
+<main id="desk"><section><label><input id="experiments" type="checkbox"> Show evaluation repositories only</label>
 <h2>Recent conversations</h2><div id="requests"></div><h2 id="apps">Applications & repositories</h2><div id="inventory"></div></section>
 <aside id="ask"><h2>Ask Factory</h2>
 <label>Repository<select id="target"></select></label>

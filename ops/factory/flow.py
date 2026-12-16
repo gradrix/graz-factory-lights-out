@@ -63,33 +63,62 @@ def mtime(path):
 _MODEL = {}
 
 
+KNOWN_TOOLS = {'read','write','edit','check','lines','search','python','docs','request_context',
+               'run','map','question','finish','list','patch'}
+
+
 def model_use(trajectory):
-    """Model time and tokens of one attempt, from the server's own timings in its trajectory (cached by mtime)."""
-    key = (str(trajectory), mtime(trajectory))
-    if key not in _MODEL:
-        use = {'turns': 0, 'model_s': 0.0, 'generated': 0, 'generate_s': 0.0, 'prompt': 0, 'prompt_s': 0.0}
-        try:
-            with open(trajectory) as lines:
-                for line in lines:
-                    if '"timings"' not in line:
-                        continue
-                    timings = ((json.loads(line).get('body') or {}).get('timings')) or {}
+    """Extract counters only. Never copy raw arguments, prompts or results to the browser."""
+    stamp = mtime(trajectory)
+    cached = _MODEL.get(trajectory)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    use = dict(turns=0,model_s=0.0,generated=0,generate_s=0.0,prompt=0,prompt_s=0.0,
+               tools=[],container=False,pending=False,untimed=False,missing=0)
+    try:
+        with open(trajectory) as lines:
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind = event.get('event')
+                if kind == 'container':
+                    use['container'] = True
+                elif kind == 'request':
+                    use['pending'] = True
+                elif kind == 'tool':
+                    name = (event.get('call') or {}).get('name')
+                    res = event.get('result')
+                    failed = isinstance(res,dict) and bool(res.get('error') or res.get('exit_code')
+                             or res.get('passed') is False or res.get('timed_out'))
+                    use['tools'].append(dict(name=name if name in KNOWN_TOOLS else 'other',
+                                             turn=use['turns'], failed=failed))
+                elif kind == 'response':
+                    use['pending'] = False
                     use['turns'] += 1
-                    use['generated'] += timings.get('predicted_n', 0)
-                    use['generate_s'] += timings.get('predicted_ms', 0) / 1000
-                    use['prompt'] += timings.get('prompt_n', 0)
-                    use['prompt_s'] += timings.get('prompt_ms', 0) / 1000
-        except (OSError, ValueError):
-            pass
-        use['model_s'] = use['generate_s'] + use['prompt_s']
-        _MODEL[key] = use
-    return _MODEL[key]
+                    body = event.get('body') or {}
+                    timings = body.get('timings') or {}
+                    usage = body.get('usage') or {}
+                    use['missing'] += int(not timings and not usage)
+                    use['untimed'] |= not bool(timings)
+                    use['generated'] += usage.get('completion_tokens',timings.get('predicted_n',0))
+                    use['prompt'] += usage.get('prompt_tokens',timings.get('prompt_n',0))
+                    use['generate_s'] += timings.get('predicted_ms',0) / 1000
+                    use['prompt_s'] += timings.get('prompt_ms',0) / 1000
+    except (OSError,ValueError,TypeError,AttributeError):
+        use['missing'] += 1
+    use['model_s'] = use['generate_s'] + use['prompt_s']
+    if len(_MODEL) >= 2000:
+        _MODEL.clear()
+    _MODEL[trajectory] = stamp,use
+    return use
 
 
 def step_metrics(state):
     """Where a step's time went, attempt by attempt: model, tools (worker time beyond the model), GPU waits, checks
     and review (worker end to verification), and the tokens the model read and wrote."""
-    total = {'attempts': 0, 'model_s': 0.0, 'tool_s': 0.0, 'gpu_wait_s': 0.0, 'check_s': 0.0, 'turns': 0,
+    total = {'traces': [], 'untimed': False, 'attempts': 0, 'model_s': 0.0, 'tool_s': 0.0, 'gpu_wait_s': 0.0, 'check_s': 0.0, 'turns': 0,
              'generated': 0, 'generate_s': 0.0, 'prompt': 0, 'prompt_s': 0.0, 'first': None, 'last': None}
     for attempt in sorted(Path(state).glob('attempts/*'), key=lambda p: int(p.name) if p.name.isdigit() else 0):
         began, worked, checked = mtime(attempt / 'input.json'), mtime(attempt / 'worker.json'), mtime(attempt / 'verification.json')
@@ -98,6 +127,11 @@ def step_metrics(state):
         worker = read_json(attempt / 'worker.json', {}) or {}
         use = model_use(attempt / 'trajectory.jsonl')
         paused = float(worker.get('paused_s') or 0)
+        verdict = read_json(attempt / 'verification.json', {}) or {}
+        total['traces'].append(dict(use, number=attempt.name,start=began,end=checked or worked,
+                                    wait=worker.get('paused_s'),elapsed=worker.get('elapsed_s'),
+                                    passed=verdict.get('passed'),worked=bool(worked)))
+        total['untimed'] |= use['untimed']
         total['attempts'] += 1
         total['first'] = total['first'] or began
         total['last'] = checked or worked or total['last']
@@ -124,9 +158,12 @@ def queue_rounds(engine):
             folder = engine / name / 'steps' / sid
             result = done.get(sid) or {}
             run = result.get('run')
-            if not run and (folder / 'run.log').exists():  # running: the queue records its run when it ends
-                run = next((p.parent.parent.name for p in sorted((engine.parent / 'state').glob('*/attempts/1/input.json'),
-                                                                     key=mtime) if (mtime(p) or 0) >= (mtime(folder / 'task.json') or 0)), None)
+            if not re.fullmatch(r'[A-Za-z0-9_-]+', str(run or '')):
+                run = None
+            if not run and not result and (folder / 'task.json').exists():  # running: the queue records its run when it ends
+                run = next((p.parents[2].name for p in sorted((engine.parent / 'state').glob('*/attempts/1/input.json'),
+                                                                     key=mtime) if (mtime(p) or 0) >= (mtime(folder / 'task.json') or 0)
+                                                                     and ((read_json(p.parents[2]/'task.json',{}) or {}).get('atom') or {}).get('id')==sid), None)
             metrics = step_metrics(engine.parent / 'state' / run) if run else step_metrics(Path('/nonexistent'))
             start = metrics['first'] or mtime(folder / 'task.json')
             end = mtime(folder / 'run.log') if result else None
@@ -134,7 +171,10 @@ def queue_rounds(engine):
             if end:
                 previous = end
             ended = (engine / name / 'queue.json').exists()  # a finished round's unbuilt steps were not reached
-            steps.append({'id': sid, 'objective': (step.get('objective') or '')[:600],
+            atom = step.get('atom') or {}
+            steps.append({'id': sid, 'traces':metrics['traces'], 'untimed':metrics['untimed'],
+                          'parents':[p['id'] for p in (atom.get('handoff') or {}).get('upstream',[])],
+                          'writes':len(atom.get('files',[])), 'reads':len(atom.get('read',[])), 'objective': (step.get('objective') or '')[:600], 'objective_cut':len(step.get('objective') or '')>600,
                           'status': result.get('status') or ('running' if start else 'not reached' if ended else 'waiting'),
                           'attempts': result.get('attempts') or metrics['attempts'] or None,
                           'detail': (result.get('detail') or '')[:400],
@@ -153,6 +193,7 @@ def run_totals(rounds):
     steps = [s for r in rounds for s in r['steps']]
     total = {k: sum(s.get(k) or 0 for s in steps) for k in ('model_s', 'tool_s', 'gpu_wait_s', 'check_s', 'setup_s',
                                                              'turns', 'generated', 'prompt')}
+    total['untimed'] = any(s.get('untimed') for s in steps)
     total['attempts'] = sum(s.get('attempts') or 0 for s in steps)
     total['accepted'] = sum(s['status'] == 'accepted' for s in steps)
     generate = sum((s['generated'] / s['generate_tps']) for s in steps if s.get('generate_tps'))
@@ -369,9 +410,38 @@ def inventory():
     return result
 
 
+def projects():
+    """Private evaluation projects only. Return counters and queue metadata, never the oracle or traces verbatim."""
+    rows = []
+    folders = sorted((FACTORY/'projects').glob('*/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
+    for path in folders[:12]:
+        root = path.parent
+        if path.is_symlink() or root.is_symlink() or not re.fullmatch('[a-zA-Z0-9_-]+',root.name):
+            continue
+        data = read_json(path,{}) or {}
+        calls = (read_json(root/'request-budget.json',{}) or {}).get('calls',[])
+        stages = []
+        last = mtime(path) or 0
+        for i,goal in enumerate(data.get('outline',[])):
+            folder = root/'stages'/str(i)/'engine'
+            record = read_json(folder/'record.json',{}) or {}
+            rounds = queue_rounds(folder)
+            status = record.get('status') or ('accepted' if i<len(data.get('memory',[])) else
+                      'building' if data.get('current')==i else 'waiting')
+            stages.append(dict(goal=str(goal)[:350]+('…' if len(str(goal))>350 else ''),status=status,rounds=rounds))
+            last = max(last,mtime(folder/'record.json') or 0)
+        rows.append(dict(name=root.name,status=data.get('status','unknown'),stages=stages,
+                         started=data.get('started'),finished=data.get('finished'),
+                         updated=max(last,mtime(root/'request-budget.json') or 0),
+                         role=(calls[-1].get('role') if calls and calls[-1].get('status')=='incomplete' else None),
+                         calls=len(calls),tokens=sum((c.get('usage') or {}).get('total_tokens',0) for c in calls),
+                         missing=sum(not c.get('usage') for c in calls)))
+    return rows
+
+
 def collect(now=None):
     now = now or time.time()
-    return {'at': now, 'inventory': inventory(), 'requests': requests(now), 'infra': infra(now)}
+    return {'at': now, 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': infra(now)}
 
 
 # ---------------------------------------------------------------- page
@@ -426,10 +496,10 @@ def render_run(run, now):
             + (f' · <a href="{e(run["pr"])}">pull request</a>' if run['pr'] else '') + '</div>')
     t = run.get('totals') or {}
     if t.get('attempts'):
-        head += (f'<div class="totals">{t["accepted"]} steps accepted in {t["attempts"]} attempts · model {dur(t["model_s"])}'
+        head += (f'<div class="totals">{t["accepted"]} steps accepted in {t["attempts"]} attempts · model {"—" if t.get("untimed") else dur(t["model_s"])}'
                  f' ({t["turns"]} turns, {t["prompt"] // 1000}k read, {t["generated"] // 1000}k written'
                  + (f', {t["generate_tps"]} tok/s' if t.get('generate_tps') else '') + ')'
-                 f' · tools {dur(t["tool_s"])} · checks and review {dur(t["check_s"])} · setup {dur(t["setup_s"])}'
+                 f' · {"unattributed work" if t.get("untimed") else "tools"} {dur(t["tool_s"])} · checks and review {dur(t["check_s"])} · setup {dur(t["setup_s"])}'
                  f' · GPU wait {dur(t["gpu_wait_s"])} · whole run {dur(run["end"] - run["start"])}</div>')
     parts = [head, bar(run['stages'], run['start'], run['end'])]
     for rnd in run['rounds']:
@@ -439,7 +509,7 @@ def render_run(run, now):
                       'color': {'ok': '#10b981', 'bad': '#ef4444', 'warn': '#f59e0b', 'run': '#0ea5e9'}.get(STATUS.get(step['status']), '#cbd5e1')}] \
                 if step['start'] else []
             rows.append(f'<div class="steprow"><div class="stepname" title="{e(step["objective"])}">{e(step["id"])} {pill(step["status"])}'
-                        + (f' <small>{e(str(step["attempts"]))} att · model {dur(step["model_s"])} · tools {dur(step["tool_s"])}'
+                        + (f' <small>{e(str(step["attempts"]))} att · model {"—" if step.get("untimed") else dur(step["model_s"])} · {"unattributed" if step.get("untimed") else "tools"} {dur(step["tool_s"])}'
                            f' · checks {dur(step["check_s"])} · gpu wait {dur(step["gpu_wait_s"])}'
                            + (f' · {step["generate_tps"]} tok/s' if step.get('generate_tps') else '') + '</small>'
                            if step['attempts'] else '')
@@ -601,7 +671,7 @@ body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;p
 
 
 class Cache:
-    def __init__(self, ttl=20):
+    def __init__(self, ttl=10):
         self.ttl, self.at, self.data, self.lock = ttl, 0, None, threading.Lock()
 
     def get(self):

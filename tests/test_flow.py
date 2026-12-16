@@ -40,6 +40,30 @@ class Flow(unittest.TestCase):
         self.assertEqual((usage[0]['tokens'], usage[0]['missing'], usage[0]['errors']), (90,1,1))
         self.assertNotIn('private', json.dumps(usage))
 
+    def test_project_monitor_locates_live_atom_and_hides_arguments(self):
+        root = self.flow.FACTORY/'projects/demo'
+        write(root/'record.json',dict(outline=['one','two'],current=0,status='building',
+                                      independent={'output':'PRIVATE oracle'}))
+        write(root/'request-budget.json',dict(calls=[dict(role='coder',status='incomplete',error='PRIVATE')]))
+        stage = root/'stages/0'
+        write(stage/'engine/queue-spec.json',dict(steps=[dict(id='live',atom=dict(files=['a']))]))
+        write(stage/'engine/queue/steps/live/task.json',{})
+        state = stage/'state/abc'
+        write(state/'task.json',dict(atom=dict(id='live')))
+        write(state/'attempts/1/input.json',{})
+        trace = write(state/'attempts/1/trajectory.jsonl',''.join(json.dumps(r)+'\n' for r in [
+            dict(event='container'),dict(event='response',body=dict(usage=dict(prompt_tokens=42,completion_tokens=7))),
+            dict(event='tool',call=dict(name='python',args='PRIVATE'),result=dict(exit_code=1,output='PRIVATE')),
+            dict(event='tool',call=dict(name='PRIVATE')),dict(event='request')]))
+        project, = self.flow.projects()
+        self.assertNotIn('PRIVATE',json.dumps(project))
+        self.assertEqual(project['role'],'coder')
+        step = project['stages'][0]['rounds'][0]['steps'][0]
+        self.assertEqual((step['status'],step['prompt'],step['generated']),('running',42,7))
+        first, = step['traces']
+        self.assertTrue(first['container'] and first['pending'] and first['untimed'])
+        self.assertEqual(first['tools'],[dict(name='python',failed=True,turn=1),dict(name='other',failed=False,turn=1)])
+        self.assertEqual(project['stages'][1]['status'],'waiting')
     def test_worker_runtime_from_observed_attempts(self):
         for attempt, extra in [('1', ''), ('2', '{"event":"container"}\n')]:
             write(self.home / 'state/task/attempts' / attempt / 'trajectory.jsonl',
