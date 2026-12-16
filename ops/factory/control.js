@@ -180,7 +180,7 @@ function drawMonitor(){
   select.value=b.key
   if(b.direct){
     const labels={trying:'Pi attempt',submitted:'Pi proposal submitted',escalated:'Handed to planner'}
-    add(get('signals'),'strong',labels[b.direct.status]+' · '+b.direct.commands+' shell calls · '+b.direct.checks+' suite runs')
+    add(get('signals'),'strong',labels[b.direct.status]+' · '+b.direct.commands+' shell call'+(b.direct.commands===1?'':'s')+' · '+b.direct.checks+' suite run'+(b.direct.checks===1?'':'s'))
   }
   if(b.parent)add(get('signals'),'strong','From '+b.parent)
   for(const [key,label] of [['holdout','Independent test'],['regression','Prior contract']]){
