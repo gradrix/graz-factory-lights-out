@@ -558,13 +558,32 @@ function openThread(){
   get('threadLink').hidden=!valid
   if(!valid){get('chatStatus').textContent='Invalid request link.';return}
   thread=id
-  get('reply').value=drafts.get(id)||''
+  get('reply').value=drafts.get(id)?.body||''
   get('threadLink').href=forge+id.replace('#','/issues/')
   get('subject').textContent=id
   if(issueToken)syncThread()
   else get('chatStatus').textContent='Connect to load this conversation or open it in Forgejo.'
 }
-get('reply').oninput=()=>drafts.set(thread,get('reply').value)
+function replyState(){
+  const draft=drafts.get(thread)
+  const changed=draft && (draft.updated!==threadData.updated ||
+    JSON.stringify(draft.messages)!==JSON.stringify(threadData.messages))
+  get('reviewChange').hidden=!changed || threadData.partial || !threadData.writable
+  get('replyButton').disabled=!!(changed || threadData.partial || !threadData.writable)
+  get('chatStatus').textContent=threadData.partial?'History incomplete. Read and reply in Forgejo.':
+    !threadData.writable?'Read only. Manage this request in Forgejo.':
+    changed?'The conversation changed while you were writing. Review the latest messages before replying.':''
+}
+function saveDraft(reviewed){
+  if(!threadData)return
+  const body=get('reply').value
+  const basis=reviewed?threadData:drafts.get(thread)||threadData
+  if(body.trim())drafts.set(thread,{body,updated:basis.updated,messages:basis.messages})
+  else drafts.delete(thread)
+  replyState()
+}
+get('reply').oninput=()=>saveDraft(false)
+get('reviewChange').onclick=()=>saveDraft(true)
 function address(){
   const [repo,id]=thread.split('#')
   return {repo,number:Number(id)}
@@ -593,8 +612,7 @@ async function syncThread(){
     get('subject').textContent=result.title
     get('threadState').textContent=thread+' · '+result.state+' · Synced '+new Date().toLocaleTimeString()
     get('composer').hidden=!result.writable
-    get('chatStatus').textContent=result.partial?'Some messages are missing. Review the full thread in Forgejo.':
-      result.writable?'':'Read only. Manage this request in Forgejo.'
+    replyState()
   }catch(e){if(ticket===version)get('chatStatus').textContent=e.message}
 }
 get('sync').onclick=syncThread
@@ -615,7 +633,9 @@ get('create').onclick=()=>{
 }
 get('replyButton').onclick=()=>{
   const body=get('reply').value.trim()
-  if(body && threadData?.writable)review({...address(),action:'reply',updated:threadData.updated,body},'Reply to '+thread,body)
+  const draft=drafts.get(thread)
+  if(body && draft && threadData?.writable && !get('replyButton').disabled)
+    review({...address(),action:'reply',updated:draft.updated,body},'Reply to '+thread,body)
 }
 get('cancel').onclick=()=>get('confirm').close()
 get('commit').onclick=()=>submitReview(false)

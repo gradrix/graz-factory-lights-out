@@ -100,7 +100,7 @@ button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inven
 <div class="split"><a id="threadLink" target="_blank" rel="noopener noreferrer">Open in Forgejo ↗</a><button class="quiet" id="sync">Refresh thread</button></div>
 <h2 id="subject"></h2><small id="threadState"></small><div id="messages" role="log" aria-label="Conversation"></div>
 <p role="status" id="chatStatus"></p><div id="composer" hidden><label>Reply<textarea id="reply" rows="4" placeholder="Clarify requirements, ask a follow-up or provide feedback"></textarea></label>
-<button id="replyButton">Review reply</button></div>
+<button id="reviewChange" hidden>I reviewed the updated conversation</button><button id="replyButton">Review reply</button></div>
 </div></section>
 <dialog id="confirm"><h2 id="confirmTitle"></h2><p id="preview"></p><small>Sending posts to Forgejo under your account and may start autonomous work. Identical messages with the same token are merged for 10 minutes.</small><button id="commit">Send</button><button class="quiet" id="checkDelivery">Check delivery</button><button class="quiet" id="cancel">Keep editing</button></dialog>
 <section data-view="work" hidden>
