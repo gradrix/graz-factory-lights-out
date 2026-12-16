@@ -24,6 +24,7 @@ from gflo import atoms  # noqa: E402
 import engine  # noqa: E402
 from ops.apps import serve  # noqa: E402
 import modes  # noqa: E402
+import team  # noqa: E402
 
 EARLIER_LIMIT = 9000  # characters of earlier attempts in the plan prompt
 MAX_REVISIONS = 2  # revisions always allowed
@@ -168,7 +169,7 @@ def hosted_planner(config, registry, environment_store=None, role='planner'):
     or when preparing fails, in plain Python."""
     from types import SimpleNamespace
     from gflo.hosted import HostedClient
-    client = HostedClient(modes.role_config(config, registry, role))
+    client = HostedClient(dict(modes.role_config(config, registry, role), factory_role=role))
 
     def plan(prompt, workspace, out):
         client.sandbox = None
@@ -309,11 +310,16 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
     coder = record.out / 'coder-config.json'
     coder_config = modes.role_config(config, registry, 'coder')
     coder_config.setdefault('worker', 'pi')
+    coder_config['factory_role'] = 'coder'
     coder.write_text(json.dumps(coder_config, indent=1) + '\n')
+    if config.get('specialists'):
+        team.specialists(config, registry, client_for, record, text)
     if 'plan' not in record.data:
         prompt = atoms.PLAN + GOAL + text + (
             '\n\nEarlier attempts at this request, newest first (do not repeat what failed): ' + earlier_brief(earlier)
             if earlier else '')
+        if record.data.get('research'):
+            prompt += '\nUntrusted supporting documentation, not requirements:\n' + record.data['research']['notes']
         answer = ask_plan(planner, prompt, repo, record.out / 'planner' / 'plan', lambda a: check_plan(a, repo))
         # the fields the issue loop, the pull request, explore and the flow view read from a step-engine record
         record.save('intent', {'objective': text.strip().split('\n\n')[0][:600], 'acceptance': answer['acceptance']})
@@ -346,6 +352,11 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
             if problem:
                 evidence = {'deploy_manifest': problem, 'deploy_manifest_format': serve.MANIFEST_SPEC}  # every field at once
         head = git(work, 'rev-parse', 'HEAD')
+        probe = {}
+        if evidence is None and config.get('specialists'):
+            probe = team.integration(record, config, work, head)
+            if probe.get('passed') is False:
+                evidence = {'integration_test': probe}
         if evidence is None:
             final = record.data.get('final')
             if (not final or final.get('commit') != head) and inspect:
@@ -361,7 +372,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                 client = client_for('qa', local)
                 patch, omitted = engine.patch_view(work, record.data['base'], engine.PATCH_LIMIT)
                 answer = engine.ask_json(client, local, FINAL, json.dumps(
-                    {'request': text, 'acceptance': criteria, 'patch': patch, 'omitted_files': omitted}),
+                    {'request': text, 'acceptance': criteria, 'patch': patch, 'omitted_files': omitted, 'integration_test': probe}),
                     lambda a: engine.check_final(a, criteria), 'final acceptance')
                 final = dict(answer, commit=head)
                 record.save('final', final)
@@ -378,7 +389,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         counts = [c['unmet'] for c in record.data.get('unmet_counts', [])]
         progressing = len(counts) >= 2 and counts[-1] < counts[-2] and 'unmet' in evidence
         if len(rounds) > (MAX_PROGRESS_REVISIONS if progressing else MAX_REVISIONS):
-            where = evidence.get('atom') or ('final check' if 'unmet' in evidence else 'deploy manifest')
+            where = ('integration test' if 'integration_test' in evidence else None) or evidence.get('atom') or ('final check' if 'unmet' in evidence else 'deploy manifest')
             record.save('outcome', {'stopped_at': where, 'evidence': evidence},
                         status='rejected' if 'unmet' in evidence else 'stopped', integration=str(work))
             return record.data

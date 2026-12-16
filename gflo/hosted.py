@@ -89,7 +89,7 @@ class HostedClient:
         budget = self.budget
         if budget and budget.path.is_relative_to(Path(workspace).resolve()):
             raise ValueError('request budget must stay outside the model workspace')
-        call = budget.reserve(model) if budget else None
+        call = budget.reserve(model, self.config.get('factory_role')) if budget else None
         result = None
         error = None
         try:
@@ -178,4 +178,5 @@ class CodexWorker(HostedClient):
 
 def client_for(role, config):
     from .worker import ModelWorker
+    config = dict(config, factory_role=role)
     return HostedClient(config) if config['model'].startswith('codex:') else ModelWorker(config, None)

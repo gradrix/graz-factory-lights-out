@@ -11,7 +11,7 @@ it; the issue loop's qwen4-35b refused the base level "medium", 2026-12-10).
 """
 from dataclasses import dataclass
 
-ROLES = ('intent', 'planner', 'coder', 'qa', 'researcher')
+ROLES = ('intent', 'planner', 'coder', 'qa', 'researcher', 'test_designer')
 MODES = ('local', 'hybrid', 'frontier-only')
 HOSTED = 'codex:'
 
@@ -72,7 +72,14 @@ def role_config(config, registry, role):
         out['mode'] = config['mode']
     out.update(model=('codex:' if slot.kind == 'hosted' else '') + slot.model,
                reasoning=slot.reasoning or config.get('reasoning', 'medium'))
+    budgets = out.pop('role_thinking_budget', {})
+    if role in budgets and slot.kind == 'local':
+        cap = budgets[role]
+        if type(cap) is not int or not 1 <= cap <= 24576:
+            raise ModeError(f'invalid reasoning budget for {role}')
+        out['thinking_budget'] = cap
     skill = config.get('role_skills', {}).get(role, config.get('skill_file') if role == 'coder' else None)
+    out.pop('role_skills', None)
     out.pop('skill_file', None)
     if skill:
         out['skill_file'] = skill

@@ -112,6 +112,30 @@ class LoopTests(unittest.TestCase):
         return loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
                         run_steps=queue, client_for=lambda role, local: final, plan=planner)
 
+    def test_independent_probe_failure_replans_before_qa(self):
+        from unittest.mock import Mock, patch
+        designer = Mock()
+        designer.request.return_value = {'choices':[{'message':{'content':'{"probe":"assert True"}'}}]}
+        qa = FakeFinal('accept')
+        calls = []
+        def planner(prompt, workspace, out):
+            calls.append(prompt)
+            return plan('alpha' if len(calls)==1 else 'repair')
+        def verify(work, code, image):
+            import hashlib
+            return dict(passed=len(calls)>1,output='incorrect result',
+                        digest=hashlib.sha256(code.encode()).hexdigest())
+        with patch.object(loop.team,'verify',side_effect=verify):
+            record = loop.run('Build a tool.', self.repo, self.root/'out',
+                              config={'model':'local-a','specialists':True},registry=REGISTRY,
+                              run_steps=FakeQueue(), client_for=lambda role, config:
+                              {'test_designer':designer,'qa':qa}[role],plan=planner)
+        self.assertIn('incorrect result',calls[1])
+        self.assertNotIn('assert True',calls[0])
+        self.assertEqual(len(qa.briefs),1)
+        self.assertTrue(qa.briefs[0]['integration_test']['passed'])
+        self.assertEqual(loop.team.release_check(record,record['verification']['commit']),'verified')
+
     def test_atoms_accepted_and_checked_deliver_the_integration_clone(self):
         record = self.run_loop([plan('alpha', 'beta')], FakeQueue(), FakeFinal('accept'))
         self.assertEqual(record['status'], 'delivered')

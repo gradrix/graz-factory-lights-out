@@ -8,8 +8,7 @@ Per request (an issue), newest first: each build run as a timeline of the engine
 check, repairs) with the steps of every queue round, their attempts and the time their worker spent working and waiting
 for the GPU; the outcome, the final check's verdict and unmet points, the repairs' diagnoses, deploy, self-heal and the
 loop's own log for the issue. Beside it the rig: GPU, model router, disk, who holds the GPU lease and who waits, the
-services and the benchmark queue. It never reads secrets: no run login, no runtime env values, no request budgets'
-contents beyond call counts. Bound to the mesh address only: issue titles of private repositories are shown.
+services and the benchmark queue. It never reads secrets: no run login, no runtime env values, only aggregate model, role and usage data from request budgets. Bound to the mesh address only: issue titles of private repositories are shown.
 """
 import argparse
 import html
@@ -188,6 +187,37 @@ def loop_labels(spans, record):
             for s in spans]
 
 
+def role_usage(folder):
+    """Only share aggregate model identities and costs. Do not mix retries across builds."""
+    key = f'{folder.parent.name}/{folder.name}'
+    totals = {}
+    for path in folder.parent.glob('request-budget-*.json'):
+        if path.is_symlink():
+            continue
+        ledger = read_json(path, {}) or {}
+        attempts = {a.removesuffix('/explore') for a in ledger.get('attempts', {})}
+        for call in ledger.get('calls', []):
+            attempt = call.get('attempt')
+            if attempt is None:
+                if attempts != {key}:
+                    continue
+            elif attempt not in (key, key+'/explore'):
+                continue
+            model = str(call.get('model') or 'unknown')[:80]
+            role = call.get('role') or 'unattributed'
+            row = totals.setdefault((model, role), dict(model=model, role=role, calls=0,
+                                    hosted=model.startswith('codex:'), tokens=0, missing=0, errors=0))
+            row['calls'] += 1
+            row['errors'] += int(call.get('status') == 'error')
+            usage = call.get('usage') or {}
+            tokens = usage.get('total_tokens')
+            if isinstance(tokens, int):
+                row['tokens'] += tokens
+            else:
+                row['missing'] += 1
+    return list(totals.values())
+
+
 def worker_runtimes(folder):
     """Report observed workers, including mixed or resumed runs, without exposing configuration."""
     workers = set()
@@ -220,7 +250,8 @@ def run_view(folder, now):
     deploy = read_json(folder / 'deploy' / 'status.json')
     explore = read_json(folder / 'explore' / 'explore.json')
     return {
-        'id': folder.name, 'workers': worker_runtimes(folder), 'start': start, 'end': end, 'finished': finished,
+        'id': folder.name, 'workers': worker_runtimes(folder), 'usage': role_usage(folder),
+        'integration_check': (record.get('integration_test') or {}).get('passed'), 'start': start, 'end': end, 'finished': finished,
         'phase': status.get('phase'), 'outcome': status.get('outcome'), 'error': (status.get('error') or '')[:500],
         'pr': status.get('pr'), 'code': (folder / 'code.sha').read_text().strip() if (folder / 'code.sha').exists() else None,
         'resumes': (folder / 'resumes').read_text().strip() if (folder / 'resumes').exists() else None,

@@ -147,13 +147,22 @@ def ask_json(client, config, system, payload, check, phase):
     (control-plane#1: the final check's answer stopped mid-JSON at 4,096 tokens)."""
     from gflo.worker import skill_prompt
     messages = [{'role': 'system', 'content': system + skill_prompt(config)}, {'role': 'user', 'content': payload}]
-    problem, tokens, corrections = None, START_TOKENS, 0
+    # Large local planning and independent test generation often spend the first 8k on reasoning.
+    initial = MAX_TOKENS if config.get('specialists') and phase in ('atom plan', 'integration design', 'final acceptance') else START_TOKENS
+    problem, tokens, corrections = None, initial, 0
     while True:
         body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': tokens,
                 'reasoning_effort': config.get('reasoning', 'medium'), 'response_format': {'type': 'json_object'}}
+        if config.get('use_server_context'):
+            client.fit_context(body)
+        if config.get('specialists') and config.get('thinking_budget') and not config['model'].startswith('codex:'):
+            cap = min(config['thinking_budget'], body['max_tokens'] * 3 // 4)
+            body.update(thinking_token_budget=cap, thinking_budget_tokens=cap)
         choice = client.request('/v1/chat/completions', body, timeout=1800)['choices'][0]
         content = choice['message'].get('content') or ''
         if choice.get('finish_reason') == 'length':
+            if config.get('use_server_context'):
+                raise EngineError(f'{phase}: exhausted the remaining model context')
             if tokens >= MAX_TOKENS:
                 raise EngineError(f'{phase}: the answer did not fit in {MAX_TOKENS} tokens')
             tokens *= 2

@@ -66,6 +66,18 @@ function draw() {
     add(card,'strong',run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
     if (run?.workers?.length) add(card,'small',' · '+run.workers.join(', '))
     add(card,'h3',req.title)
+    if (run?.usage?.length) {
+      const details=add(card,'details')
+      details.id=req.issue+'-usage'
+      details.open=expanded.has(details.id)
+      const hosted=run.usage.some(r=>r.hosted)
+      const calls=run.usage.reduce((n,r)=>n+r.calls,0)
+      add(details,'summary',(hosted?'Hosted calls recorded':'Local calls recorded')+' · '+calls+' calls')
+      for (const r of run.usage) add(details,'p',r.role+' · '+r.model+' · '+r.calls+' calls · '+
+        r.tokens.toLocaleString()+' tokens'+(r.missing?' · '+r.missing+' unmetered':'')+(r.errors?' · '+r.errors+' errors':''))
+    }
+    if (typeof run?.integration_check==='boolean')
+      add(card,'small','Independent test '+(run.integration_check?'passed':'failed'))
     if (run?.objective) add(card,'p',run.objective)
     if (run?.error) add(card,'p',run.error)
     if (req.log.length) add(card,'p',req.log.at(-1).text)

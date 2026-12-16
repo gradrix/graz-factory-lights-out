@@ -91,7 +91,7 @@ class Budget:
                 raise BudgetExceeded('request wall deadline exhausted')
             return left
 
-    def reserve(self, model):
+    def reserve(self, model, role=None):
         with self.locked() as data:
             if time.time() >= self._deadline(data):
                 raise BudgetExceeded('request wall deadline exhausted')
@@ -100,7 +100,8 @@ class Budget:
             if hosted(model) and sum(hosted(c.get('model')) for c in data['calls']) >= data['max_calls']:
                 raise BudgetExceeded('request model invocation budget exhausted')
             index = len(data['calls'])
-            data['calls'].append({'model': model, 'started': time.time(), 'usage': None, 'status': 'incomplete'})
+            data['calls'].append({'model': model, 'role': role, 'attempt': self.attempt,
+                                  'started': time.time(), 'usage': None, 'status': 'incomplete'})
             return index
 
     def finish(self, index, usage, error=None):

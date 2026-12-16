@@ -383,6 +383,10 @@ def build(args, *, run_request=None, opener=None):
                                            query=Path(args.request).read_text(), repo=args.repo))
         if record['status'] != 'delivered':
             return status(out, phase='done', outcome=record['status'], error=None)
+        if config.get('specialists') and config.get('loop') == 'atoms':
+            import team
+            verdict = team.release_check(record, git(record['integration'], 'rev-parse', 'HEAD'))
+            status(out, phase='release_check', integration_test=verdict)
         status(out, phase='pushing')
         head = deliver(out, base, model_head, branch, url, token, record.get('integration'))
         # known limit (QA 23c F5): a PR created by Forgejo whose answer was lost is reported as a failure

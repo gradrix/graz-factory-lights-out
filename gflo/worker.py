@@ -78,7 +78,7 @@ class ModelWorker:
             return HostedClient(self.config).request(path, body, timeout=timeout)
         from .budget import Budget
         budget = Budget.from_config(self.config) if body is not None else None
-        call = budget.reserve(body.get('model')) if budget else None
+        call = budget.reserve(body.get('model'), self.config.get('factory_role')) if budget else None
         response, error = None, None
         try:
             response = self._request(path, body, min(timeout, budget.remaining()) if budget else timeout,
@@ -113,6 +113,22 @@ class ModelWorker:
         except urllib.error.HTTPError as error:
             detail = error.read(4096).decode(errors='replace')
             raise ModelHTTPError(error.code, detail) from None
+
+    def fit_context(self, body):
+        """Use the serving engine's tokenizer for the complete chat, including tool definitions."""
+        if not self.config.get('use_server_context') or body['model'].startswith('codex:'):
+            return
+        fields = ('model', 'messages', 'tools', 'chat_template_kwargs', 'reasoning_effort')
+        info = self._request('/tokenize', {k: body[k] for k in fields if k in body},
+                             30, max_response_bytes=8*1024*1024)
+        limit, used = info.get('max_model_len'), info.get('count')
+        if type(limit) is not int or type(used) is not int or not 0 <= used < limit:
+            raise ValueError('Invalid token count from local server')
+        # Allow for differences in chat template expansion between tokenize and completions.
+        room = limit - used - 256
+        if room < 1:
+            raise ValueError('No reply space left in model context')
+        body['max_tokens'] = room
 
     def chat_body(self, messages, tools, streak=0):
         reasoning = self.config.get('reasoning', 'none')

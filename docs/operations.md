@@ -803,3 +803,50 @@ entries in `gflo/public_docs.py` map to fixed public HTTPS pages. The local sear
 string, task and workspace stay on the controller. No arbitrary URL, browsing session,
 private service, package installation or write access is granted. Pages are untrusted
 and can change. Omit this option for offline replays and frozen skill comparisons.
+
+### Local Factory specialists
+
+For an atom build set mode to `local`, model to `qwen4-35b`, worker to `pi`,
+`specialists` to true and remove hosted role overrides. The controller sets the
+model when it starts an issue. The separate pipeline self-healer uses a hosted
+reviewer. For an entirely local run keep `GFLO_MASTER_ON=0`, `GFLO_HEAL_ON=0`
+and `GFLO_IMPROVE_EVERY_S=off`. These settings leave ordinary repair rounds,
+CI, service health checks, automatic rollback and the live browser check in place.
+
+* The researcher uses named references like python.datetime in the request or
+  configured references when public_docs is enabled. Only the planner gets its notes.
+* The test_designer sees the request before the plan. It can supply a standard-library
+  Python check of the public interface or explicitly skip an unspecified interface.
+  Its program runs in a read-only offline sandbox, never on the controller. A failure
+  is evidence for replanning. Treat a failing generated check as a possible test defect.
+* Planner, Pi coder, QA and explorer use separate contexts. Configured role skills
+  and role_thinking_budget entries apply only to the selected role. Reusing the same
+  model across roles can still reproduce the same reasoning errors.
+* The release check binds the QA verdict, integration check and probe digest to the
+  integration commit before the controller pushes. A skipped probe is recorded as such.
+  The control desk shows metered calls and tokens by role where available.
+
+On a local server with a chat-compatible /tokenize endpoint, enable
+`use_server_context` to request the remaining context after the formatted input
+and a 256-token template margin. The model may finish earlier. The wall deadline
+and per-attempt turn limits still apply. The invocation budget limits hosted calls,
+not local calls. Existing benchmark protocols do not opt in automatically.
+
+Run the independent CLI and service trials from the checkout on the rig. Use
+a fresh output directory per case or reuse the same directory to resume.
+The selected config supplies local inference settings. Neither trial invokes
+Forgejo, hosted roles, self-healing or deployment.
+
+```sh
+for case_name in csv service; do
+  ~/.local/bin/gpu-lease run --class factory --name "factory:trial-$case_name" -- \
+    python3 ops/factory/team_trial.py "$HOME/factory/trial-$case_name" \
+      "$HOME/factory/local.json" --case "$case_name" || break
+done
+```
+
+Inspect engine/events.jsonl, engine/request-budget.json and independent.json.
+A delivered verdict alone is insufficient. Require a passing independent report.
+The CSV fixture checks UTC boundaries, quoted fields, decimal rounding, errors and
+preserving existing output. The service fixture checks the WSGI contract, input
+validation, replay, independent state and concurrent reservations.

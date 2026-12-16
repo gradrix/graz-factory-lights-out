@@ -1,0 +1,105 @@
+"""The local specialists see separate inputs and have no authority to deploy."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'ops/factory'))
+import engine
+import team
+import modes
+from gflo.hosted import client_for
+
+
+class TeamTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.record = engine.Record(tmp.name)
+        self.registry = {'models':{'q':{'reasoning':'high'}}}
+        self.config = dict(model='q', specialists=True, public_docs=True,
+                           role_thinking_budget=dict(test_designer=4096))
+
+    def test_isolated_design_and_restart(self):
+        clients = {}
+        def create(role, config):
+            self.assertNotIn(role, clients)
+            client = clients[role] = Mock()
+            result = dict(notes='only the planner sees this') if role=='researcher' else dict(probe='assert 1')
+            client.request.return_value = dict(choices=[dict(message=dict(content=json.dumps(result)))])
+            return client
+
+        with patch.object(team.public_docs,'lookup',return_value=dict(source='url',untrusted_text='untrusted')) as lookup:
+            for _ in range(2):
+                team.specialists(self.config,self.registry,create,self.record,'Read python.json')
+            lookup.assert_called_once()
+        tester = clients['test_designer'].request.call_args.args[1]
+        self.assertEqual(tester['messages'][-1]['content'],'Read python.json')
+        self.assertEqual(tester['thinking_token_budget'],4096)
+        self.assertGreater(tester['max_tokens'],4096)
+        self.assertNotIn('only the planner',str(tester))
+
+    def test_no_hosted_specialists_or_invalid_caps(self):
+        with self.assertRaises(ValueError):
+            team.specialists(dict(self.config,mode='hybrid'),self.registry,Mock(),self.record,'test')
+        with self.assertRaises(modes.ModeError):
+            modes.role_config(dict(self.config,role_thinking_budget={'qa':-1}),self.registry,'qa')
+
+    def test_malformed_and_empty_probes(self):
+        for value in (None, {}, {'probe':'if'}, {'probe':'print(1)'}, {'probe':'x'*13000}):
+            self.assertTrue(team.check_probe(value))
+        self.assertIsNone(team.check_probe(dict(probe='')))
+        self.record.save('test_design',dict(probe=''))
+        self.assertIn('skipped',team.integration(self.record,self.config,'.','abc'))
+
+    def test_fresh_results_bound_to_commit_and_probe(self):
+        self.record.save('test_design',dict(probe='assert False'))
+        with patch.object(team,'Sandbox') as sandbox:
+            def execute(work, cmd, *, acceptance, timeout, readonly):
+                self.assertTrue(readonly)
+                self.assertEqual([p.name for p in Path(acceptance).iterdir()],['probe.py'])
+                self.assertIn('/acceptance/probe.py',str(cmd))
+                return dict(output='bad',exit_code=1,timed_out=False)
+            sandbox.return_value.execute.side_effect = execute
+            for head in ['a','a','b']:
+                self.assertFalse(team.integration(self.record,self.config,'.',head)['passed'])
+            self.assertEqual(sandbox.call_count,2)
+            self.record.save('test_design',dict(probe='assert 0'))
+            team.integration(self.record,self.config,'.','b')
+            self.assertEqual(sandbox.call_count,3)
+
+    def test_release_refuses_stale_or_edited_evidence(self):
+        import hashlib
+        item = dict(id='A1',criterion='one')
+        record = dict(final=dict(commit='abc',decision='accept',summary='ok',criteria=[dict(item,met=True,evidence='test')]),
+                      verification=dict(commit='abc',criteria=[item]),
+                      test_design=dict(probe='assert x'),
+                      integration_test=dict(commit='abc',passed=True,digest=hashlib.sha256(b'assert x').hexdigest()))
+        self.assertEqual(team.release_check(record,'abc'),'verified')
+        with self.assertRaises(ValueError):
+            team.release_check(record,'def')
+        record['test_design']['probe'] = 'assert y'
+        with self.assertRaises(ValueError):
+            team.release_check(record,'abc')
+
+    def test_server_context_tracks_window_and_counts_tools(self):
+        client = client_for('coder',dict(model='q',endpoint='http://127.0.0.1',use_server_context=True))
+        body = dict(model='q',tools=[{'name':'check'}],messages=[],max_tokens=8192)
+        for limit in (262144,524288):
+            client._request = Mock(return_value=dict(count=10000,max_model_len=limit))
+            client.fit_context(body)
+            self.assertEqual(body['max_tokens'],limit-10000-256)
+            self.assertEqual(client._request.call_args.args[1]['tools'],body['tools'])
+        client._request.return_value = dict(count=262140,max_model_len=262144)
+        with self.assertRaises(ValueError):
+            client.fit_context(body)
+
+    def test_cost_attribution(self):
+        path = self.record.out/'ledger.json'
+        client = client_for('planner',dict(model='q',budget_file=str(path),budget_attempt='abc',endpoint='http://127.0.0.1'))
+        client._request = Mock(return_value=dict(usage={'total_tokens':15}))
+        client.request('/v1/chat/completions',{'model':'q'})
+        row, = json.loads(path.read_text())['calls']
+        self.assertEqual((row['role'],row['attempt'],row['usage']['total_tokens']),('planner','abc',15))

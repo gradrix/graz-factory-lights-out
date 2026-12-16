@@ -163,10 +163,12 @@ class AtomWorker(ModelWorker):
                 turns += 1
                 messages.extend(event['results'])
                 body = self.chat_body(messages, schema)
+                self.fit_context(body)
+                timeout = remaining if self.config.get('use_server_context') else min(300, remaining)
                 record(dict(event='request', turn=turns, body=body))
                 self.observe('model_wait', attempt=attempt, turn=turns, max_turns=limit,
-                             timeout_s=min(300, remaining), model=self.config['model'])
-                response = self.request('/v1/chat/completions', body, timeout=min(300, remaining))
+                             timeout_s=timeout, model=self.config['model'])
+                response = self.request('/v1/chat/completions', body, timeout=timeout)
                 record(dict(event='response', turn=turns, body=response))
                 self.observe('model_response', attempt=attempt, turn=turns, usage=response.get('usage', {}))
                 choice = response['choices'][0]

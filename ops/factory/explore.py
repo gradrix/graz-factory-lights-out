@@ -218,7 +218,7 @@ def explore(url, request, record, config, out, limit=12, *, client=None, browse=
         result['problems'] = problems(pages)
         if client is None:
             from gflo.hosted import client_for
-            client = client_for('qa', config)
+            client = client_for('explorer', config)
         result['criteria'], result['summary'] = judge(client, config, criteria_of(request, record), pages, ask)
         result['verdict'] = verdict(result['problems'], result['criteria'])
         if result['verdict'] == 'ok':  # what to do next, once what was asked works (unit 30 slice D)

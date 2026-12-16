@@ -15,6 +15,7 @@ class Resolve(unittest.TestCase):
         self.assertEqual({r: (s.kind, s.model, s.reasoning) for r, s in slots.items()}, {
             'intent': ('local', 'qwen4-35b', 'high'), 'planner': ('local', 'qwen4-35b', 'high'),
             'coder': ('local', 'qwen4-35b', 'high'), 'researcher': ('local', 'qwen4-35b', 'high'),
+            'test_designer': ('local', 'qwen4-35b', 'high'),
             'qa': ('local', 'flash-next-coder', 'low')})
 
     def test_old_config_worker_configs_match_the_benchmark_cell(self):

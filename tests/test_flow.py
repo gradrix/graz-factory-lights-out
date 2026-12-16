@@ -28,6 +28,18 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_usage_does_not_pool_retries_or_show_errors(self):
+        folder = self.home/'issue/42'
+        row = dict(model='local', role='planner', attempt='issue/42', usage={'total_tokens':90})
+        write(folder.parent/'request-budget-1.json', dict(calls=[
+            row, dict(row, attempt='issue/42/explore', role='explorer'),
+            dict(row, attempt='issue/43', model='codex:other'),
+            dict(row, status='error', error='private', usage=None)]))
+        usage = self.flow.role_usage(folder)
+        self.assertEqual([r['role'] for r in usage], ['planner','explorer'])
+        self.assertEqual((usage[0]['tokens'], usage[0]['missing'], usage[0]['errors']), (90,1,1))
+        self.assertNotIn('private', json.dumps(usage))
+
     def test_worker_runtime_from_observed_attempts(self):
         for attempt, extra in [('1', ''), ('2', '{"event":"container"}\n')]:
             write(self.home / 'state/task/attempts' / attempt / 'trajectory.jsonl',
