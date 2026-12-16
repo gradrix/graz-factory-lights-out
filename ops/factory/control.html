@@ -102,7 +102,7 @@ button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inven
 <p role="status" id="chatStatus"></p><div id="composer" hidden><label>Reply<textarea id="reply" rows="4" placeholder="Clarify requirements, ask a follow-up or provide feedback"></textarea></label>
 <button id="replyButton">Review reply</button></div>
 </div></section>
-<dialog id="confirm"><h2 id="confirmTitle"></h2><p id="preview"></p><small>Sending posts to Forgejo under your account and may start autonomous work.</small><button id="commit">Send</button><button class="quiet" id="cancel">Keep editing</button></dialog>
+<dialog id="confirm"><h2 id="confirmTitle"></h2><p id="preview"></p><small>Sending posts to Forgejo under your account and may start autonomous work. Identical messages with the same token are merged for 10 minutes.</small><button id="commit">Send</button><button class="quiet" id="checkDelivery">Check delivery</button><button class="quiet" id="cancel">Keep editing</button></dialog>
 <section data-view="work" hidden>
 <input type="search" id="requestSearch" aria-label="Search requests" placeholder="Search by request, issue or repository">
 <label><input id="evalRequests" type="checkbox"> Evaluation requests only</label>

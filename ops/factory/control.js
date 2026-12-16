@@ -611,19 +611,22 @@ get('replyButton').onclick=()=>{
   if(body && threadData?.writable)review({...address(),action:'reply',updated:threadData.updated,body},'Reply to '+thread,body)
 }
 get('cancel').onclick=()=>get('confirm').close()
-get('commit').onclick=async()=>{
+get('commit').onclick=()=>submitReview(false)
+get('checkDelivery').onclick=()=>submitReview(true)
+async function submitReview(checkOnly){
   if(sending||!pending)return
   const payload=pending
   pending=null
   sending=true
   version++
-  get('commit').disabled=get('cancel').disabled=true
+  get('commit').disabled=get('checkDelivery').disabled=get('cancel').disabled=true
   const creating=payload.action==='create'
   const note=get(creating?'sendStatus':'chatStatus')
   try{
-    const result=await chat(payload)
+    const result=await chat(checkOnly?{...payload,action:'check_'+payload.action}:payload)
     const issue=payload.repo+'#'+result.number
     note.textContent=''
+    if(result.recovered)alert('Found the existing submission in '+issue+'. No second message was sent.')
     if(creating){
       get('draft').value=get('subjectInput').value=''
       if(result.routed===false)alert('Issue created, but Factory labels are missing. Check Forgejo before resubmitting.')
@@ -632,11 +635,11 @@ get('commit').onclick=async()=>{
       drafts.delete(issue)
       if(issue===thread)get('reply').value=''
     }
-  }catch(error){note.textContent=error.message+' Check Forgejo before sending again.'}
+  }catch(error){note.textContent=error.message+' Review the same message and choose Check delivery to look it up without sending.'}
   finally{
     sending=false
     get('confirm').close()
-    get('commit').disabled=get('cancel').disabled=false
+    get('commit').disabled=get('checkDelivery').disabled=get('cancel').disabled=false
   }
   if(!creating&&!note.textContent)syncThread()
 }

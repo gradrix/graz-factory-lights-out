@@ -12,6 +12,10 @@ services and the benchmark queue. It never reads secrets: no run login, no runti
 """
 import argparse
 import fcntl
+import hashlib
+import secrets
+import sqlite3
+from contextlib import closing
 import html
 import json
 import os
@@ -888,12 +892,74 @@ def forge_call(token, path, payload=None):
         conn.close()
 
 
+class Unconfirmed(Exception):
+    """A previous write may have landed. Never repeat the POST on uncertainty."""
+
+
+def submit(token, call, path, payload, result, validate=lambda: None, *, check_only=False):
+    # The thread timestamp is a precondition, not part of the message identity.
+    # Refreshing the thread after a timeout must not make a retry a new write.
+    key = hashlib.sha256(json.dumps([token,path,payload],sort_keys=True).encode()).hexdigest()
+    directory = FACTORY/'.submissions'
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with closing(sqlite3.connect(directory/'receipts.sqlite')) as db:
+        with db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, marker TEXT, result TEXT, at REAL)')
+            db.execute('DELETE FROM receipts WHERE result IS NOT NULL AND at < ?', (time.time()-600,))
+            row = db.execute('SELECT marker,result FROM receipts WHERE key=?',(key,)).fetchone()
+            if row:
+                marker, saved = row
+                if saved:
+                    return dict(json.loads(saved), recovered=True)
+            else:
+                if check_only:
+                    raise Unconfirmed
+                validate()
+                marker = '<!-- factory-receipt:'+secrets.token_hex(16)+' -->'
+                db.execute('INSERT INTO receipts VALUES (?,?,NULL,NULL)',(key,marker))
+        # Commit before sending. A crash here leaves a read-only reconciliation
+        # path, even if the remote service is slow or its first page is stale.
+        if not row:
+            try:
+                response = call(token,path,dict(payload,body=payload['body']+'\n\n'+marker))
+            except PermissionError:
+                with db:
+                    db.execute('DELETE FROM receipts WHERE key=? AND marker=?',(key,marker))
+                raise
+            except OSError:
+                response = None
+        else:
+            response = None
+        if response is None:
+            query = '?state=all&type=issues&sort=created&direction=desc&' if path.endswith('/issues') else '?'
+            try:
+                for page in range(1,6):
+                    items = call(token,path+query+f'limit=50&page={page}')
+                    response = next((item for item in items if marker in (item.get('body') or '')),None)
+                    if response or not items:
+                        break
+            except OSError as exc:
+                raise Unconfirmed from exc
+            if not response:
+                raise Unconfirmed
+            receipt = dict(result(response), recovered=True)
+        else:
+            receipt = result(response)
+        with db:
+            db.execute('UPDATE receipts SET result=?,at=? WHERE key=? AND marker=? AND result IS NULL',
+                       (json.dumps(receipt),time.time(),key,marker))
+        return receipt
+
+
 def conversation(data, token, call=forge_call):
     repo, action = data.get('repo'), data.get('action')
+    check_only = action in ('check_create','check_reply')
+    if check_only:
+        action = action.removeprefix('check_')
     if not isinstance(repo,str) or repo not in {a['repo'] for a in inventory()}:
         raise ValueError('Choose a Factory repository.')
     message = data.get('body')
-    if action in ('create','reply') and (not isinstance(message,str) or not message.strip() or '<!-- gflo:' in message):
+    if action in ('create','reply') and (not isinstance(message,str) or not message.strip() or '<!-- gflo:' in message or '<!-- factory-receipt:' in message):
         raise ValueError('Write a message without Factory control markers.')
     if action == 'create':
         kind, title = data.get('kind'), data.get('title')
@@ -902,8 +968,10 @@ def conversation(data, token, call=forge_call):
         labels = {item['name']:item['id'] for item in call(token,repo+'/labels?limit=50')}
         if 'factory' not in labels or kind not in labels:
             raise ValueError('Required labels missing. Review this repository in Forgejo.')
-        issue = call(token,repo+'/issues',dict(title=title.strip(),body=message,labels=[labels['factory'],labels[kind]]))
-        return dict(number=issue['number'], routed={'factory',kind} <= {l['name'] for l in issue.get('labels') or []})
+        payload = dict(title=title.strip(),body=message,labels=[labels['factory'],labels[kind]])
+        def created(issue):
+            return dict(number=issue['number'], routed={'factory',kind} <= {l['name'] for l in issue.get('labels') or []})
+        return submit(token,call,repo+'/issues',payload,created,check_only=check_only)
     n = data.get('number')
     if type(n) is not int or n <= 0 or action not in ('read','reply'):
         raise ValueError('Invalid conversation.')
@@ -914,14 +982,15 @@ def conversation(data, token, call=forge_call):
     labels = {l['name'] for l in issue.get('labels') or []}
     writable = issue['state']=='open' and 'factory' in labels and 'factory-proposed' not in labels
     if action == 'reply':
-        if not writable:
-            raise ValueError('This thread is closed or awaiting review. Open it in Forgejo.')
-        if data.get('updated') != issue['updated_at']:
-            raise ValueError('The conversation changed. Refresh and review it before sending.')
-        call(token,path+'/comments',dict(body=message))
-        return dict(number=n)
+        def validate():
+            if not writable:
+                raise ValueError('This thread is closed or awaiting review. Open it in Forgejo.')
+            if data.get('updated') != issue['updated_at']:
+                raise ValueError('The conversation changed. Refresh and review it before sending.')
+        return submit(token,call,path+'/comments',dict(body=message),lambda _: dict(number=n),validate,check_only=check_only)
     def post(row):
-        return dict(author=row['user']['login'],body=row.get('body') or '',at=row['created_at'])
+        body = re.sub(r'\r?\n\r?\n<!-- factory-receipt:[a-f0-9]{32} -->\s*$', '', row.get('body') or '')
+        return dict(author=row['user']['login'],body=body,at=row['created_at'])
     comments = call(token,path+'/comments')
     return dict(number=n,title=issue['title'],state=issue['state'],updated=issue['updated_at'],writable=writable,
                 messages=[post(issue)]+[post(c) for c in comments],partial=len(comments)<issue.get('comments',0))
@@ -967,6 +1036,10 @@ def serve(bind, port):
                 if not isinstance(data,dict):
                     raise ValueError('Invalid request.')
                 result = conversation(data,auth[7:])
+            except Unconfirmed:
+                return send(409,dict(error='Delivery unconfirmed. Check Forgejo before editing the message or switching tokens.'))
+            except sqlite3.Error:
+                return send(503,dict(error='Submission history unavailable. Check Forgejo before retrying.'))
             except PermissionError:
                 return send(403,dict(error='Check the repository, token and issue permissions.'))
             except (json.JSONDecodeError,UnicodeError,RecursionError):

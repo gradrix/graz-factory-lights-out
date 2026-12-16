@@ -35,7 +35,9 @@ class Flow(unittest.TestCase):
         labels = [dict(name='factory',id=7),dict(name='change',id=9)]
         call = Mock(side_effect=[labels,dict(number=5,labels=labels)])
         self.assertEqual(self.flow.conversation(create,'user',call),dict(number=5,routed=True))
-        call.assert_called_with('user','o/app/issues',dict(title='Title',body='Message',labels=[7,9]))
+        self.assertEqual(call.call_args.args[:2],('user','o/app/issues'))
+        self.assertEqual(call.call_args.args[2]['labels'],[7,9])
+        self.assertRegex(call.call_args.args[2]['body'],r'^Message\n\n<!-- factory-receipt:[a-f0-9]{32} -->$')
         for changes in [dict(repo='other/app'),dict(repo='../app'),dict(kind='admin'),dict(body='<!-- gflo:reply -->')]:
             with self.assertRaises(ValueError):
                 self.flow.conversation(dict(create,**changes),'user',call)
@@ -61,7 +63,70 @@ class Flow(unittest.TestCase):
             call.assert_called_once()
         call = Mock(side_effect=[issue,{}])
         self.flow.conversation(reply,'token',call)
-        call.assert_called_with('token','o/app/issues/1/comments',dict(body='ok'))
+        self.assertEqual(call.call_args.args[:2],('token','o/app/issues/1/comments'))
+        self.assertTrue(call.call_args.args[2]['body'].startswith('ok\n\n<!-- factory-receipt:'))
+    def test_create_timeout_restart_and_delayed_visibility(self):
+        write(self.flow.FACTORY/'loop/repos.txt','o/app\n')
+        create = dict(repo='o/app',action='create',title='Title',body='Private message',kind='change')
+        labels = [dict(name='factory',id=7),dict(name='change',id=9)]
+        writes = []
+        visible = False
+        with self.assertRaises(self.flow.Unconfirmed):
+            self.flow.conversation(dict(create,action='check_create'),'private-token',lambda *args: labels)
+        def call(token,path,payload=None):
+            if '/labels?' in path:
+                return labels
+            if payload:
+                writes.append(payload)
+                raise TimeoutError
+            self.assertIn('state=all',path)
+            return [dict(writes[0],number=7,labels=labels)] if visible else []
+        with self.assertRaises(self.flow.Unconfirmed):
+            self.flow.conversation(create,'private-token',call)
+        self.flow = load(self.flow.FACTORY.parent)
+        visible = True
+        for _ in range(2):
+            self.assertEqual(self.flow.conversation(create,'private-token',call),dict(number=7,routed=True,recovered=True))
+        self.assertEqual(len(writes),1)
+        raw = (self.flow.FACTORY/'.submissions/receipts.sqlite').read_bytes()
+        for value in (b'private-token', b'Private message'):
+            self.assertNotIn(value,raw)
+
+    def test_reply_race_and_changed_version(self):
+        from concurrent.futures import ThreadPoolExecutor
+        write(self.flow.FACTORY/'loop/repos.txt','o/app\n')
+        reply = dict(repo='o/app',action='reply',body='ok',number=1,updated='v1')
+        issue = dict(state='open',updated_at='v1',labels=[dict(name='factory')],body='hello',
+                     user=dict(login='author'),created_at='now',title='title')
+        writes = []
+        entered, release = threading.Event(), threading.Event()
+        def call(token,path,payload=None):
+            if payload:
+                writes.append(payload)
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('concurrent retry stalled')
+                issue['updated_at']='v2'
+                raise TimeoutError
+            if '/comments' in path:
+                return [dict(issue,body=writes[0]['body'])] if release.is_set() else []
+            return dict(issue)
+        with ThreadPoolExecutor() as pool:
+            first = pool.submit(self.flow.conversation,reply,'user',call)
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaises(self.flow.Unconfirmed):
+                    self.flow.conversation(reply,'user',call)
+            finally:
+                release.set()
+            self.assertTrue(first.result()['recovered'])
+        for version in ('v1','v2'):
+            self.assertTrue(self.flow.conversation(dict(reply,updated=version),'user',call)['recovered'])
+        self.assertEqual(len(writes),1)
+        result = self.flow.conversation(dict(reply,action='read'),'user',call)
+        self.assertEqual(result['messages'][-1]['body'],'ok')
+
+
 
     def test_trial_progress_and_holdout_without_private_text(self):
         root = self.flow.FACTORY/'trial-1'
