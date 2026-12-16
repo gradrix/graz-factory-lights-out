@@ -19,8 +19,20 @@ class StudyTests(unittest.TestCase):
             calls = [dict(model='qwen4-35b',usage=dict(total_tokens=350,prompt_tokens=280))]
             budget.write_text(json.dumps(dict(calls=calls)))
             self.assertFalse(study.snapshot(root))
-            result.write_text(json.dumps(dict(seconds=8,base='abc',independent=dict(passed=False,output='PRIVATE'))))
+            result.write_text(json.dumps(dict(seconds=8,base='abc',independent=dict(passed=False,output='PRIVATE'),
+                                             regression=dict(passed=True))))
+            self.assertFalse(study.snapshot(root))
+            for arm in ['skill','factory']:
+                other=root/'control72'/('case-'+arm)
+                other.mkdir()
+                (other/'result.json').write_text(result.read_text())
+                (other/'budget.json').write_text(budget.read_text())
             data=study.snapshot(root)
+            self.assertEqual(len(data),3)
+            for change in (dict(base='stale'),dict(missing=1),dict(regression=None)):
+                mixed = dict(data)
+                mixed['control72/case-solo'] = dict(mixed['control72/case-solo'],**change)
+                self.assertFalse(study.matched(mixed))
             self.assertNotIn('PRIVATE',str(data))
             self.assertEqual(data['control72/case-solo']['peak_prompt'],280)
             self.assertTrue(study.pending(lab,data))

@@ -17,7 +17,7 @@ SYSTEM = """You lead a small local engineering lab. Examine the measured trials 
 uncertainty worth investigating. Try to falsify your own hypothesis. Consider whether a simpler solution
 wins, task ambiguity, codebase navigation, context pressure, integration, recovery, tools or infrastructure.
 Separate differences in test design from model failures. Never claim causality from one sample.
-Choose a useful, concrete offline experiment or prototype a general improvement to GFLO that can be tested
+Focus on new_results. Choose a useful, concrete offline experiment or prototype a general improvement to GFLO that can be tested
 on this checkout with Python, pytest and stdlib. No network, external systems, deployments or new privileges.
 You can build a simulation or a new diagnostic. Do not tailor logic to a case name, expected answer or score.
 Use evidence IDs verbatim. Return JSON with evidence (a list of IDs), observation, uncertainty, hypothesis,
@@ -36,9 +36,8 @@ def read(path):
 def snapshot(root):
     """Fixed data fields only. Never feed an oracle, source, model text or execution log to the reviewer."""
     result = {}
-    paths = [*root.glob('projects/*/record.json'),*root.glob('control*/*/record.json'),
-             *root.glob('control*/*/result.json'), *root.glob('large*-*/result.json'),
-             *root.glob('solo*/result.json'), *root.glob('skill*/result.json')]
+    paths = [*root.glob('control*/*/record.json'),
+             *root.glob('control*/*/result.json'), *root.glob('large*-*/result.json')]
     for path in sorted(paths):
         job = path.parent
         try:
@@ -59,7 +58,22 @@ def snapshot(root):
                 peak_prompt=max((c.get('usage') or {}).get('prompt_tokens') or 0 for c in calls))
         except (ValueError,TypeError,AttributeError,OSError):
             continue
-    return result
+    return matched(result)
+
+
+def matched(rows):
+    """Only compare complete triples with the same base and measured checks."""
+    selected = {}
+    for prefix in {name.rpartition('-')[0] for name in rows}:
+        names = [prefix+'-'+arm for arm in ('solo','skill','factory')]
+        triple = [rows.get(name,{}) for name in names]
+        if not all(row.get('base') and not row.get('missing') and
+                   type(row.get('independent')) is bool and type(row.get('regression')) is bool
+                   for row in triple):
+            continue
+        if len({r['base'] for r in triple})==1:
+            selected.update(zip(names,triple))
+    return selected
 
 
 def check(plan, evidence):
@@ -105,7 +119,10 @@ def run(args, data):
     try:
         prior = [read(p).get('hypothesis') for p in sorted(args.lab.glob('*/plan.json'),
                  key=lambda p:p.stat().st_mtime)[-6:]]
-        payload = dict(trials=data, previous_hypotheses=prior,
+        reviewed = {name:value for path in sorted(args.lab.glob('*/started.json'),key=lambda p:p.stat().st_mtime)
+                    if path.parent!=job for name,value in read(path).items()}
+        payload = dict(trials=data, new_results=[name for name,row in data.items() if reviewed.get(name)!=row],
+            previous_hypotheses=prior,
             caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Historical runs may have ambiguous acceptance criteria. Report only association.',
             annotations=read(args.lab/'annotations.json'))
         with Budget.from_config(config).deadline():
