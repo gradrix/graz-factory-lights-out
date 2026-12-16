@@ -78,6 +78,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(reopened.resume(run_id)['status'], 'accepted')
         self.assertEqual(calls, [1, 2])
 
+    def test_frozen_fixture_error_returns_to_planner_before_retry(self):
+        from gflo.atoms import missing_fixture
+        task = json.loads(self.task.read_text())
+        task['atom'] = dict(test_path='tests/test_app.py', files=['app.py'])
+        self.task.write_text(json.dumps(task))
+        verdict = dict(passed=False, checks=[
+            dict(exit_code=0,output='specification unchanged: tests/test_app.py'),
+            dict(exit_code=1,output='NEW FAILURE tests.test_app::test_load'),
+            dict(exit_code=1,output="""file /workspace/tests/test_app.py, line 7
+  def test_load(dataset):
+E       fixture 'dataset' not found
+>       available fixtures: tmp_path
+ERROR tests/test_app.py::test_load
+""")])
+        factory = Factory(self.root / 'state', lambda *args: {}, lambda *args: verdict)
+        run_id = factory.create(self.task)
+        result = factory.resume(run_id)
+        self.assertEqual((result['status'],result['attempts']),('exhausted',1))
+        self.assertIn('dataset', result['message'])
+        self.assertEqual(factory.resume(run_id)['attempts'],1)
+        self.assertIsNone(missing_fixture({}, verdict))
+        for index,change in [(0,dict(exit_code=1)),(2,dict(timed_out=True)),
+                             (1,dict(output='NEW FAILURE another::test_load')),
+                             (2,dict(output=verdict['checks'][2]['output']+'FAILED test_other'))]:
+            checks = list(verdict['checks'])
+            checks[index] = dict(checks[index], **change)
+            self.assertIsNone(missing_fixture(task,dict(verdict,checks=checks)))
+        task['atom']['files'].append('tests/conftest.py')
+        self.assertIsNone(missing_fixture(task,verdict))
+
     def test_exhaustion_never_becomes_success(self):
         factory = Factory(self.root / 'state', lambda *args: {}, lambda *args: {'passed': False})
         run_id = factory.create(self.task)

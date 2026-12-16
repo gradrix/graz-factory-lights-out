@@ -185,6 +185,31 @@ def inline(repo, atom):
     return ''.join(parts)
 
 
+def missing_fixture(task, verdict):
+    """Route a frozen pytest setup error back to planning. Never infer success from output."""
+    atom = task.get('atom') or {}
+    path = atom.get('test_path')
+    checks = verdict.get('checks') or []
+    if (not path or verdict.get('passed') is not False or len(checks) != 3
+            or any(c.get('timed_out') for c in checks)
+            or [c.get('exit_code') for c in checks] != [0, 1, 1]
+            or any(Path(p).name == 'conftest.py' for p in atom.get('files', []))):
+        return None
+    guard, suite, targeted = (c.get('output') or '' for c in checks)
+    if f'specification unchanged: {path}' not in guard.splitlines():
+        return None
+    # Require the same single failing test in both the project and focused invocations.
+    match = re.search(r"(?m)^file /workspace/" + re.escape(path) +
+                      r", line \d+\n\s+def (test\w*)\([^\n]*\nE +fixture '(\w+)' not found\n> +available fixtures:", targeted)
+    if not match:
+        return None
+    name, fixture = match.groups()
+    if (re.findall(r'(?m)^NEW FAILURE (.+)$', suite) != [path[:-3].replace('/', '.')+'::'+name]
+            or re.findall(r'(?m)^(?:FAILED|ERROR) (.+)$', targeted) != [path+'::'+name]):
+        return None
+    return fixture
+
+
 def build(repo, atom, out, sandbox, *, speculative=False, pytest_args='tests', env=()):
     """Write OUT/task.json and OUT/acceptance for ATOM on REPO (clean; the atom's test is committed there). Raises
     ValueError when the atom is malformed, its test already passes or collects nothing."""

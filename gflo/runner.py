@@ -372,6 +372,12 @@ class Factory:
                     self.db.execute('UPDATE attempts SET status=? WHERE run_id=? AND number=?',
                                     ('interrupted', run_id, row['attempts']))
         for number in range(row['attempts'] + 1, task['max_attempts'] + 1):
+            if previous and task.get('atom'):
+                from .atoms import missing_fixture
+                fixture = missing_fixture(task, previous)
+                if fixture:
+                    self._state(run_id, 'exhausted', f"Frozen test needs planner review: missing pytest fixture {fixture}")
+                    return self.status(run_id)
             attempt = root / 'attempts' / str(number)
             attempt.mkdir(parents=True, exist_ok=True)
             save(attempt / 'input.json', {'previous': previous, 'candidate': fingerprint(workspace)})
