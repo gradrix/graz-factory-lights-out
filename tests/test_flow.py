@@ -128,6 +128,21 @@ class Flow(unittest.TestCase):
 
 
 
+    def test_trial_wait_uses_lease_identity_and_clears_on_release(self):
+        write(self.flow.FACTORY/'trial/engine/record.json',dict(loop='atoms',gpu_lease='secret-id'))
+        state = self.flow.LEASE/'state.json'
+        write(state,dict(holder=dict(name='skills:job'),waiting=[
+            dict(id='secret-id',phase_since=time.monotonic()-600)]))
+        project, = self.flow.projects()
+        self.assertTrue(project['gpu']['waiting'])
+        self.assertGreaterEqual(project['gpu']['seconds'],600)
+        self.assertEqual(project['gpu']['holder'],'skills:job')
+        self.assertNotIn('secret-id',json.dumps(project))
+        write(state,dict(holder=dict(id='secret-id')))
+        self.assertFalse(self.flow.projects()[0]['gpu']['waiting'])
+        write(state,dict(waiting=[dict(name='trial',id='unrelated')]))
+        self.assertIsNone(self.flow.projects()[0]['gpu'])
+
     def test_trial_progress_and_holdout_without_private_text(self):
         root = self.flow.FACTORY/'trial-1'
         write(root/'engine/record.json',dict(loop='atoms',request='PRIVATE',

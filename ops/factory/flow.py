@@ -476,6 +476,9 @@ def inventory():
 
 def projects():
     """Private evaluation projects only. Return counters and queue metadata, never the oracle or traces verbatim."""
+    state = read_json(LEASE/'state.json',{}) or {}
+    waiting = {w['id']:w for w in state.get('waiting') or [] if w.get('id')}
+    holder = state.get('holder') or {}
     rows = []
     folders = sorted((FACTORY/'projects').glob('*/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
     trials = sorted(FACTORY.glob('*/engine/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
@@ -487,6 +490,15 @@ def projects():
         data = read_json(path,{}) or {}
         if trial and data.get('loop') != 'atoms':
             continue
+        lease_id = data.get('gpu_lease') or read_json(path.parent/'gpu-lease.json',None)
+        job = waiting.get(lease_id) if isinstance(lease_id,str) else None
+        gpu = None
+        if job:
+            since = job.get('phase_since')
+            elapsed = max(0,int(time.monotonic()-since)) if isinstance(since,(int,float)) else None
+            gpu = dict(waiting=True, seconds=elapsed, holder=holder.get('name'))
+        elif lease_id and holder.get('id') == lease_id:
+            gpu = dict(waiting=False, lending=holder.get('idle') is not None)
         ledger = path.parent/'request-budget.json'
         calls = (read_json(ledger,{}) or {}).get('calls',[])
         stages, producers = [], {}
@@ -528,7 +540,7 @@ def projects():
                       'building' if data.get('current')==i else 'waiting')
             stages.append(dict(goal=str(goal)[:350]+('…' if len(str(goal))>350 else ''),status=status,rounds=rounds))
             last = max(last,activity(folder,rounds))
-        rows.append(dict(name=root.name,status=data.get('status','unknown'),stages=stages,roles=roles,
+        rows.append(dict(name=root.name,gpu=gpu,status=data.get('status','unknown'),stages=stages,roles=roles,
                          parent=(data.get('parent') or {}).get('name'),
                          regression=(data.get('regression') or {}).get('passed'),
                          holdout=(data.get('independent') or {}).get('passed'),

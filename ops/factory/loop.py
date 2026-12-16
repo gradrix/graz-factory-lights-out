@@ -15,6 +15,7 @@ verification, outcome). Trial 2026-12-13: 6 of 7 atoms accepted at the first att
 the same goal took 2 hours and stopped.
 """
 import json
+import os
 import re
 from pathlib import Path
 import subprocess
@@ -381,6 +382,9 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         record.save('request', text, loop='atoms')
     elif record.data['request'] != text:
         raise engine.EngineError('the request changed since this run started; start a new run')
+    lease_id = os.environ.get('GPU_LEASE_ID')
+    if lease_id and record.data.get('gpu_lease') != lease_id:
+        record.save('gpu_lease', lease_id)
     if 'base' not in record.data:
         record.save('base', config.get('change_base') or git(repo, 'rev-parse', 'HEAD'))
     coder = record.out / 'coder-config.json'

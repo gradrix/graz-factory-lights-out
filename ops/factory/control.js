@@ -253,7 +253,7 @@ function drawWork(builds){
   for(const node of [current,queue,alerts])node.replaceChildren()
   const lease=data.infra.lease, holder=lease?.holder, waiting=lease?.waiting||[]
   const jobs=waiting.filter(j=>j.name?.startsWith('factory:'))
-  const active=live.flatMap(b=>b.stages.flatMap((s,i)=>s.rounds.flatMap(r=>
+  const active=live.filter(b=>!b.gpu?.waiting).flatMap(b=>b.stages.flatMap((s,i)=>s.rounds.flatMap(r=>
     r.steps.filter(a=>a.status==='running').map(a=>({b,a,key:[b.key,i,r.name,a.id].join('/')})))))
   add(current,'small','FACTORY  /  '+live.length+' active build'+(live.length===1?'':'s'))
   add(current,'h2',active.length?active.length+' running atom'+(active.length===1?'':'s'):'No running atoms detected')
@@ -265,7 +265,7 @@ function drawWork(builds){
     button.onclick=()=>inspectBuild(b.key,key)
   }
   for(const b of live.filter(b=>!active.some(x=>x.b===b))){
-    const phase=b.direct?.status==='trying'?'Pi working · '+b.direct.commands+' shell calls':b.role||b.status
+    const phase=b.gpu?.waiting?b.label:b.direct?.status==='trying'?'Pi working · '+b.direct.commands+' shell calls':b.role||b.status
     add(current,'button',(b.goal||b.title)+' · '+phase+' ↗').onclick=()=>inspectBuild(b.key)
   }
   if(!live.length)add(current,'p',jobs.length?'Factory is waiting for GPU time.':
@@ -285,7 +285,7 @@ function drawWork(builds){
 function drawMonitor(){
   const rail=get('rail'), focus=get('focus'), counts=get('counts')
   const builds=(data.projects||[]).map(p=>({...p,key:'project/'+p.name,title:'Trial · '+p.name,
-    live:!p.finished && ['planning','building','running'].includes(p.status) && data.at-p.updated<300}))
+    live:!p.finished && ['planning','building','running'].includes(p.status) && (!!p.gpu || data.at-p.updated<300)}))
   for(const req of data.requests) for(const run of req.runs){
     builds.push({key:req.issue+'/'+run.id,title:req.issue,goal:req.title,run,stale:run.stale,direct:run.progressive,
       live:!run.finished&&!run.stale,updated:run.updated,finished:run.finished,
@@ -299,7 +299,8 @@ function drawMonitor(){
     b.stale ||= !b.live && !b.finished && ['planning','building','running'].includes(b.status)
     b.problem=b.stale||['failed','failed_holdout','rejected','stopped','error','exhausted'].includes(b.status)
     b.success=['verified','delivered','accepted'].includes(b.status)
-    b.label=b.live?'Active':b.stale?'No recent activity':String(b.status||'Unknown').replaceAll('_',' ')
+    b.label=b.live && b.gpu?.waiting?'Waiting for GPU'+(b.gpu.seconds==null?'':' · '+duration(b.gpu.seconds)):
+      b.live && b.gpu?.lending?'Lending GPU':b.live?'Active':b.stale?'No recent activity':String(b.status||'Unknown').replaceAll('_',' ')
     b.stages.forEach((s,i)=>s.rounds.forEach(r=>r.steps.forEach(a=>{a.key=[b.key,i,r.name,a.id].join('/')})))
   }
   if(view==='home'){
@@ -332,6 +333,12 @@ function drawMonitor(){
   if(!b)return
   const result=get('result')
   result.replaceChildren()
+  if(b.live && b.gpu?.waiting){
+    const card=add(result,'article')
+    add(card,'strong',b.status+' · '+(b.calls||0)+' model calls')
+    add(card,'p',b.gpu.holder?'GPU assigned to '+b.gpu.holder+'. This build is waiting for inference.':'Waiting for the scheduler to assign the GPU.')
+    add(card,'a','View GPU queue →','/gpu')
+  }
   if(b.run){
     const card=add(result,'article')
     add(card,'small',b.title+' · '+new Date(b.run.start*1000).toLocaleString())
