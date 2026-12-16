@@ -29,6 +29,8 @@ def tool_schema(config):
         schema.append(scratchpad.SCHEMA)
     if config.get('atom_context') is True:
         schema.extend(atom_context.TOOLS)
+        if config.get('project_probe') is True:
+            schema.append(scratchpad.PROJECT)
     return schema
 
 
@@ -151,6 +153,7 @@ class AtomWorker(ModelWorker):
         def read(path):
             return tool(Path(workspace).resolve(), task, self.sandbox, 'read', {'path':path})
         guide = ''
+        probes = 'project_probe' in names
         if contextual:
             messages[1]['content'] = atom_context.brief(task, read, attempt, limit)
             guide = ('Find interfaces and callers with symbols, or search literal text. Follow with lines. Check runs the frozen project suite and scope guard. '
@@ -159,15 +162,20 @@ class AtomWorker(ModelWorker):
                 guide += ('Use python to probe assumptions with independent examples against current file snapshots. '
                           'Scratch has only the standard library, no network or installed project dependencies. '
                           'Writes there do not change project files. ')
+            if probes:
+                guide += ('Request project_probe for focused tests or experiments with installed dependencies. '
+                          'Its shell is disposable, offline and limited to declared snapshots. Missing files there '
+                          'do not imply a project defect. Use check to confirm. ')
             if docs:
                 guide += 'Use docs to verify unfamiliar public contracts before relying on examples. '
         tools = ', '.join(names)
+        shell = 'Shell only via project_probe.' if probes else 'No shell.'
         skills = messages[0]["content"]
         scope = dict(write=task['atom']['files'], read=task.get('atom_read', []), inputs=task.get('inputs', []))
         messages[0]['content'] = (
             'You implement one step of a larger Factory build. The controller prepared a private working copy '
             'with the accepted upstream files. Only implement this step. Keep existing APIs and tests working. '
-            f'Use only {tools}. No shell. File paths are relative to the project root. '
+            f'Use only {tools}. {shell} File paths are relative to the project root. '
             'Use read for missing context, edit for one exact match, write for complete files and check '
             'for independent offline verification. Commands shown are for reference only. '
             'The controller accepts changes after verification and passes them to later workers. '
@@ -206,13 +214,17 @@ class AtomWorker(ModelWorker):
                                 result = dict(recorded=True, access_granted=False)
                     elif contextual and event['name'] in ('lines','search','symbols'):
                         result = atom_context.navigate(task, read, event['name'], event['args'])
-                    elif scripts and event['name'] == 'python':
+                    elif (scripts and event['name'] == 'python') or (probes and event['name'] == 'project_probe'):
                         files = {}
                         for path in atom_context.paths(task):
                             row = read(path)
                             if 'text' in row:
                                 files[path] = row['text']
-                        result = scratchpad.execute(event['args'],files)
+                        if event['name'] == 'project_probe':
+                            gpu_turn.step_aside()
+                            result = scratchpad.project(event['args'],files,self.sandbox)
+                        else:
+                            result = scratchpad.execute(event['args'],files)
                     elif docs and event['name'] == 'docs':
                         result = public_docs.lookup(event['args'], cache)
                     else:

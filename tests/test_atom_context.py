@@ -69,6 +69,25 @@ class ContextTest(unittest.TestCase):
         self.assertEqual({fn['function']['name'] for fn in body['tools']},
                          {'lines','symbols','search','request_context','python','read','write','edit','check'})
 
+    def test_project_probe_uses_disposable_declared_files_only(self):
+        sandbox = Mock()
+        def execute(root, argv, **kwargs):
+            self.assertEqual(set(p.name for p in Path(root).iterdir()), {'a','lib','guard'})
+            self.assertEqual(argv,['/bin/sh','-c','cat a'])
+            self.assertEqual(kwargs,dict(readonly=True,timeout=20))
+            return dict(output='probe result',exit_code=0,timed_out=False)
+        sandbox.execute.side_effect = execute
+        worker = AtomWorker(dict(endpoint='http://127.0.0.1',model='fake',atom_context=True,
+                                 project_probe=True,worker='pi' if os.getenv('GFLO_TEST_PI') else 'scoped'), sandbox)
+        call = dict(id='one',type='function',function=dict(name='project_probe',
+                    arguments=json.dumps(dict(script='cat a'))))
+        worker.request = Mock(side_effect=[dict(choices=[dict(message=dict(role='assistant',tool_calls=[call]))]),
+                                           dict(choices=[dict(message=dict(role='assistant',content='done'))])])
+        worker(self.root,self.task,None,1)
+        sandbox.execute.assert_called_once()
+        self.assertFalse(Path(sandbox.execute.call_args.args[0]).exists())
+        self.assertIn('probe result',str(worker.request.call_args.args[1]['messages']))
+
     def test_request_records_evidence_without_expanding_access(self):
         worker = AtomWorker(dict(endpoint='http://127.0.0.1',model='fake',atom_context=True,
                                  worker='pi' if os.getenv('GFLO_TEST_PI') else 'scoped'), Mock())

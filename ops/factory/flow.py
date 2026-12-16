@@ -64,7 +64,7 @@ def mtime(path):
 _MODEL = {}
 
 
-KNOWN_TOOLS = {'symbols','read','write','edit','check','lines','search','python','docs','request_context',
+KNOWN_TOOLS = {'project_probe','symbols','read','write','edit','check','lines','search','python','docs','request_context',
                'run','map','question','finish','list','patch'}
 
 

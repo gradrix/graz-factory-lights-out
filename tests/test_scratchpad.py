@@ -15,6 +15,23 @@ class ScratchpadTests(unittest.TestCase):
                 self.assertIn('error',scratchpad.execute({'code':'pass'},{path:'data'}))
             sandbox.assert_not_called()
 
+    def test_project_probe_rejects_bad_requests(self):
+        with patch.object(scratchpad, 'Sandbox') as sandbox:
+            for args in ({}, {'script':' '}, {'script':'bad\x00'}, {'script':'ls','mount':'/'}):
+                self.assertIn('error',scratchpad.project(args,{},sandbox))
+            for path in ('../etc','/etc/passwd','.git/config'):
+                self.assertIn('error',scratchpad.project(dict(script='ls'),{path:'data'},sandbox))
+            sandbox.execute.assert_not_called()
+
+    @requires_docker
+    def test_project_probe_readonly_shell(self):
+        files = {'tests/test_example.py':'print(42)'}
+        result = scratchpad.project(dict(script='set -e; test ! -e /var/run/docker.sock; '
+            'test ! -e .git; test ! -w tests/test_example.py; python tests/test_example.py'),
+            files,scratchpad.Sandbox())
+        self.assertEqual(result['exit_code'],0,result)
+        self.assertEqual(result['output'].strip(),'42')
+
     def test_cases_are_repeatable(self):
         self.assertEqual(list(cases(1)),list(cases(1)))
         self.assertNotEqual(list(cases(1)),list(cases(0)))

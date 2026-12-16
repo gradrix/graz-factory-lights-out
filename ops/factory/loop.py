@@ -376,6 +376,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
     if coder_config['worker'] == 'pi':
         coder_config.setdefault('atom_context', True)
         coder_config.setdefault('scratch_python', True)
+        coder_config.setdefault('project_probe', True)
     coder_config['factory_role'] = 'coder'
     coder.write_text(json.dumps(coder_config, indent=1) + '\n')
     if config.get('specialists'):
@@ -384,9 +385,10 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
     if coder_config['worker'] == 'pi':
         labels = {'python':'python (offline stdlib on disposable snapshots)', 'docs':'docs (fixed public catalog)'}
         names = [entry['function']['name'] for entry in pi_atom.tool_schema(coder_config)]
+        labels['project_probe'] = 'project_probe (disposable offline shell on declared snapshots with installed dependencies)'
         capabilities = [labels.get(name, name) for name in names]
         instructions += ('\nPi worker tools: ' + ', '.join(capabilities) +
-                         '. Workers have no shell or undeclared file access. Put necessary producer files, '
+                         '. Workers have no host shell or undeclared file access. Put necessary producer files, '
                          'interfaces and examples in read. State which public contract each atom must preserve. '
                          'Use independent examples to verify assumptions shared by code and fixtures.\n')
     if 'plan' not in record.data:

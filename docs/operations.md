@@ -884,8 +884,8 @@ checks, including failed attempts, GPU time and tokens per verified success.
 
 ### Pi worker context
 
-The Factory atom loop enables `atom_context` and `scratch_python` for Pi coders.
-Set either to false in the controller config to disable it. Direct worker and
+The Factory atom loop enables `atom_context`, `scratch_python` and `project_probe` for Pi coders.
+Set any of these to false in the controller config to disable it. Direct worker and
 benchmark configs retain their previous defaults. The initial plan and repair
 rounds receive the same tool inventory as the worker. A local planner can also
 see a bounded list of eligible tracked paths omitted from the source snapshot.
@@ -896,6 +896,11 @@ turn limit and verifier runtime when bound. Use `search` for literal matches and
 Retries rebuild these views from retained edits. Existing task records without
 a source boundary retain their original objective. The scratch Python tool uses
 current snapshots in a separate offline container with no project dependencies.
+On demand, `project_probe` runs a shell script for up to 20 seconds in a
+separate offline sandbox with the bound runtime and dependencies. It sees
+read-only copies of declared files only. Installed commands vary by image.
+Use `request_context` to report missing capabilities to the planner after
+failure. This grants no network or new packages.
 Use `check` to verify in the project environment. A scratch result never counts
 as acceptance. Tool availability is recorded in the scope event in the trajectory.
 

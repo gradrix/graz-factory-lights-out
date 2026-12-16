@@ -1,4 +1,4 @@
-"""One disposable, offline Python calculation. No changes survive the tool call."""
+"""Disposable offline calculations on scoped file snapshots. No changes survive the tool call."""
 from pathlib import Path
 import tempfile
 
@@ -32,12 +32,33 @@ def execute(args, files):
 
 
 def local(args, files):
+    return _run(files, Sandbox(DEFAULT_IMAGE), ['python','-B','-c',args['code']], 10)
+
+
+PROJECT = dict(type='function',function=dict(name='project_probe',
+    description='Run an offline shell script on read-only snapshots of declared files with the prepared project '
+                'dependencies. Use python -m pytest -p no:cacheprovider for focused tests, or node for Node projects. '
+                'Only installed commands work. No internet, credentials or other project files. Use /tmp for scratch. '
+                'Report missing capabilities via request_context. Use check for authoritative verification.',
+    parameters=dict(type='object',properties={'script':dict(type='string')},required=['script'],additionalProperties=False)))
+
+
+def project(args, files, sandbox):
+    """The controller chooses the bound project sandbox. Never mount the live workspace or acceptance."""
+    if (not isinstance(args,dict) or set(args) != {'script'} or not isinstance(args['script'],str)
+            or not args['script'].strip() or len(args['script'].encode()) > 16000 or '\x00' in args['script']):
+        return {'error':'Expected a nonempty shell script up to 16 KB'}
+    return _run(files, sandbox, ['/bin/sh','-c',args['script']], 20)
+
+
+def _run(files, sandbox, command, timeout):
     with tempfile.TemporaryDirectory() as work:
         for name, text in files.items():
             path = Path(name)
+            if path.is_absolute() or '..' in path.parts or '.git' in path.parts or not path.name:
+                return {'error':'Invalid snapshot path'}
             target = Path(work)/path
             target.parent.mkdir(parents=True,exist_ok=True)
             target.write_text(text)
-        result = Sandbox(DEFAULT_IMAGE).execute(work, ['python','-B','-c',args['code']],
-                                                timeout=10,readonly=True)
-    return {k:result[k] for k in ('exit_code','timed_out')} | {'output':result['output'][-4000:]}
+        result = sandbox.execute(work, command, timeout=timeout, readonly=True)
+    return dict(exit_code=result['exit_code'], timed_out=result['timed_out'],output=result['output'][-4000:])
