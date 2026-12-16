@@ -96,3 +96,18 @@ class Pool(unittest.TestCase):
             rows[0]['score'] = .25
             check()
             self.assertEqual(call.call_count, 2)
+
+    def test_workbench_reuses_only_identical_evidence_and_keeps_provisional_labels_local(self):
+        from ops.skilllab import workbench
+        workbench._assessment.cache_clear()
+        rows = [dict(arm='a', task='test', score=1)]
+        with patch.object(workbench.evidence,'assess',return_value=dict(finding='Pilot only')) as assess:
+            workbench.assessment(rows,'a',1)['finding'] = 'Provisional'
+            self.assertEqual(workbench.assessment(rows,'a',1)['finding'], 'Pilot only')
+            self.assertEqual(assess.call_count,1)
+            rows[0]['score'] = .5
+            workbench.assessment(rows,'a',1)
+            workbench.assessment(rows,'a',1,['test'])
+            workbench.assessment(rows,'a',2,['test'])
+            self.assertEqual(assess.call_count,4)
+        workbench._assessment.cache_clear()

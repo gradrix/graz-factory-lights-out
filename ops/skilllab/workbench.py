@@ -1,5 +1,6 @@
 """Private, read-only projection of Lab cells, Studio revisions and Factory reports."""
 import json
+from functools import lru_cache
 from pathlib import Path
 from collections import Counter
 if __package__:
@@ -8,15 +9,29 @@ else:
     import evidence, revisions
 
 
+@lru_cache(maxsize=256)
+def _assessment(serialized):
+    # Cache only the presentation result. Return a fresh object to callers
+    # because provisional rows override the finding.
+    return json.dumps(evidence.assess(*json.loads(serialized)))
+
+
+def assessment(rows, arm, k, expected=None):
+    inputs = json.dumps([rows, arm, k, expected], sort_keys=True, separators=(',', ':'))
+    if len(inputs) > 256000:
+        return evidence.assess(rows, arm, k, expected)
+    return json.loads(_assessment(inputs))
+
+
 def comparison(base, candidate, meta, matched):
     groups = (base['rows'], candidate['rows'])
     k = candidate['k']
     if matched and base['done'] and candidate['done']:
-        return evidence.assess(groups[0]+groups[1], candidate['arm'], k, meta['names'])
+        return assessment(groups[0]+groups[1], candidate['arm'], k, meta['names'])
     # Show historical or partial observations without allowing them to qualify for promotion.
     counts = [Counter(r['task'] for r in group) for group in groups]
     common = {task for task,n in counts[0].items() if n == k == counts[1][task]}
-    result = evidence.assess([r for group in groups for r in group if r['task'] in common], candidate['arm'], k)
+    result = assessment([r for group in groups for r in group if r['task'] in common], candidate['arm'], k)
     result['finding'] = 'Provisional' if matched else 'Unverified inputs'
     return result
 
