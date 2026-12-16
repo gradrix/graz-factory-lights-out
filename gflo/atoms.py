@@ -42,7 +42,7 @@ PROMPT = """{behaviour}
 
 The test file {test_path} (below) specifies this behaviour: it fails now and must pass when you are done. Do not change
 it. Change only these files (create them if they do not exist): {files}. Keep the change small (about {max_lines}
-lines); do not refactor or touch anything else. Run `{targeted}` while you work; finish when it passes.
+lines); do not refactor or touch anything else. Target test command for reference: `{targeted}`. Use the check tool for verification.
 
 --- {test_path} ---
 {test_code}
@@ -193,6 +193,8 @@ def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
             'review_required': False,
             'atom_read': atom.get('read', []),
             'atom': {key: atom[key] for key in ('id', 'test_path', 'files', 'max_lines')}}
+    if atom.get('handoff'):
+        task['handoff'] = atom['handoff']
     (out / 'task.json').write_text(json.dumps(task, indent=1) + '\n')
     return {'task': str(out / 'task.json'), 'tests': len(outcomes), 'atom_tests': len(mine),
             'failing_on_base': sum(o == 'failed' for k, o in outcomes.items() if k not in mine), 'base_seconds': round(seconds)}

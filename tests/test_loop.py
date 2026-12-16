@@ -112,6 +112,19 @@ class LoopTests(unittest.TestCase):
         return loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
                         run_steps=queue, client_for=lambda role, local: final, plan=planner)
 
+    def test_handoffs_limit_context_to_interfaces(self):
+        plan = [dict(id=name, behaviour='contract '+name, files=[name], test_code='private test')
+                for name in ('api','other','handler','client')]
+        plan[2]['read'] = ['api']
+        plan[3]['read'] = ['handler']
+        steps = loop.handoffs(plan,[{'criterion':'works'}])
+        brief = steps[2]['handoff']
+        self.assertEqual(brief['position'],3)
+        self.assertEqual(brief['upstream'],[dict(id='api', contract='contract api')])
+        self.assertEqual(brief['consumers'],[dict(id='client', contract='contract client')])
+        self.assertNotIn('private test',str(brief))
+        self.assertNotIn('handoff',plan[2])
+
     def test_independent_probe_failure_replans_before_qa(self):
         from unittest.mock import Mock, patch
         designer = Mock()

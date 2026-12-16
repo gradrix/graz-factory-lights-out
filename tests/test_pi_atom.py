@@ -59,7 +59,12 @@ class AtomSession(unittest.TestCase):
             worker.request = Mock(side_effect=[reply(i,*c) for i,c in enumerate(calls)] +
                                   [{'choices':[{'message':{'role':'assistant','content':'done'}}]}])
             task = dict(atom=dict(files=['a','link'], test_path='test'), objective='make a', checks=[], max_turns=5)
+            task['handoff'] = dict(position=2, total=3, consumers=['ui'])
             result = worker(root,task,None,1)
+            prompt = worker.request.call_args.args[1]['messages']
+            self.assertIn('Your step:',prompt[1]['content'])
+            self.assertIn('consumers',prompt[1]['content'])
+            self.assertIn('No shell',prompt[0]['content'])
             self.assertEqual(result['summary'],'done')
             self.assertFalse((Path(d)/'outside').exists())
             self.assertEqual((root/'a').read_text(),'ok')

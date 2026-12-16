@@ -37,6 +37,9 @@ def specialists(config, registry, client_for, record, text):
             'Write an executable standard-library Python script with top-level assertions for the stated '
             'public behavior including edge cases. No implementation access. Working directory /workspace '
             'is read-only. Use tempfile for data. No network. Use sys.executable for subprocesses. '
+            'The controller runs your script once per candidate in a fresh Docker sandbox with the '
+            'repo root on sys.path. A failing assertion triggers repairs, so only check explicit requirements. '
+            'You have no tools and do not implement the application. Keep the script compact. '
             'Do not assume undocumented names, messages, formatting or interfaces. If the interface is '
             'unspecified return {"probe":""}.', text, check_probe, 'integration design')
         record.save('test_design', dict(model=local['model'], probe=answer['probe']))

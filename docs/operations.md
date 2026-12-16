@@ -850,3 +850,23 @@ A delivered verdict alone is insufficient. Require a passing independent report.
 The CSV fixture checks UTC boundaries, quoted fields, decimal rounding, errors and
 preserving existing output. The service fixture checks the WSGI contract, input
 validation, replay, independent state and concurrent reservations.
+
+### Compact context and temporary computation
+
+Factory specialists pass bounded acceptance criteria and summaries of connected
+steps to the assigned Pi coder. They do not forward other workers' full tests,
+the independent probe, credentials or conversations. The controller checks hashes
+on actual input files. Only check can request acceptance.
+
+Set `scratch_python` to true in a trusted coder config to expose the python tool.
+Each call runs for at most ten seconds in an offline, read-only Docker workspace
+containing plain text copies of declared files. Only temporary storage is writable.
+No changes persist. The controller returns the last 4,000 output characters.
+The tool does not authorize host shell access or dependency installation.
+
+To measure small noncoding tasks on the rig, use
+`~/.local/bin/gpu-lease run --class factory --name factory:tool-trial -- python3 ops/factory/tool_trial.py ~/factory/local.json ~/factory/tools-new.jsonl`.
+Use a fresh output file. For each task and seed, compare inline versus inline with
+Python versus file-backed Python at high effort. Compare low, high and xhigh only
+within the file-backed arm. Report accuracy, token costs and time separately.
+This is a screening study. It cannot establish the best coding or QA setting.

@@ -1,0 +1,37 @@
+import unittest
+from unittest.mock import patch
+
+from gflo import scratchpad
+from ops.factory.tool_trial import cases
+from docker_support import requires_docker
+
+
+class ScratchpadTests(unittest.TestCase):
+    def test_bad_arguments_never_launch(self):
+        with patch.object(scratchpad, 'Sandbox') as sandbox:
+            for args in ({}, {'code':'x','path':'x'}, {'code':'x'*16001}):
+                self.assertIn('error',scratchpad.execute(args,{}))
+            for path in ('../etc','/etc/passwd','.git/config'):
+                self.assertIn('error',scratchpad.execute({'code':'pass'},{path:'data'}))
+            sandbox.assert_not_called()
+
+    def test_cases_are_repeatable(self):
+        self.assertEqual(list(cases(1)),list(cases(1)))
+        self.assertNotEqual(list(cases(1)),list(cases(0)))
+
+    @requires_docker
+    def test_calculation_is_disposable(self):
+        files = {'data.csv':'1,2,3'}
+        result = scratchpad.execute(dict(code="""from pathlib import Path
+assert not Path('/workspace/.git').exists()
+assert not Path('/var/run/docker.sock').exists()
+assert not Path('/tmp/tool-check').exists()
+Path('/tmp/tool-check').write_text('abc')
+print(sum(map(int,Path('data.csv').read_text().split(','))))
+"""),files)
+        self.assertEqual(result['output'].strip(),'6')
+        self.assertEqual(result['exit_code'],0)
+        denied = scratchpad.execute(dict(code="open('data.csv','w')"),files)
+        self.assertNotEqual(denied['exit_code'],0)
+        check = scratchpad.execute(dict(code="from pathlib import Path; assert not Path('/tmp/tool-check').exists()"),{})
+        self.assertEqual(check['exit_code'],0)
