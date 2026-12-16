@@ -69,10 +69,10 @@ unchanged. Answer the same JSON object, "acceptance" unchanged."""
 
 FINAL = CONTRACT + "\n\n" + """You check a finished change against the request it was built for. You get the request, its acceptance
 criteria and the full patch (file by file; "omitted_files" names files too large to show). Every atom's test and the
-whole suite passed. Answer with one JSON object: {"criteria": [{"id": the supplied id, "criterion": the exact supplied
-text, "met": true or false, "evidence": file and line in the patch, or why it is missing, at most two sentences}],
+whole suite passed. Answer with one JSON object: {"criteria": [{"id": the supplied id,
+"met": true or false, "evidence": file and line in the patch, or why it is missing, at most two sentences}],
 "decision": "accept" when every criterion is met, else "reject", "summary": two sentences for the owner}. One result for
-every supplied id. Criteria that need systems absent here (live data, a deployed address) are judged by the code that
+every supplied id. Use IDs only. The controller attaches the original criterion text. Criteria that need systems absent here (live data, a deployed address) are judged by the code that
 implements them, naming what to check after merging. A criterion that depends only on omitted files is not met."""
 
 
@@ -273,6 +273,16 @@ def git(repo, *args):
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def validate_local_review(answer, criteria):
+    """Attach the frozen text by ID. Conflicting text, duplicate IDs and missing evidence still fail."""
+    expected = {item['id']:item['criterion'] for item in criteria}
+    if isinstance(answer,dict) and isinstance(answer.get('criteria'),list):
+        for result in answer['criteria']:
+            if isinstance(result,dict) and isinstance(result.get('id'),str) and result['id'] in expected:
+                result.setdefault('criterion',expected[result['id']])
+    return engine.check_final(answer,criteria)
+
+
 def checks_of(state, run):
     """The last attempt's acceptance output for RUN under the queue's STATE (its failing tests), or ''. The progress log
     alone shows only model turns (control-plane#1 2026-12-13: the planner got "model turn 20/20" as the evidence)."""
@@ -454,7 +464,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                 patch, omitted = engine.patch_view(work, record.data['base'], engine.PATCH_LIMIT)
                 answer = engine.ask_json(client, local, FINAL, json.dumps(
                     {'request': text, 'acceptance': criteria, 'patch': patch, 'omitted_files': omitted, 'integration_test': probe}),
-                    lambda a: engine.check_final(a, criteria), 'final acceptance')
+                    lambda a: validate_local_review(a, criteria), 'final acceptance')
                 final = dict(answer, commit=head)
                 record.save('final', final)
             if final['decision'] == 'accept':

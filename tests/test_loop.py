@@ -248,6 +248,16 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(record['status'], 'delivered')
         self.assertIn('already used', self.prompts[2][0])
 
+    def test_local_review_binds_ids_without_retyping_criteria(self):
+        criteria = [dict(id='A1',criterion='Preserve Unicode “ß” and exact whitespace')]
+        item = dict(id='A1',met=True,evidence='parser.py:10')
+        answer = dict(decision='accept',criteria=[item.copy()])
+        self.assertIsNone(loop.validate_local_review(answer,criteria))
+        self.assertEqual(answer['criteria'][0]['criterion'],criteria[0]['criterion'])
+        for bad in ([item,item], [], [dict(item,id='A2')], [dict(item,id=[])],
+                    [dict(item,evidence=' ')], [dict(item,met=False)], [dict(item,criterion='other')]):
+            self.assertTrue(loop.validate_local_review(dict(answer,criteria=bad),criteria))
+
     def test_unmet_criteria_are_revised_and_the_loop_stops_after_its_revisions(self):
         final = FakeFinal('reject', 'reject', 'reject')
         record = self.run_loop([plan('alpha'), plan('beta'), plan('gamma')], FakeQueue(), final)

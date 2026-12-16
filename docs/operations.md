@@ -1145,7 +1145,8 @@ It requires the private local model config and prepared environment binding
 at ~/factory/pi-local34.json and ~/factory/task71.json. The hourly crontab
 entry marked gflo-study checks completed local comparisons. Only a full trio
 of solo, skill and Factory results on the same base with both checks and
-usage reported can trigger a review. Failed checks count as evidence.
+usage reported can trigger a review. A recorded terminal error or stop also
+counts as an outcome, with any absent check left explicitly unscored.
 A single locked batch job runs only for a new aggregate snapshot, at most
 once per six hours. The review and prototype share 24 local model calls and
 a 900-second request budget. No model-selected host commands or live changes.

@@ -16,6 +16,7 @@ FIELDS = ('evidence','observation','uncertainty','hypothesis','experiment','succ
 SYSTEM = """You lead a small local engineering lab. Examine the measured trials below and choose ONE
 uncertainty worth investigating. Try to falsify your own hypothesis. Consider whether a simpler solution
 wins, task ambiguity, codebase navigation, context pressure, integration, recovery, tools or infrastructure.
+A stopped or error status without checks is a delivery failure, not a scored solution.
 Separate differences in test design from model failures. Never claim causality from one sample.
 Focus on new_results. Choose a useful, concrete offline experiment or prototype a general improvement to GFLO that can be tested
 on this checkout with Python, pytest and stdlib. No network, external systems, deployments or new privileges.
@@ -67,8 +68,9 @@ def matched(rows):
     for prefix in {name.rpartition('-')[0] for name in rows}:
         names = [prefix+'-'+arm for arm in ('solo','skill','factory')]
         triple = [rows.get(name,{}) for name in names]
-        if not all(row.get('base') and not row.get('missing') and
-                   type(row.get('independent')) is bool and type(row.get('regression')) is bool
+        if not all(isinstance(row.get('base'),str) and row['base'] and not row.get('missing')
+                   and (row.get('status') in ('error','stopped') or
+                        (type(row.get('independent')) is bool and type(row.get('regression')) is bool))
                    for row in triple):
             continue
         if len({r['base'] for r in triple})==1:
@@ -97,7 +99,12 @@ def pending(root, data):
     if (job/'started.json').exists():
         return False
     # Bound unattended development even if many results arrive in a burst.
-    return not any(time.time()-p.stat().st_mtime < 6*3600 for p in root.glob('*/started.json'))
+    # Removing an old result is not new evidence.
+    prior = sorted(root.glob('*/started.json'),key=lambda p:p.stat().st_mtime)
+    if prior and time.time()-prior[-1].stat().st_mtime < 6*3600:
+        return False
+    known = {name:value for p in prior for name,value in read(p).items()}
+    return any(name not in known or known[name]!=value for name,value in data.items())
 
 
 def run(args, data):
