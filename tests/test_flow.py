@@ -28,6 +28,17 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_pool_summarizes_only_known_hosts_and_kinds(self):
+        root = self.home/'factory/cpu-pool'
+        write(root/'nodes.json', {'rig':dict(slots=3,kinds=['python','secret']),
+                                   'azure-vm':dict(slots=2,kinds=['index'])})
+        write(root/'history.jsonl', dict(host='rig',kind='python',at=self.now,ok=True,body='private'))
+        result = self.flow.cpu_pool(self.now)
+        self.assertEqual(result[0]['counts'], {'python':1})
+        self.assertFalse(result[1]['ready'])
+        self.assertNotIn('private', str(result))
+        self.assertNotIn('secret', str(result))
+
     def test_cpu_aggregates_stale_missing_and_fallback(self):
         started = int(self.now)-800
         folder = self.home/'factory/cpu-checks'/f'{started}-2'

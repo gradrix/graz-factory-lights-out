@@ -11,6 +11,7 @@ loop's own log for the issue. Beside it the rig: GPU, model router, disk, who ho
 services and the benchmark queue. It never reads secrets: no run login, no runtime env values, only aggregate model, role and usage data from request budgets. Bound to the mesh address only: issue titles of private repositories are shown.
 """
 import argparse
+import fcntl
 import html
 import json
 import os
@@ -496,9 +497,44 @@ def cpu_check(now):
     return result
 
 
+def cpu_pool(now):
+    root = FACTORY/'cpu-pool'
+    config = read_json(root/'nodes.json', {})
+    if not isinstance(config, dict):
+        return []
+    history = jsonl(root/'history.jsonl', tail=200)
+    rows = []
+    for host in ('rig','acer','azure-vm'):
+        node = config.get(host)
+        if not isinstance(node, dict) or type(node.get('slots')) is not int:
+            continue
+        status = read_json(root/(host+'.json'), {})
+        stamp = status.get('at') if isinstance(status, dict) else None
+        ready = host == 'rig' or (isinstance(stamp, (float,int)) and 0 <= now-stamp < 60
+                                  and (root/(host+'.sock')).is_socket())
+        if ready and host != 'rig' and (not isinstance(status.get('free_mb'), int) or status['free_mb'] < 1600):
+            ready = False
+        active = 0
+        for i in range(min(node['slots'], 64)):
+            try:
+                with (root/f'{host}.{i}.slot').open() as slot:
+                    fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                active += 1
+            except OSError:
+                pass
+        kinds = [k for k in ('index','python','comparison') if k in (node.get('kinds') or [])]
+        jobs = [r for r in history if isinstance(r,dict) and r.get('host') == host and r.get('kind') in kinds
+                and isinstance(r.get('at'), (float,int)) and 0 <= now-r['at'] <= 86400]
+        rows.append(dict(host=host, ready=ready, active=active, slots=node['slots'],
+                         kinds=kinds, counts={k:sum(r['kind']==k for r in jobs) for k in kinds},
+                         errors=sum(r.get('ok') is False for r in jobs)))
+    return rows
+
+
 def collect(now=None):
     now = now or time.time()
-    return {'at': now, 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': infra(now)}
+    return {'at': now, 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': infra(now)}
 
 
 # ---------------------------------------------------------------- page

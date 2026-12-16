@@ -28,6 +28,26 @@ get('copy').onclick=async () => {
     feedback.textContent='Copied. Choose “'+(rollback?'Something changed or built':get('kind').value)+'” in Forgejo.'
   } catch { feedback.textContent=body }
 }
+function drawPool(nodes) {
+  const panel=get('pool')
+  panel.replaceChildren()
+  panel.hidden=!nodes?.length
+  if (panel.hidden) return
+  const head=add(panel,'div')
+  head.className='row'
+  add(head,'h2','CPU workers')
+  add(head,'small','Active slots · last 200 jobs within 24 hours')
+  const row=add(panel,'div')
+  row.className='row'
+  for(const node of nodes){
+    const card=add(row,'article')
+    card.className=node.ready?(node.active?'running':'passed'):'stale'
+    const title={'rig':'Rig','acer':'Acer','azure-vm':'Azure VM'}[node.host]
+    add(card,'b',title+' · '+(node.ready?node.active+' / '+node.slots+' active':'Unavailable'))
+    add(card,'div',node.kinds.map(k=>({index:'Index',python:'Python',comparison:'Skills'})[k]+' '+node.counts[k]).join(' · '))
+    if(node.errors) add(card,'small','Execution or transport errors · '+node.errors)
+  }
+}
 function drawCpu(check) {
   const panel=get('cpu')
   panel.replaceChildren()
@@ -56,6 +76,7 @@ function draw() {
   get('atoms').hidden=!monitor
   get('page').textContent=monitor?'Atom monitor':'Control desk'
   drawCpu(data.cpu_check)
+  drawPool(data.pool)
   if (monitor) drawMonitor()
   const experimental=get('experiments').checked
   const apps=data.inventory.filter(a=>a.experiment===experimental)

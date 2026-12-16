@@ -21,8 +21,10 @@ from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab  # noqa: E402
+from compare_pool import comparisons
 
 LAB = Path(os.environ.get('SKILLS_LAB', Path.home() / 'skills-lab'))
 LEASE = Path(os.environ.get('GPU_LEASE_DIR', Path.home() / '.local' / 'state' / 'gpu-lease'))
@@ -113,12 +115,14 @@ def experiments(all_cells):
         rows = [r for c in group for r in c['rows']]
         arms = sorted({c['arm'] for c in group if c['arm'] != 'none'})
         name = Path(tasks_file or '?').stem
+        baseline = any(c['arm'] == 'none' for c in group)
+        results = comparisons(lab, rows, arms + (['none'] if baseline else []))
         out.append({'name': name, 'model': model, 'cells': [c['cell'] for c in group],
                     'tasks': len({r['task'] for r in rows}), 'trials': len(rows),
                     'base': next(({'trials': len(c['rows'])} for c in group if c['arm'] == 'none'), None),
                     'noise': lab.noise_floor(rows, 'none'), 'live': any(c.get('live') for c in group),
-                    'headroom': lab.compare(rows, 'none').get('headroom') if any(c['arm'] == 'none' for c in group) else None,
-                    'arms': [lab.compare(rows, arm) for arm in arms]})
+                    'headroom': results[-1].get('headroom') if baseline else None,
+                    'arms': results[:len(arms)]})
     return out
 
 

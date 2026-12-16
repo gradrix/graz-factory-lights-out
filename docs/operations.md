@@ -1047,3 +1047,30 @@ controller has at least five CPUs, one-minute load below half its CPU count
 and at least 12 GiB available. These are conservative starting thresholds.
 Set GFLO_CPU_PLACEMENT to local or distributed to override placement.
 Explicit make targets default to distributed execution.
+
+### CPU pool for Factory tools and Skills Lab reports
+
+Run `ops/controller/cpu_pool.sh install` on Acer from a verified commit.
+It installs gflo-cpu-pool.service in the user manager and opens private
+reverse SSH Unix sockets on the rig. The SSH destinations are the rig and
+azure-vm. Both CPU hosts need the pinned Factory Python image. Acer needs
+socat. The worker code directory contains only the installed helper modules.
+Each request gets an offline container. The bootstrap stages files into
+temporary storage and drops privileges before running any supplied Python.
+The repository, credentials and Docker socket are never mounted.
+
+The rig owns ~/factory/cpu-pool/nodes.json. Per host, slots control admitted
+work and kinds lists python (scoped scratch tool), index (tracked source
+graph), and comparison (Skills Lab display batches). The installer preserves
+existing configuration. Add comparison to existing nodes on upgrade.
+Stop gflo-cpu-pool.service to withdraw remote capacity. Removing nodes.json
+returns calls directly to the original local path. Local execution is also
+the overflow path if all slots are occupied. Model calls, final verification,
+Harbor cells, benchmark judgments and publishing remain on their original hosts.
+
+Placement uses the median of recent successful timings, compressed request
+size, available slots, host load and free memory. Errors in transport or
+decoding cool down that host for the capability and retry locally. A valid
+nonzero Python exit is returned to the worker. /control shows slot use and
+recent dispatches, including probes. No request bodies are stored in the
+pool ledger. The CPU verification command above retains its own shard planner.

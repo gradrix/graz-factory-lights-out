@@ -11,14 +11,14 @@ case ${1:-run} in
     mkdir -p "$base" "$HOME/.config/systemd/user"
     for host in acer azure-vm; do
       if [[ $host == acer ]]; then unpack=(bash -c); else unpack=(ssh "${opts[@]}" azure-vm); fi
-      git archive HEAD gflo/{__init__,cpu_pool,cpu_worker,code_graph}.py gflo/recipes/repo_map.py ops/factory/cpu_worker.sh |
-        "${unpack[@]}" 'set -e; mkdir -p ~/.local/share/gflo-pool; cd ~/.local/share/gflo-pool; tar xf -; cp ops/factory/cpu_worker.sh ./worker; docker image inspect sha256:fb1118f126b507965df3c46fdfc52312dfd5262e7b6652ef510bd9298f69a6bc >/dev/null'
+      git archive HEAD gflo/{__init__,cpu_pool,cpu_worker,code_graph}.py gflo/recipes/repo_map.py ops/factory/cpu_worker.sh ops/skilllab/lab.py |
+        "${unpack[@]}" 'set -e; mkdir -p ~/.local/share/gflo-pool; cd ~/.local/share/gflo-pool; tar xf -; cp ops/skilllab/lab.py gflo/_bench.py; cp ops/factory/cpu_worker.sh ./worker; docker image inspect sha256:fb1118f126b507965df3c46fdfc52312dfd5262e7b6652ef510bd9298f69a6bc >/dev/null'
     done
     git show HEAD:ops/controller/cpu_pool.sh >"$base/pool.new"
     chmod 700 "$base/pool.new"
     mv "$base/pool.new" "$base/pool"
     ssh "${opts[@]}" "$rig" "mkdir -p -m 700 $remote; cd $remote; if [ ! -e nodes.json ];then cat > nodes.json;fi" <<'JSON'
-{"rig":{"slots":3,"kinds":["index","python"]},"acer":{"slots":2,"kinds":["index","python"]},"azure-vm":{"slots":3,"kinds":["index","python"]}}
+{"rig":{"slots":3,"kinds":["index","python","comparison"]},"acer":{"slots":2,"kinds":["index","python","comparison"]},"azure-vm":{"slots":3,"kinds":["index","python","comparison"]}}
 JSON
     cat >"$HOME/.config/systemd/user/gflo-cpu-pool.service" <<'UNIT'
 [Unit]

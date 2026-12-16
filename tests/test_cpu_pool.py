@@ -77,3 +77,22 @@ class Pool(unittest.TestCase):
         self.assertLess(estimate(1000),estimate(1000,1))
         self.assertLess(estimate(1000),estimate(3000000))
         self.assertLess(estimate(1000),estimate(1000,seconds=4))
+
+    def test_comparisons_match_local_and_refresh_only_changed_arms(self):
+        from ops.skilllab import compare_pool, lab
+        rows = [dict(arm=a,task='t',score=1,skill_opened=False,exception='secret')
+                for a in ('none','a','b')]
+        arms = ['a','b']
+        compare_pool.CACHE.clear()
+        with patch.object(pool,'dispatch',side_effect=lambda kind,payload,local,decode: decode(local())) as call:
+            def check():
+                self.assertEqual(compare_pool.comparisons(lab,rows,arms),
+                                 [lab.compare(rows,a) for a in arms])
+            check()
+            self.assertNotIn('secret', str(call.call_args.args[1]))
+            rows[1]['score'] = .5
+            check()
+            self.assertEqual(call.call_count, 1)
+            rows[0]['score'] = .25
+            check()
+            self.assertEqual(call.call_count, 2)

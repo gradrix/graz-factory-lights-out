@@ -22,7 +22,7 @@ def run():
     if not 0 < size <= cpu_pool.LIMIT:
         raise ValueError('invalid frame')
     task = cpu_pool.unpack(sys.stdin.buffer.read(size))
-    files = task['files']
+    files = task.get('files', {})
     # Root owns the disposable workspace. Drop all identity-changing privileges
     # permanently before processing Python or importing project code.
     if task['kind'] == 'python':
@@ -36,6 +36,14 @@ def run():
         for node in result.values():
             for field in ('docs', 'refs'):
                 node[field] = sorted(node[field])
+    elif task['kind'] == 'comparison':
+        import hashlib
+        from . import _bench
+        if hashlib.sha256(Path(_bench.__file__).read_bytes()).hexdigest() != task['digest']:
+            raise ValueError('comparison version mismatch')
+        groups = task['groups']
+        result = {a: _bench.compare(groups['none'] + (groups[a] if a != 'none' else []), a)
+                  for a in task['arms']}
     elif task['kind'] == 'python':
         with tempfile.TemporaryFile() as output:
             try:

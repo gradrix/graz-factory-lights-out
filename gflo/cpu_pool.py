@@ -10,7 +10,7 @@ import time
 import zlib
 
 ROOT = Path.home() / 'factory' / 'cpu-pool'
-KINDS = ('python', 'index')
+KINDS = ('python', 'index', 'comparison')
 HOSTS = ('rig', 'acer', 'azure-vm')
 LIMIT = 32 * 1024 * 1024
 
