@@ -9,7 +9,7 @@ def profile(config):
     root = Path(__file__).resolve().parents[2]
     config = dict(config, worker=config.get('worker', 'pi'), sampling=config.get('sampling', {}))
     settings = {k:config.get(k) for k in ('model','worker','reasoning','max_tokens','thinking_budget',
-                                         'sampling','image','navigation','skill_adapter')}
+                                         'sampling','image','navigation','skill_adapter','public_docs')}
     return evidence.digest([settings, evidence.tree(root/'gflo'), evidence.tree(root/'ops/factory')])
 
 

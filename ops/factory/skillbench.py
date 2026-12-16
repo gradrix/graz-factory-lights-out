@@ -12,6 +12,8 @@ def benchmark(out, coder, skill, repeats=3, run_queue=None, split="search"):
     config = json.loads(Path(coder).read_text())
     config.setdefault('worker', 'pi')
     evidence.local_only(config)
+    if config.get('public_docs'):
+        raise ValueError('Live references are incompatible with frozen skill comparisons')
     config.pop('skill_file', None)
     config.pop('skill_evidence', None)
     if not (skill/'SKILL.md').is_file() or config['model'].startswith('codex:'):

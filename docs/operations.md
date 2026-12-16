@@ -795,3 +795,11 @@ brokers model calls, enforces file scope, and invokes the independent verifier. 
 records the image ID on first contact. The control desk shows observed worker runtimes.
 Coder skills come from role_skills.coder or confirmed skill_evidence. No optional skill is
 selected by default. Keep replay directories separate from historical host Pi measurements.
+
+Set `"public_docs": true` in the trusted Factory configuration to add the docs tool.
+It retrieves up to three named references per attempt via a separate gflo-webtool
+container in the research zone. Python standard library module names and the curated
+entries in `gflo/public_docs.py` map to fixed public HTTPS pages. The local search
+string, task and workspace stay on the controller. No arbitrary URL, browsing session,
+private service, package installation or write access is granted. Pages are untrusted
+and can change. Omit this option for offline replays and frozen skill comparisons.

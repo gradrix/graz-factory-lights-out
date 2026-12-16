@@ -10,6 +10,28 @@ from gflo.pi_atom import AtomWorker
 
 
 class AtomSession(unittest.TestCase):
+    def test_public_reference_never_sends_search_or_custom_urls(self):
+        from unittest.mock import patch
+        from gflo.public_docs import lookup
+        cache = {}
+        with patch('gflo.public_docs.subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, 'private term here')
+            for ref in ('http://localhost/', 'python.json?private', 'file:///etc/passwd'):
+                self.assertIn('error', lookup(dict(reference=ref, find=''), cache))
+            run.assert_not_called()
+            for word in ('private term', 'here'):
+                result = lookup(dict(reference='python.json', find=word), cache)
+                self.assertIn(word, result['untrusted_text'])
+            run.assert_called_once()
+            cmd = run.call_args.args[0]
+            self.assertIn('--network=gflo-research', cmd)
+            self.assertIn('https://docs.python.org/3/library/json.html', cmd)
+            self.assertNotIn('private', str(cmd))
+            for ref in ('python.os', 'python.csv', 'python.io'):
+                result = lookup(dict(reference=ref, find=''), cache)
+            self.assertIn('error', result)
+            self.assertEqual(run.call_count, 3)
+
     def test_no_host_access_or_network(self):
         from gflo.pi_atom import container
         cmd = container('test', 'sha256:example')
@@ -148,3 +170,24 @@ class AtomSession(unittest.TestCase):
             row = next(worker_runs(Path(d),read))
             self.assertEqual(row['completed'],2)
             self.assertNotIn('private',row)
+
+@unittest.skipUnless(os.getenv('GFLO_TEST_PUBLIC_DOCS'), 'needs Pi image and research zone')
+class DocsBridge(unittest.TestCase):
+    def test_real_public_reference_through_pi(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)/'workspace'
+            root.mkdir()
+            worker = AtomWorker(dict(endpoint='http://127.0.0.1', model='fake', worker='pi',
+                                     public_docs=True), Mock())
+            call = dict(id='one', type='function', function=dict(name='docs', arguments=json.dumps(
+                dict(reference='python.datetime', find='timedelta'))))
+            worker.request = Mock(side_effect=[
+                dict(choices=[dict(message=dict(role='assistant', tool_calls=[call]))]),
+                dict(choices=[dict(message=dict(role='assistant', content='done'))])])
+            task = dict(atom=dict(files=['a'], test_path='test'), objective='Check duration support',
+                        checks=[], max_turns=3)
+            worker(root,task,None,1)
+            body = worker.request.call_args.args[1]
+            self.assertIn('docs', [t['function']['name'] for t in body['tools']])
+            result = json.loads(next(m['content'] for m in body['messages'] if m['role']=='tool'))
+            self.assertIn('timedelta', result['untrusted_text'].lower())
