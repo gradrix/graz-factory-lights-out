@@ -82,3 +82,9 @@ class ContextTest(unittest.TestCase):
         self.assertNotIn('private',atom_context.paths(self.task))
         self.assertNotIn('secret',str(result))
         self.assertIn('error',atom_context.context_request(dict(need='x',evidence='')))
+
+    def test_long_context_report_is_preserved_without_retry(self):
+        report = dict(need='conflicting public contracts ' * 24, evidence='trace and assertions ' * 60)
+        self.assertEqual(atom_context.context_request(report), dict(request_context=report))
+        for bad in (dict(report, grant=True), dict(report, evidence=42), dict(report, need='  ')):
+            self.assertIn('error', atom_context.context_request(bad))

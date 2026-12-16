@@ -25,8 +25,8 @@ TOOLS = [
 
 def context_request(args):
     if (not isinstance(args,dict) or set(args) != {'need','evidence'}
-            or not all(isinstance(v,str) and v.strip() and len(v)<=500 for v in args.values())):
-        return dict(error='Expected need and evidence, each 1 to 500 characters')
+            or not all(isinstance(v,str) and v.strip() for v in args.values())):
+        return dict(error='Expected nonempty strings for need and evidence')
     return dict(request_context=args)
 
 

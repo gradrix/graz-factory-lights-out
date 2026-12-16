@@ -39,6 +39,10 @@ choice open, accept equivalent solutions backed by evidence. Do not invent extra
 
 GOAL = "\n\n" + CONTRACT + """
 
+Test public behavior. Avoid assertions about source layout or implementation techniques unless explicitly required.
+When checking dependency restrictions, distinguish local project modules from third-party packages. Ensure that
+each test can still pass when later milestones extend the implementation without breaking the public contract.
+
 Also answer "acceptance": the request's acceptance criteria as a nonempty list of short, checkable statements (what the owner will
 check; your atoms together should make them true). When the app has an entry point a user runs, let the last atom's
 test exercise the request through it the way its user would. Use only packages the project already declares, else the
