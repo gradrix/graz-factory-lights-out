@@ -185,7 +185,7 @@ def inline(repo, atom):
     return ''.join(parts)
 
 
-def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
+def build(repo, atom, out, sandbox, *, speculative=False, pytest_args='tests', env=()):
     """Write OUT/task.json and OUT/acceptance for ATOM on REPO (clean; the atom's test is committed there). Raises
     ValueError when the atom is malformed, its test already passes or collects nothing."""
     repo, out = Path(repo).resolve(), Path(out).resolve()
@@ -204,7 +204,8 @@ def build(repo, atom, out, sandbox, *, pytest_args='tests', env=()):
         (repo / path).write_text(content if content.endswith('\n') else content + '\n')
     specification = [atom['test_path'], *atom.get('update_tests', {})]
     try:
-        gpu_turn.step_aside()  # the tests run on the CPU
+        if not speculative:  # background preparation must not yield the active coder's GPU
+            gpu_turn.step_aside()
         red = red_run(repo, sandbox, [*prefix, *PYTEST, atom['test_path']])
         if red['exit_code'] == 0:
             raise ValueError(f'{atom["id"]}: its test passes before any change, so it specifies nothing new')

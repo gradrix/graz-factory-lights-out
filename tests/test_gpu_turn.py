@@ -342,7 +342,7 @@ class CpuPhases(unittest.TestCase):
     def test_commands_checks_acceptance_and_the_base_suite_mark_idle_first(self):
         for path, call in (('gflo/worker.py', "self.sandbox.execute(workspace, ['sh', '-lc', args['command']]"),
                            ('gflo/worker.py', 'self.sandbox.verify(workspace, task'),
-                           ('gflo/runner.py', 'verdict = self.verifier('),
+                           ('gflo/runner.py', 'verdict = self._verify('),
                            ('gflo/taskinit.py', 'outcomes, seconds = base_outcomes(')):
             self.assertIn('gpu_turn.step_aside()', self.before(path, call), f'{path}: {call}')
 

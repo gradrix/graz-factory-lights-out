@@ -82,6 +82,9 @@ def git(repo, *args, **kwargs):
 class Factory:
     def __init__(self, state, worker, verifier, cleanup=None, reviewer=None, environment=None, bind_environment=None):
         self.state = Path(state).resolve()
+        self.fresh_parallel = False
+        self._fresh_id = None
+        self.preview_dir = None
         self.state.mkdir(parents=True, exist_ok=True)
         self.worker = worker
         self.verifier = verifier
@@ -108,14 +111,18 @@ class Factory:
     def locked(self):
         with (self.state / 'runner.lock').open('a') as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = fcntl.LOCK_SH if self.fresh_parallel else fcntl.LOCK_EX
+                fcntl.flock(lock, mode | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError('Another factory run is active in this state directory') from None
             yield
 
     def create(self, task_file):
         with self.locked():
-            return self._create(Path(task_file).resolve())
+            run_id = self._create(Path(task_file).resolve())
+            if self.fresh_parallel:
+                self._fresh_id = run_id
+            return run_id
 
     def _create(self, task_file):
         task = json.loads(task_file.read_text())
@@ -221,6 +228,35 @@ class Factory:
             self.db.execute('UPDATE runs SET status=?, message=? WHERE id=?', (status, redact(message), run_id))
             event(self.db, run_id, status)
 
+    def _verify(self, workspace, task, acceptance, number):
+        if self.preview_dir and number == 1 and getattr(self.worker, "checked", False):
+            self._preview(workspace, "ready")
+        return self.verifier(workspace, task, acceptance)
+
+    def _preview(self, workspace, phase):
+        """One immutable candidate at the first worker check. Never a verdict."""
+        try:
+            self._publish_preview(workspace, phase)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            logging.warning("Skipping optional queue preview", exc_info=True)
+
+    def _publish_preview(self, workspace, phase):
+        target = self.preview_dir
+        if phase == 'candidate':
+            if (target/'candidate.patch').exists():
+                return
+            root = workspace.parent
+            self._index(root, workspace)
+            base = json.loads((root/'base.json').read_text())['tree']
+            patch = self._snapshot_git(root, 'diff', '--cached', '--binary', base, '--')
+            if not patch:
+                return
+            (target/'candidate.tmp').write_bytes(patch)
+            self.preview_digest = fingerprint(workspace)
+            (target/'candidate.tmp').replace(target/'candidate.patch')
+        elif phase == 'ready' and getattr(self, 'preview_digest', None) == fingerprint(workspace):
+            (target/'ready').touch()
+
     def _finish(self, root, run_id, number, verdict):
         self._index(root, root / 'workspace')
         tree = json.loads((root / 'base.json').read_text())['tree']
@@ -272,7 +308,10 @@ class Factory:
         return self.status(run_id)
 
     def resume(self, run_id):
+        if self.fresh_parallel and run_id != self._fresh_id:
+            raise ValueError('Only a newly created run may overlap')
         with self.locked():
+            self._fresh_id = None
             row = self.status(run_id)
             if row['status'] in ('accepted', 'exhausted', 'needs_input'):
                 return row
@@ -342,6 +381,8 @@ class Factory:
                                 ('running', number, '', run_id))
             try:
                 self.report('working', attempt=number, max_attempts=task['max_attempts'])
+                if self.preview_dir and number == 1:
+                    self.worker.preview = lambda phase: self._preview(workspace, phase)
                 result = self.worker(workspace, task, previous, number)
                 save(attempt / 'worker.json', result)
                 if result.get('question'):
@@ -352,7 +393,7 @@ class Factory:
                 logging.info("Attempt %s: verifying candidate", number)
                 self.report('verifying', attempt=number)
                 gpu_turn.step_aside()  # acceptance runs the tests on the CPU (unit 28f)
-                verdict = self.verifier(workspace, task, root / 'acceptance')
+                verdict = self._verify(workspace, task, root / 'acceptance', number)
                 if verdict.get('passed') is True and task.get('review_required'):
                     self.report('reviewing', attempt=number)
                     self._index(root, workspace)
@@ -387,6 +428,9 @@ class Factory:
                 save(attempt / 'verification.json', verdict)
                 if self._finish(root, run_id, number, verdict):
                     return self.status(run_id)
+                if self.preview_dir and number == 1:
+                    (self.preview_dir/'revoked').touch()
+                    self.worker.preview = None
                 if verdict.get('review', {}).get('decision') == 'needs_input':
                     self._state(run_id, 'needs_input', verdict['review']['question'])
                     return self.status(run_id)

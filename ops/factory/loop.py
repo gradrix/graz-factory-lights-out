@@ -411,8 +411,10 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
             spec = record.out / f'{current["queue"]}-spec.json'
             contextual = coder_config['worker'] == 'pi' and coder_config.get('atom_context') is True
             steps = handoffs(current['atoms'], criteria) if contextual or config.get('specialists') else current['atoms']
-            spec.write_text(json.dumps(atoms.queue_spec({'atoms': steps}, current['base'],
-                                                        pytest_args=pytest_args, env=env), indent=1) + '\n')
+            queue_plan = atoms.queue_spec({'atoms': steps}, current['base'], pytest_args=pytest_args, env=env)
+            if contextual and not coder_config['model'].startswith('codex:') and config.get('overlap_atoms', True):
+                queue_plan['overlap'] = True
+            spec.write_text(json.dumps(queue_plan, indent=1) + '\n')
             run_steps(spec, queue_dir, coder)
             state = queue_dir / 'queue.json'
             if not state.exists():  # an environment or repository fault, not an atom's: the issue loop sends it to heal

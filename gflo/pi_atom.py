@@ -193,6 +193,9 @@ class AtomWorker(ModelWorker):
                 if event['op'] == 'tool':
                     calls += 1
                     call_start = time.monotonic() - gpu_turn.paused()
+                    preview = getattr(self, "preview", None) if attempt == 1 and event["name"] == "check" else None
+                    if preview:
+                        preview("candidate")
                     if contextual and event['name'] == 'request_context':
                         result = atom_context.context_request(event['args'])
                         if 'request_context' in result:
@@ -214,6 +217,8 @@ class AtomWorker(ModelWorker):
                         result = public_docs.lookup(event['args'], cache)
                     else:
                         result = tool(Path(workspace).resolve(), task, self.sandbox, event['name'], event['args'])
+                    if preview:
+                        self.checked = result.get('passed') is True
                     record(dict(event='tool', turn=turns, call=event, result=result,
                                 active_s=round(max(0,time.monotonic()-gpu_turn.paused()-call_start),3)))
                     continue

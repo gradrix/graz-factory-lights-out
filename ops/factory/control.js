@@ -215,6 +215,7 @@ function drawMonitor(){
         const id=[b.key,i,round.name,a.id].join('/')
         const button=add(rail,'button',a.id)
         button.className=a.status==='running'?'working':a.status==='accepted'?'ok':a.status==='exhausted'?'bad':''
+        if(a.overlap) add(button,'small','Pipeline · '+a.overlap+(a.launch_lead_s!=null?' · launched '+a.launch_lead_s+'s early':''))
         add(button,'small',a.status+' · '+a.traces.length+(a.traces.length===1?' attempt · ':' attempts · ')+number(a.generated+a.prompt)+' tokens')
         button.onclick=()=>{selectedAtom=id;drawMonitor();if(innerWidth<=740)focus.scrollIntoView({block:'start'})}
         const item={id,a,button,i,j,repair:round.repair_of}

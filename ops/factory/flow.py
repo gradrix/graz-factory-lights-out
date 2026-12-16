@@ -163,12 +163,25 @@ def queue_rounds(engine, producers=None, stage=0):
     for spec_path in sorted(engine.glob('queue*-spec.json'), key=round_number):
         name = spec_path.name.removesuffix('-spec.json')
         spec = read_json(spec_path, {}) or {}
-        done = (read_json(engine / name / 'queue.json', {}) or {}).get('done') or {}
+        queue = read_json(engine / name / 'queue.json', {}) or {}
+        done = queue.get('done') or {}
         steps, previous = [], mtime(spec_path)
         for step in spec.get('steps') or []:
             sid = step.get('id', '?')
             folder = engine / name / 'steps' / sid
             result = done.get(sid) or {}
+            timing = (queue.get('overlap') or {}).get(sid) or {}
+            overlap = timing.get('status')
+            verified = timing.get('verified_at')
+            launched = timing.get('started_at')
+            lead = (round(max(0, verified - launched), 2)
+                    if isinstance(verified, (float,int)) and isinstance(launched, (float,int)) else None)
+            if not result and not folder.exists() and steps and spec.get('overlap'):
+                for task in (engine/name).glob(f'ahead-*/{len(steps)-1}/task/task.json'):
+                    if ((read_json(task,{}) or {}).get('atom') or {}).get('id') == sid:
+                        folder = task.parent
+                        overlap = 'speculative'
+                        break
             run = result.get('run')
             if not re.fullmatch(r'[A-Za-z0-9_-]+', str(run or '')):
                 run = None
@@ -178,7 +191,7 @@ def queue_rounds(engine, producers=None, stage=0):
                                                                      and ((read_json(p.parents[2]/'task.json',{}) or {}).get('atom') or {}).get('id')==sid), None)
             metrics = step_metrics(engine.parent / 'state' / run) if run else step_metrics(Path('/nonexistent'))
             start = metrics['first'] or mtime(folder / 'task.json')
-            end = mtime(folder / 'run.log') if result else None
+            end = (verified or mtime(folder / 'run.log')) if result else None
             setup = max(0.0, (metrics['first'] or 0) - (previous or 0)) if metrics['first'] and previous else 0.0
             if end:
                 previous = end
@@ -189,7 +202,7 @@ def queue_rounds(engine, producers=None, stage=0):
             if result.get('status')=='accepted' and result.get('commit'):
                 for path in atom.get('files',[]):
                     producers[path] = ref
-            steps.append({'id': sid, 'ref':ref,'incoming':incoming, 'traces':metrics['traces'], 'untimed':metrics['untimed'],
+            steps.append({'id': sid, 'ref':ref,'overlap':overlap,'launch_lead_s':lead,'incoming':incoming, 'traces':metrics['traces'], 'untimed':metrics['untimed'],
                           'parents':[p['id'] for p in (atom.get('handoff') or {}).get('upstream',[])],
                           'writes':len(atom.get('files',[])), 'reads':len(atom.get('read',[])), 'objective': (step.get('objective') or '')[:600], 'objective_cut':len(step.get('objective') or '')>600,
                           'status': result.get('status') or ('running' if start else 'not reached' if ended else 'waiting'),

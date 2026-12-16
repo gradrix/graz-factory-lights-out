@@ -74,6 +74,17 @@ class Flow(unittest.TestCase):
         self.assertEqual((usage[0]['tokens'], usage[0]['missing'], usage[0]['errors']), (90,1,1))
         self.assertNotIn('private', json.dumps(usage))
 
+    def test_pipeline_launch_and_live_shadow(self):
+        engine = self.flow.FACTORY/'engine'
+        write(engine/'queue-spec.json',dict(overlap=True, steps=[dict(id='first'),dict(id='second')]))
+        write(engine/'queue/ahead-one/0/task/task.json',dict(atom=dict(id='second')))
+        write(engine/'queue/queue.json',dict(done={'first':dict(status='accepted')},
+              overlap={'first':dict(status='used run',started_at=9,verified_at=11.5)}))
+        first,second = self.flow.queue_rounds(engine)[0]['steps']
+        self.assertEqual(first['launch_lead_s'],2.5)
+        self.assertEqual(first['end'],11.5)
+        self.assertEqual(second['overlap'],'speculative')
+
     def test_project_monitor_locates_live_atom_and_hides_arguments(self):
         root = self.flow.FACTORY/'projects/demo'
         write(root/'record.json',dict(outline=['one','two'],current=0,status='building',

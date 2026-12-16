@@ -30,6 +30,8 @@ def main(argv=None):
     sub.add_parser('doctor', help='Check the local model and installed sandbox image')
     run = sub.add_parser('run', help='Snapshot and execute a task; never modify its source repository')
     run.add_argument('task')
+    run.add_argument('--overlap', action='store_true', help=argparse.SUPPRESS)
+    run.add_argument('--preview-dir', type=Path, help=argparse.SUPPRESS)
     run.add_argument('--environment', help='Previously prepared environment ID; otherwise infer and validate a supported profile')
     run.add_argument('--environment-store', default='.gflo/environments')
     resume = sub.add_parser('resume', help='Continue an interrupted run within its original attempt budget')
@@ -148,14 +150,15 @@ def main(argv=None):
             from .taskinit import build as build_change_task
             spec, _ = load(args.spec)
             sandbox, prepared = project_sandbox((Path(args.spec).parent / spec['repo']).resolve())
-            def build_step(repo, objective, out, atom=None):
+            def build_step(repo, objective, out, atom=None, speculative=False):
                 if atom:  # an atom (gflo/atoms.py): its committed failing test is the step's specification
                     from .atoms import build as build_atom_task
-                    return build_atom_task(repo, atom, out, sandbox, pytest_args=spec.get('pytest_args', 'tests'), env=spec.get('env', []))
+                    return build_atom_task(repo, atom, out, sandbox, speculative=speculative, pytest_args=spec.get('pytest_args', 'tests'), env=spec.get('env', []))
                 return build_change_task(repo, objective, out, sandbox, pytest_args=spec.get('pytest_args', 'tests'), env=spec.get('env', []))
             report = run_queue(args.spec, args.out, state=Path(args.state).resolve(), config=Path(args.config).resolve(),
                                environment_store=Path(args.environment_store).resolve(), environment=prepared.id,
-                               build_task=build_step)
+                               build_task=build_step, overlap=(spec.get("overlap") is True
+                                and json.loads(Path(args.config).read_text()).get('worker') == 'pi'))
             print(json.dumps(report, indent=2))
             return 0 if report['committed'] == report['steps'] else 2
         if args.command == 'task':
@@ -293,6 +296,12 @@ def main(argv=None):
         reviewer = EnsembleReviewer(worker, sandbox) if review_mode == 'ensemble' else Reviewer(worker)
         factory = Factory(args.state, worker, sandbox.verify, cleanup=sandbox.cleanup, reviewer=reviewer,
                           environment=environment, bind_environment=sandbox.bind)
+        if args.command == "run" and args.overlap:
+            if harness != "pi" or not requested.get("atom") or requested.get("review_required", True):
+                raise ValueError("Overlap requires a fresh Pi atom")
+            factory.fresh_parallel = True
+            if args.preview_dir:
+                factory.preview_dir = args.preview_dir
         run_id = factory.create(args.task) if args.command == 'run' else args.id
         print('Run: ' + run_id, flush=True)
         print('Evidence: ' + str(factory.state / run_id), flush=True)

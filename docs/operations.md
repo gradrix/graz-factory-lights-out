@@ -1074,3 +1074,22 @@ decoding cool down that host for the capability and retry locally. A valid
 nonzero Python exit is returned to the worker. /control shows slot use and
 recent dispatches, including probes. No request bodies are stored in the
 pool ledger. The CPU verification command above retains its own shard planner.
+
+### Overlapping Pi atoms
+
+The Factory loop enables one successor for local contextual Pi coding. Set
+`overlap_atoms: false` in the request config to serialize the queue. Standalone
+queue specs opt in with `"overlap": true`. Existing runs retain their spec.
+
+For adjacent atoms with disjoint writes and no cross-reads, the successor
+can prepare its failing test and baseline in a disposable clone while Pi
+checks a candidate. Explicit upstream handoffs and test updates stay serial.
+The second worker may launch once the first has finished coding and passed
+its tool check. Both workers still require normal acceptance. Integration
+stays ordered and requires matching Git trees, test content and input provenance.
+A retry or rejection invalidates the preview. Discarded calls still count
+against the shared budget. Ordinary resumes retain the exclusive runner lock.
+
+The atom monitor and queue.json show whether a run or only preparation was
+reused. Launch lead measures worker startup before predecessor completion.
+Measure end-to-end savings separately with serial controls on the same base.

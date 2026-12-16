@@ -89,7 +89,7 @@ def stretch_budget(config, built):
 
 
 def run_queue(spec_path, out, *, state, config, environment_store, environment=None, build_task=None, command=None,
-              status=None):
+              status=None, overlap=False):
     """Run the queue in SPEC_PATH; returns {"report": OUT/report.md, "committed": steps on the branch, "steps": total}."""
     spec, steps = load(spec_path)
     repo = (Path(spec_path).parent / spec['repo']).resolve()
@@ -116,8 +116,15 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
         raise ValueError(f'{clone} has uncommitted changes; the controller owns this clone')
     command = command or [sys.executable, '-m', 'gflo']
     report = out / 'report.md'
+    def make_run(folder):
+        return [*command, '--state', str(state), '--config', str(config), 'run', str(folder / 'task.json'),
+                '--environment-store', str(environment_store)] + (['--environment', environment] if environment else [])
+    from . import lookahead
+    import tempfile
+    preview = None
+    temporary = tempfile.TemporaryDirectory(prefix='ahead-',dir=out) if overlap else None
     try:
-        for step in steps:
+        for index, step in enumerate(steps):
             done = queue['done'].get(step['id'], {})
             if done.get('status') == 'accepted' and not done.get('commit'):  # interrupted while integrating
                 done['commit'] = merge(clone, step, done)
@@ -127,6 +134,14 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
             if done.get('status') in FINAL | {'not integrated'}:
                 break  # ended without acceptance: later steps depend on it
             directory = out / 'steps' / step['id']
+            log = None
+            if preview:
+                info = preview[3]
+                if info['next'] == step['id'] and not directory.exists():
+                    log = lookahead.promote(preview, clone, step, directory, steps, queue['done'], config)
+                if info['status'] in ('preparing','running'):
+                    info['status'] = 'discarded'
+                preview = None
             if not (directory / 'task.json').exists():
                 shutil.rmtree(directory, ignore_errors=True)
                 directory.parent.mkdir(parents=True, exist_ok=True)
@@ -156,10 +171,16 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
                     temp = task_path.with_suffix(".tmp")
                     temp.write_text(json.dumps(dict(task, inputs=incoming), indent=1))
                     temp.replace(task_path)
-            run = [*command, '--state', str(state), '--config', str(config), 'run', str(directory / 'task.json'),
-                   '--environment-store', str(environment_store)] + (['--environment', environment] if environment else [])
-            completed = subprocess.run(run, capture_output=True, text=True)
-            log = completed.stdout + completed.stderr
+            following = steps[index+1] if index+1 < len(steps) else None
+            if (log is None and overlap and following and following['id'] not in queue['done']
+                    and not (out/'steps'/following['id']).exists()
+                    and lookahead.independent(step.get('atom'), following.get('atom'))):
+                log, preview = lookahead.pair(Path(temporary.name)/str(index), clone, following,
+                                              steps, queue['done'], build_task, make_run(directory), make_run)
+                queue.setdefault('overlap', {})[step['id']] = preview[3]
+            elif log is None:
+                completed = subprocess.run(make_run(directory), capture_output=True, text=True)
+                log = completed.stdout + completed.stderr
             (directory / 'run.log').write_text(log)
             result = outcome(state, log, status)
             queue['done'][step['id']] = result
@@ -174,6 +195,8 @@ def run_queue(spec_path, out, *, state, config, environment_store, environment=N
         head = git(clone, 'rev-parse', 'HEAD')
         (out / 'feature.patch').write_text(git(clone, 'diff', '--binary', queue['base'], head) + '\n' if head != queue['base'] else '')
     finally:
+        if temporary:
+            temporary.cleanup()
         queue_path.write_text(json.dumps(queue, indent=1) + '\n')
         report.write_text(queue_report(queue, steps, clone))
     committed = sum(bool(queue['done'].get(step['id'], {}).get('commit')) for step in steps)
