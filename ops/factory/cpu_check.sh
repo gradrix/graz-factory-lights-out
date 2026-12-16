@@ -38,7 +38,7 @@ worker() {
         ' bash "$slot" <"$work/tree.tar"
 }
 started=$(date +%s)
-run_id="$started-$"
+run_id="$started-${BASHPID}"
 report() {
     [[ ${GFLO_CPU_REPORT:-0} == 1 ]] || return 0
     # Send counters only. A monitoring outage must not change verification.

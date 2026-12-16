@@ -19,6 +19,7 @@ case "$1" in
 esac
 """,
                 'ssh': """
+echo "$*" | grep -Eq "cpu-checks/[0-9]{10}-[0-9]+" || exit 1
 cat >>"$REPORTS"
 """,
                 'docker': """
