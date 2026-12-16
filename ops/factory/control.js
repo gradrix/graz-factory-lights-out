@@ -12,14 +12,16 @@ function add(parent, tag, text='', href) {
 }
 function handoff() {
   const link=get('open')
-  if (target.value) link.href=forge+target.value+'/issues/new?template=ask.yaml'
+  link.hidden=!data?.inventory.some(a=>a.repo===target.value)
+  if (!link.hidden) link.href=forge+target.value+'/issues/new?template=ask.yaml'
   else link.removeAttribute('href')
 }
-target.onchange=handoff
+target.oninput=target.onchange=handoff
 get('copy').onclick=async () => {
   const draft=get('draft').value.trim()
   const feedback=get('feedback')
   if (!draft) {feedback.textContent='Describe the request first.';return}
+  if(get('open').hidden){feedback.textContent='Select a listed repository first.';return}
   const rollback=get('kind').selectedIndex===3
   const body=(rollback?'Prepare a reviewed revert to the named release. Verify before deployment. ':'')+
     draft+'\n\n'+get('access').value+'. Do not expose publicly without separate approval.'
@@ -69,6 +71,9 @@ function drawCpu(check) {
     add(card,'div','Shard '+(i+1)+' of '+check.workers.length+(elapsed!=null?' · '+duration(elapsed):'')+(totals?' · '+totals:''))
   })
 }
+function validPR(url){
+  return typeof url==='string' && url.startsWith(forge) && /^[\w.-]+\/[\w.-]+\/pulls\/\d+$/.test(url.slice(forge.length))
+}
 function draw() {
   if (!data) return
   drawCpu(data.cpu_check)
@@ -76,14 +81,15 @@ function draw() {
   drawMonitor()
   const experimental=get('experiments').checked
   const apps=data.inventory.filter(a=>a.experiment===experimental)
-  const old=target.value
-  target.replaceChildren()
+  const catalog=get('repositories')
+  catalog.replaceChildren()
+  for(const app of data.inventory)add(catalog,'option',app.repo).value=app.repo
   const inventory=get('inventory'), requests=get('requests')
   const expanded=new Set([...document.querySelectorAll('details[open]')].map(d=>d.id))
   inventory.replaceChildren()
   requests.replaceChildren()
   for (const app of apps) {
-    add(target,'option',app.repo)
+    if(!app.repo.toLowerCase().includes(get('appSearch').value.toLowerCase()))continue
     const card=add(inventory,'article')
     add(add(card,'h3'),'a',app.repo,forge+app.repo)
     const container=data.infra.containers.find(c=>c.name==='gflo-svc-'+app.service)
@@ -99,22 +105,21 @@ function draw() {
     change.style.display='block'
     change.onclick=()=>{target.value=app.repo;handoff()}
   }
-  if (!apps.length) inventory.textContent='No repositories reported in this view.'
-  if (apps.some(a=>a.repo===old)) target.value=old
+  if (!inventory.children.length) inventory.textContent='No repositories reported in this view.'
   handoff()
   for (const req of data.requests) {
     const [repo,id]=req.issue.split('#')
-    if (repo.split('/')[1]?.startsWith('u29-eval-')!==experimental) continue
+    if (repo.split('/')[1]?.startsWith('u29-eval-')!==get('evalRequests').checked) continue
+    if(!(req.issue+' '+req.title).toLowerCase().includes(get('requestSearch').value.toLowerCase()))continue
     const card=add(requests,'article'), run=req.runs[0]
     add(card,'small',req.issue+' · ')
     add(card,'strong',run?.stale?'No recent activity':run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
     if (run?.workers?.length) add(card,'small',' · '+run.workers.join(', '))
     add(card,'h3',req.title)
     if(run?.final?.summary)add(card,'p',run.final.summary)
-    if(typeof run?.pr==='string' && run.pr.startsWith(forge) &&
-       /^[\w.-]+\/[\w.-]+\/pulls\/\d+$/.test(run.pr.slice(forge.length)))
+    if(validPR(run?.pr))
       add(add(card,'p'),'a','View pull request ↗',run.pr)
-    if(run?.rounds?.length || run?.progressive)
+    if(run)
       add(card,'button','Inspect build').onclick=()=>inspectBuild(req.issue+'/'+run.id)
     if (run?.usage?.length) {
       const details=add(card,'details')
@@ -134,10 +139,12 @@ function draw() {
     if (/^[\w.-]+\/[\w.-]+$/.test(repo) && /^\d+$/.test(id))
       add(card,'a','Read & reply ↗',forge+repo+'/issues/'+id)
   }
-  if (!requests.children.length) requests.textContent='No activity in the last three days.'
+  if (!requests.children.length) requests.textContent='No matching requests in the recent activity window.'
   get('status').textContent='Updated '+new Date(data.at*1000).toLocaleTimeString()
 }
 get('experiments').onchange=draw
+get('evalRequests').onchange=draw
+get('requestSearch').oninput=get('appSearch').oninput=draw
 async function refresh() {
   try {
     const response=await fetch('/api.json',{cache:'no-store'})
@@ -147,26 +154,97 @@ async function refresh() {
     document.body.classList.remove('offline')
   } catch {document.body.classList.add('offline');get('status').textContent='Refresh failed · data may be stale'}
 }
-refresh()
-setInterval(refresh,15000)
-function navigate(){
-  if(location.hash==='#atoms')get('atoms').open=true
-}
-navigate()
-window.addEventListener('hashchange',navigate)
-
 const number = n => n==null ? '—' : n.toLocaleString()
 const duration = s => s==null ? '—' : s<60 ? Math.round(s)+'s' : Math.floor(s/60)+'m '+Math.floor(s%60)+'s'
 const clock = t => t ? new Date(t*1000).toLocaleTimeString() : '—'
-let selectedAtom,pinned
-function inspectBuild(key,atom){
-  pinned=key
-  selectedAtom=atom
-  get('atoms').open=true
-  drawMonitor()
-  get('atoms').scrollIntoView()
+const titles={home:'Work now',work:'Work',atoms:'Build history',build:'Build details',apps:'Applications',ask:'New request',research:'Research'}
+const filters=['All','Active','Needs attention','Successful','Trials']
+let view,params,selectedAtom,pinned,historyLink='#atoms'
+function navigate(){
+  let [route,query]=location.hash.slice(1).split('?')
+  if(route==='requests')route='work'
+  view=Object.hasOwn(titles,route)?route:'home'
+  params=new URLSearchParams(query)
+  pinned=params.get('id')
+  selectedAtom=params.get('atom')
+  const work=['work','ask','atoms','build'].includes(view)
+  for(const section of document.querySelectorAll('[data-view]'))section.hidden=section.dataset.view!==view
+  get('workTabs').hidden=!work
+  for(const a of document.querySelectorAll('nav a,.tabs a')){
+    const current=a.closest('nav')?(work?'work':view):(view==='build'?'atoms':view)
+    if(a.hash==='#'+current)a.setAttribute('aria-current','page')
+    else a.removeAttribute('aria-current')
+  }
+  get('page').textContent=titles[view]
+  document.title=titles[view]+' · Factory'
+  get('newRequest').hidden=view==='ask'
+  if(view==='atoms'){
+    get('search').value=params.get('q')||''
+    historyLink=location.hash
+  }
+  get('back').href=historyLink
+  draw()
+  window.scrollTo(0,0)
 }
-get('build').onchange=()=>{pinned=get('build').value;selectedAtom=null;drawMonitor()}
+window.addEventListener('hashchange',navigate)
+function buildLink(key,atom){
+  return '#build?'+new URLSearchParams(atom?{id:key,atom}:{id:key})
+}
+function inspectBuild(key,atom){location.hash=buildLink(key,atom)}
+function updateHistory(filter,page){
+  params=new URLSearchParams()
+  if(filter!=='All')params.set('filter',filter)
+  if(get('search').value)params.set('q',get('search').value)
+  if(page>1)params.set('page',page)
+  historyLink='#atoms'+(params.size?'?'+params:'')
+  history.replaceState(null,'',historyLink)
+  if(data)drawMonitor()
+}
+get('search').oninput=()=>updateHistory(params.get('filter')||'All',1)
+get('clear').onclick=()=>{get('search').value='';updateHistory('All',1);get('search').focus()}
+const stepsOf=b=>b.stages.flatMap(s=>s.rounds.flatMap(r=>r.steps))
+function row(container,b,query=''){
+  const steps=stepsOf(b)
+  const match=query && steps.find(s=>s.id.toLowerCase().includes(query))
+  const item=add(container,'a','',buildLink(b.key,match?.key))
+  item.className='run '+(b.live?'live':b.problem?'problem':'')
+  const heading=add(item,'div')
+  add(heading,'b',b.goal||b.title)
+  const date=new Date(b.updated*1000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
+  const meta=[b.goal?b.title:'Experiment',date,steps.length?steps.filter(s=>s.status==='accepted').length+'/'+steps.length+' atoms':'No atoms recorded']
+  if(b.calls)meta.push(number(b.tokens)+' tokens'+(b.missing?' (partial)':''))
+  if(match)meta.push(match.id)
+  add(heading,'small',meta.join(' · '))
+  add(item,'strong',b.label+' →')
+}
+function historyRows(builds){
+  const q=get('search').value.trim().toLowerCase()
+  const filter=filters.includes(params.get('filter'))?params.get('filter'):'All'
+  const matches=builds.filter(b=>!q || [b.title,b.key,b.goal,b.label,...stepsOf(b).map(a=>a.id)].join(' ').toLowerCase().includes(q))
+  const groups=[matches,matches.filter(b=>b.live),matches.filter(b=>b.problem),matches.filter(b=>b.success),matches.filter(b=>b.trial)]
+  const selected=groups[filters.indexOf(filter)]
+  const pages=Math.max(1,Math.ceil(selected.length/8))
+  const page=Math.min(pages,Math.max(1,parseInt(params.get('page'),10)||1))
+  const offset=(page-1)*8
+  const list=get('list'), bar=get('filters'), pager=get('pager')
+  for(const node of [list,bar,pager])node.replaceChildren()
+  filters.forEach((name,i)=>{
+    const button=add(bar,'button',name+' · '+groups[i].length)
+    button.setAttribute('aria-pressed',String(name===filter))
+    button.onclick=()=>updateHistory(name,1)
+  })
+  get('range').textContent=selected.length?(offset+1)+'–'+Math.min(offset+8,selected.length)+' of '+selected.length+' builds':'No matching builds'
+  for(const b of selected.slice(offset,offset+8))row(list,b,q)
+  if(!selected.length)add(list,'article',filter==='Active'?'No active builds match this view. See Home for waiting jobs.':'Try a different search or clear the filters.')
+  if(pages>1){
+    const prev=add(pager,'button','← Previous')
+    add(pager,'small','Page '+page+' of '+pages)
+    const next=add(pager,'button','Next →')
+    prev.disabled=page===1
+    next.disabled=page===pages
+    for(const [button,n] of [[prev,page-1],[next,page+1]])button.onclick=()=>{updateHistory(filter,n);window.scrollTo(0,0)}
+  }
+}
 function drawWork(builds){
   const live=builds.filter(b=>b.live), current=get('current'), queue=get('queue'), alerts=get('alerts')
   for(const node of [current,queue,alerts])node.replaceChildren()
@@ -202,36 +280,68 @@ function drawWork(builds){
   }
 }
 function drawMonitor(){
-  const select=get('build'), rail=get('rail'), focus=get('focus'), counts=get('counts')
+  const rail=get('rail'), focus=get('focus'), counts=get('counts')
   const builds=(data.projects||[]).map(p=>({...p,key:'project/'+p.name,title:'Trial · '+p.name,
     live:!p.finished && ['planning','building','running'].includes(p.status) && data.at-p.updated<300}))
   for(const req of data.requests) for(const run of req.runs){
-    if(!run.rounds?.length && !run.progressive && run.finished) continue
-    builds.push({key:req.issue+'/'+run.id,title:req.issue+' · '+clock(run.start),goal:req.title,direct:run.progressive,
+    builds.push({key:req.issue+'/'+run.id,title:req.issue,goal:req.title,run,stale:run.stale,direct:run.progressive,
       live:!run.finished&&!run.stale,updated:run.updated,finished:run.finished,
       status:run.outcome||run.phase,stages:[{goal:run.objective,status:run.outcome||run.phase,rounds:run.rounds}],
       calls:run.usage?.reduce((n,r)=>n+r.calls,0),tokens:run.usage?.reduce((n,r)=>n+r.tokens,0),
       missing:run.usage?.some(r=>r.missing)})
   }
   builds.sort((a,b)=>Number(b.live)-Number(a.live)||b.updated-a.updated)
-  drawWork(builds)
-  for(const el of [rail,focus,counts,select]) el.replaceChildren()
-  for(const b of builds) add(select,'option',(b.live?'Active · ':'History · ')+b.title+' · '+b.status).value=b.key
-  get('progress').replaceChildren()
-  const b=builds.find(row=>row.key===pinned)||builds[0]
+  for(const b of builds){
+    b.trial=b.key.startsWith('project/')
+    b.stale ||= !b.live && !b.finished && ['planning','building','running'].includes(b.status)
+    b.problem=b.stale||['failed','failed_holdout','rejected','stopped','error','exhausted'].includes(b.status)
+    b.success=['verified','delivered','accepted'].includes(b.status)
+    b.label=b.live?'Active':b.stale?'No recent activity':String(b.status||'Unknown').replaceAll('_',' ')
+    b.stages.forEach((s,i)=>s.rounds.forEach(r=>r.steps.forEach(a=>{a.key=[b.key,i,r.name,a.id].join('/')})))
+  }
+  if(view==='home'){
+    drawWork(builds)
+    get('recent').replaceChildren()
+    const past=builds.filter(b=>!b.live).slice(0,4)
+    for(const b of past)row(get('recent'),b)
+    if(!past.length)add(get('recent'),'small','No recent builds.')
+    return
+  }
+  if(view==='atoms')return historyRows(builds)
+  if(view==='research'){
+    get('trials').replaceChildren()
+    const trials=builds.filter(b=>b.trial).slice(0,5)
+    for(const b of trials)row(get('trials'),b)
+    if(!trials.length)add(get('trials'),'small','No recorded trials.')
+    const lease=data.infra.lease
+    const active=lease?.holder?.name
+    const queued=(lease?.waiting||[]).filter(j=>j.name?.startsWith('skills:'))
+    get('skills').textContent=(active?.startsWith('skills:')?'GPU assigned to '+active.slice(7):'No skill run holding the GPU')+
+      (queued.length?' · Waiting for GPU · '+queued.map(j=>j.name.slice(7)).join(', '):'')
+    const study=data.study
+    get('study').textContent=study?'Local study · '+study.status+' · '+study.calls+' calls'+(study.queued?' · queued':''):'No study reported.'
+    return
+  }
+  if(view!=='build')return
+  const b=builds.find(row=>row.key===pinned)
+  get('detail').hidden=!b
+  get('buildTitle').textContent=b?(b.goal||b.title)+' · '+b.label:'Build unavailable in the current history window'
+  if(!b)return
+  const result=get('result')
+  result.replaceChildren()
+  if(b.run){
+    const card=add(result,'article')
+    add(card,'small',b.title+' · '+new Date(b.run.start*1000).toLocaleString())
+    add(card,'p',b.run.final?.summary||b.run.error||b.run.objective||'No review recorded.')
+    if(validPR(b.run.pr))add(card,'a','View pull request ↗',b.run.pr)
+    if(/^[\w.-]+\/[\w.-]+#\d+$/.test(b.title))add(add(card,'div'),'a','Open request ↗',forge+b.title.replace('#','/issues/'))
+  }
+  for(const el of [rail,focus,counts,get('progress')])el.replaceChildren()
   for(const id of ['signals','allocation']) get(id).replaceChildren()
   const g=data.infra.gpu, holder=data.infra.lease?.holder
   get('resource').textContent='Rig · '+(g?g.name+' · '+g.util+'% GPU · '+g.mem_used+' / '+g.mem_total+' MiB · '+g.temp+' °C':'GPU telemetry unavailable')+
      ' · Lease '+(holder?.name||'idle')+(holder?.idle?' (lent)':'')
-  const study=data.study
-  get('study').hidden=!study
-  if(study)get('study').textContent='Local research · '+study.status+
-    (study.started?' · '+study.inputs+' runs · '+study.calls+' calls · started '+clock(study.started):'')+
-    (study.queued?' · next review queued':'')
-  if(!b){get('graph').replaceChildren();add(focus,'p','No recorded builds in this window.');return}
-  select.value=b.key
-  if(!b.live)add(get('signals'),'strong','History · last reported '+b.status)
-  if(pinned)add(get('signals'),'button','Follow latest build').onclick=()=>{pinned=null;selectedAtom=null;drawMonitor()}
+  add(get('signals'),'strong',b.title+' · '+new Date(b.updated*1000).toLocaleString())
   if(b.direct){
     const labels={trying:'Pi attempt',submitted:'Pi proposal submitted',escalated:'Handed to planner'}
     add(get('signals'),'strong',labels[b.direct.status]+' · '+b.direct.commands+' shell call'+(b.direct.commands===1?'':'s')+' · '+b.direct.checks+' suite run'+(b.direct.checks===1?'':'s'))
@@ -282,7 +392,7 @@ function drawMonitor(){
         button.className=a.status==='running'?'working':a.status==='accepted'?'ok':a.status==='exhausted'?'bad':''
         if(a.overlap) add(button,'small','Pipeline · '+a.overlap+(a.launch_lead_s!=null?' · launched '+a.launch_lead_s+'s early':''))
         add(button,'small',a.status+' · '+a.traces.length+(a.traces.length===1?' attempt · ':' attempts · ')+number(a.generated+a.prompt)+' tokens')
-        button.onclick=()=>{pinned=b.key;selectedAtom=id;drawMonitor();if(innerWidth<=740)focus.scrollIntoView({block:'start'})}
+        button.onclick=()=>{selectedAtom=id;history.replaceState(null,'',buildLink(b.key,id));drawMonitor();if(innerWidth<=740)focus.scrollIntoView({block:'start'})}
         const item={id,a,button,i,j,repair:round.repair_of}
         nodes.push(item)
         if(id===selectedAtom)chosen=item
@@ -291,14 +401,14 @@ function drawMonitor(){
   })
   chosen??=nodes.find(row=>row.a===active)
   drawGraph(nodes,chosen,b)
-  if(!chosen){add(focus,'p','Select a build with recorded atoms.');return}
+  if(!chosen){add(focus,'p','No atoms recorded for this build yet.');return}
   for(const n of nodes)n.button.setAttribute('aria-pressed',String(n===chosen))
   const a=chosen.a
   add(focus,'small','ATOM  /  '+a.status+' · '+clock(a.start)+' → '+(a.end?clock(a.end):a.status==='running'?'in progress':'—'))
   add(focus,'h2',a.id)
   add(focus,'p',a.objective+(a.objective_cut?'…':''))
   add(focus,'small',a.writes+' writable · '+a.reads+' additional inputs'+(a.parents?.length?' · From '+a.parents.join(', '):''))
-  if(selectedAtom){const follow=add(focus,'button','Follow current atom');follow.onclick=()=>{selectedAtom=null;drawMonitor()}}
+  if(selectedAtom){const follow=add(focus,'button','Follow current atom');follow.onclick=()=>{selectedAtom=null;history.replaceState(null,'',buildLink(b.key));drawMonitor()}}
   if(!a.traces.length)add(focus,'p','No worker trace recorded yet.')
   for(const t of [...a.traces].reverse()){
     const row=add(focus,'section')
@@ -390,3 +500,7 @@ function drawGraph(nodes,chosen,b){
   if(blocked)add(get('signals'),'small',blocked+' context requests')
   if(failures)add(get('signals'),'small',failures+' tool failures')
 }
+
+navigate()
+refresh()
+setInterval(refresh,15000)

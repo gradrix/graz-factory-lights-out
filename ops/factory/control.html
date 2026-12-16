@@ -60,30 +60,68 @@ border:1px solid #aebfbe;color:#1c3e44;background:#f8fbfb;box-shadow:0 2px 6px #
 body.offline #now{opacity:.55}body.offline #status{color:#91301b}
 details.panel{margin-bottom:20px}details.panel>summary{padding:12px 0;font-weight:650;font-size:16px;color:#00665d}
 @media(max-width:740px){#now{grid-template-columns:minmax(0,1fr)}}
+nav a,.tabs a,.primary{padding:9px 13px;border-radius:8px;text-decoration:none;font-weight:600}
+nav [aria-current],.tabs [aria-current]{background:#d6eae6;color:#12473f}
+.primary{color:white;background:#00665d;display:inline-block}
+nav,.tabs,.filters,.split{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.split{justify-content:space-between;margin-bottom:12px}
+.tabs{margin-bottom:20px;border-bottom:1px solid #cededb;padding-bottom:12px}
+input[type=search]{padding:12px;border:1px solid #9db8b5;border-radius:9px;font:inherit;width:100%;margin-bottom:12px}
+.filters button,#pager button,.quiet{width:auto;background:white;color:#184944;margin:0;padding:7px 12px;font-size:14px}
+.filters [aria-pressed=true]{background:#10383b;color:white}
+#list,#recent,#trials{margin:12px 0 18px}
+.run{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 18px;text-decoration:none;color:inherit;padding:15px 18px;background:white;border:1px solid #d3e2df;margin-top:-1px;overflow-wrap:anywhere}
+.run:first-child{border-radius:12px 12px 0 0}.run:last-child{border-radius:0 0 12px 12px}.run:hover,.run:focus-visible{background:#e8f4f1}
+.run small{display:block;margin-top:3px}.run strong{white-space:nowrap}.run.problem strong{background:#fff0dc;color:#944011}.run.live strong{background:#d8eaff;color:#164985}
+#inventory,.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(315px,100%),1fr));gap:12px}
+#inventory article{margin:0}#ask{max-width:740px;margin:auto}#buildTitle{overflow-wrap:anywhere}
+#requests article button{width:auto;font-size:14px}
+@media(max-width:740px){nav{gap:2px;justify-content:space-between}nav b{width:100%}nav a,.tabs a{font-size:14px;padding:8px 6px}.run{padding:12px;gap:5px;grid-template-columns:1fr}.run strong{justify-self:start}.tabs{gap:4px}}
+button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inventory{margin-top:12px}
 </style>
-<nav><b>Factory</b><a href="#ask">New request</a><a href="#requests">Requests</a><a href="#apps">Applications</a><a href="#atoms">Build details</a><a href="https://skills.ts.vpn.lmgx.site/">Skills Lab ↗</a></nav>
-<header><h1 id="page">Work now</h1><span id="status" role="status">Connecting…</span></header>
+<nav aria-label="Factory"><b>Factory</b><a href="#home">Home</a><a href="#work">Work</a><a href="#apps">Applications</a><a href="#research">Research</a></nav>
+<header><h1 id="page">Work now</h1><a class="primary" id="newRequest" href="#ask">+ New request</a><span id="status" role="status">Connecting…</span></header>
+<section data-view="home">
 <div id="now"><article id="current"></article><article id="queue"></article></div>
 <div id="alerts"></div>
-<details class="panel" id="atoms"><summary>Build history &amp; atom details</summary>
-<section>
-<div class="console"><div class="row"><label for="build">BUILD</label><select id="build"></select></div>
-<div id="resource"></div><small id="study" hidden></small><div id="counts"></div><div id="progress"></div></div>
+<div class="split"><h2>Latest builds</h2><a href="#atoms">All builds →</a></div>
+<div id="recent"></div>
+<details class="panel"><summary>Infrastructure &amp; diagnostics</summary>
+<p><a href="/gpu">GPU scheduler</a> · <a href="/timeline">Request timelines</a></p>
+<section id="pool" hidden></section><section id="cpu" hidden></section></details>
+</section>
+<div class="tabs" id="workTabs" hidden><a href="#work">Requests</a><a href="#atoms">Build history</a><a href="/timeline">Timeline</a></div>
+<section data-view="work" hidden>
+<input type="search" id="requestSearch" aria-label="Search requests" placeholder="Search by request, issue or repository">
+<label><input id="evalRequests" type="checkbox"> Evaluation requests only</label>
+<div id="requests"></div></section>
+<section data-view="atoms" hidden>
+<input id="search" type="search" aria-label="Search builds" placeholder="Find a request, repository, trial or atom">
+<div class="filters" id="filters" aria-label="Filter builds"></div>
+<div class="split"><small id="range" role="status"></small><button class="quiet" id="clear">Clear filters</button></div>
+<small>Recent issue runs and the latest project and standalone trials</small><div id="list"></div><div class="split" id="pager"></div>
+</section>
+<section data-view="build" hidden><a id="back" href="#atoms">← Build history</a>
+<h2 id="buildTitle"></h2><div id="detail"><div id="result"></div>
+<div class="console"><div id="resource"></div><div id="counts"></div><div id="progress"></div></div>
 <section class="pathview"><div class="row"><h2>Execution graph</h2><small>Solid · file handoff　 Dashed · repair</small></div>
 <div id="signals"></div><div id="graph" tabindex="0" aria-label="Select an atom to inspect its attempts"></div>
 <div id="allocation"></div></section>
 <div class="monitor"><div id="rail"></div><article id="focus"></article></div>
-</section></details>
-<details class="panel"><summary>Infrastructure &amp; diagnostics</summary>
-<p><a href="/gpu">GPU scheduler</a> · <a href="/timeline">Request timelines</a></p>
-<section id="pool" hidden></section><section id="cpu" hidden></section></details>
-<main id="desk"><section><label><input id="experiments" type="checkbox"> Show evaluation repositories only</label>
-<h2>Recent conversations</h2><div id="requests"></div><h2 id="apps">Applications & repositories</h2><div id="inventory"></div></section>
-<aside id="ask"><h2>Ask Factory</h2>
-<label>Repository<select id="target"></select></label>
+</div></section>
+<section data-view="apps" hidden>
+<input type="search" id="appSearch" aria-label="Find a repository" placeholder="Find an application or repository">
+<label><input id="experiments" type="checkbox"> Evaluation repositories only</label>
+<div id="inventory"></div></section>
+<section data-view="research" hidden>
+<div class="grid"><article><h2>Factory experiments</h2><p id="study"></p><a href="#atoms?filter=Trials">Browse trials →</a></article>
+<article><h2>Skills Lab</h2><p id="skills"></p><a href="https://skills.ts.vpn.lmgx.site/">Benchmarks ↗</a> · <a href="https://skills.ts.vpn.lmgx.site/#updates">Revision comparisons ↗</a></article></div>
+<h2>Recent trials</h2><div id="trials"></div></section>
+<section data-view="ask" hidden><aside id="ask"><p>Prepare your request here, then submit it in Forgejo.</p>
+<label>Repository<input type="search" id="target" list="repositories" placeholder="Type a repository name" autocomplete="off"><datalist id="repositories"></datalist></label>
 <label>Request<select id="kind"><option>Something changed or built</option><option>An answer to a question</option><option>A new app or project (its own repository)</option><option>Rollback request</option></select></label>
 <label>Access<select id="access"><option>Keep existing access</option><option>Private Headscale preview</option><option>Public preview proposal only</option></select></label>
 <label>What should happen?<textarea id="draft" rows="6" placeholder="Describe the outcome and how to verify it. Leave out secrets."></textarea></label>
 <button id="copy">Copy request</button><p id="feedback" role="status"></p><a id="open">Review in Forgejo ↗</a>
-<p><small>Choose the matching request type, paste the text and add a title. Submit with the factory label. Reply in the same issue for clarification. Rollbacks go through code review. Public access needs separate approval.</small></p></aside></main>
+<p><small>Choose the matching request type, paste the text and add a title. Submit with the factory label. Reply in the same issue for clarification. Rollbacks go through code review. Public access needs separate approval.</small></p></aside></section>
 <script src="/control.js"></script></html>
