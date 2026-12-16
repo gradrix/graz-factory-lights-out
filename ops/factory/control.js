@@ -110,6 +110,10 @@ function draw() {
     add(card,'strong',run?.stale?'No recent activity':run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
     if (run?.workers?.length) add(card,'small',' · '+run.workers.join(', '))
     add(card,'h3',req.title)
+    if(run?.final?.summary)add(card,'p',run.final.summary)
+    if(typeof run?.pr==='string' && run.pr.startsWith(forge) &&
+       /^[\w.-]+\/[\w.-]+\/pulls\/\d+$/.test(run.pr.slice(forge.length)))
+      add(add(card,'p'),'a','View pull request ↗',run.pr)
     if(run?.rounds?.length || run?.progressive)
       add(card,'button','Inspect build').onclick=()=>inspectBuild(req.issue+'/'+run.id)
     if (run?.usage?.length) {
@@ -170,21 +174,22 @@ function drawWork(builds){
   const jobs=waiting.filter(j=>j.name?.startsWith('factory:'))
   const active=live.flatMap(b=>b.stages.flatMap((s,i)=>s.rounds.flatMap(r=>
     r.steps.filter(a=>a.status==='running').map(a=>({b,a,key:[b.key,i,r.name,a.id].join('/')})))))
-  add(current,'small','FACTORY  /  '+live.length+' active builds')
+  add(current,'small','FACTORY  /  '+live.length+' active build'+(live.length===1?'':'s'))
   add(current,'h2',active.length?active.length+' running atom'+(active.length===1?'':'s'):'No running atoms detected')
   for(const {b,a,key} of active){
     const trace=a.traces.at(-1)
     const phase=trace?.pending?'Model response pending':trace?.worked?'Verifying':trace?.tools.at(-1)?.name||'Starting'
-    const button=add(current,'button',b.title+'  /  '+a.id+'  ↗')
+    const button=add(current,'button',(b.goal||b.title)+'  /  '+a.id+'  ↗')
     add(button,'div',phase+' · '+a.turns+' turns · '+duration(data.at-a.start)+' elapsed')
     button.onclick=()=>inspectBuild(b.key,key)
   }
   for(const b of live.filter(b=>!active.some(x=>x.b===b))){
     const phase=b.direct?.status==='trying'?'Pi working · '+b.direct.commands+' shell calls':b.role||b.status
-    add(current,'button',b.title+' · '+phase+' ↗').onclick=()=>inspectBuild(b.key)
+    add(current,'button',(b.goal||b.title)+' · '+phase+' ↗').onclick=()=>inspectBuild(b.key)
   }
   if(!live.length)add(current,'p',jobs.length?'Factory is waiting for GPU time.':
     holder?.name?.startsWith('factory:')?'Factory holds the GPU. No active step reported yet.':'No active build reported.')
+  if(active.length)add(current,'small','Each atom is one testable change. Select it to see checks, tools and retries.')
   if(['reviewing','prototyping'].includes(data.study?.status))add(current,'small','Research · '+data.study.status)
   add(queue,'small','GPU  /  '+(data.infra.gpu?data.infra.gpu.util+'% utilization':'telemetry unavailable'))
   add(queue,'h2',holder?(holder.idle?'Lending · ':'Assigned · ')+holder.name:lease?'Unassigned':'Scheduler unavailable')
@@ -202,7 +207,7 @@ function drawMonitor(){
     live:!p.finished && ['planning','building','running'].includes(p.status) && data.at-p.updated<300}))
   for(const req of data.requests) for(const run of req.runs){
     if(!run.rounds?.length && !run.progressive && run.finished) continue
-    builds.push({key:req.issue+'/'+run.id,title:req.issue+' · '+clock(run.start),direct:run.progressive,
+    builds.push({key:req.issue+'/'+run.id,title:req.issue+' · '+clock(run.start),goal:req.title,direct:run.progressive,
       live:!run.finished&&!run.stale,updated:run.updated,finished:run.finished,
       status:run.outcome||run.phase,stages:[{goal:run.objective,status:run.outcome||run.phase,rounds:run.rounds}],
       calls:run.usage?.reduce((n,r)=>n+r.calls,0),tokens:run.usage?.reduce((n,r)=>n+r.tokens,0),
