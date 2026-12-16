@@ -28,6 +28,34 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_trial_progress_and_holdout_without_private_text(self):
+        root = self.flow.FACTORY/'trial-1'
+        write(root/'engine/record.json',dict(loop='atoms',request='PRIVATE',
+              progressive=dict(status='trying',commands=3,evidence='PRIVATE')))
+        write(root/'engine/request-budget.json',dict(calls=[dict(role='coder',status='incomplete')]))
+        project, = self.flow.projects()
+        self.assertEqual(project['direct']['commands'],3)
+        self.assertEqual(project['role'],'coder')
+        write(root/'engine/queue-spec.json',dict(steps=[dict(id='live',objective='PRIVATE')]))
+        write(root/'engine/queue/steps/live/task.json',{})
+        project, = self.flow.projects()
+        self.assertEqual(project['stages'][0]['rounds'][0]['steps'][0]['status'],'running')
+        self.assertNotIn('PRIVATE',json.dumps(project))
+        write(root/'engine/record.json',dict(loop='atoms',status='delivered'))
+        write(root/'independent.json',dict(passed=False,output='PRIVATE'))
+        project, = self.flow.projects()
+        self.assertEqual(project['status'],'failed_holdout')
+        self.assertNotIn('PRIVATE',json.dumps(project))
+
+    def test_abandoned_engine_is_not_live(self):
+        root = self.flow.FACTORY/'changes/o-app-7'/str(int(time.time()))
+        write(root/'status.json',dict(phase='engine'))
+        write(root/'pid','999999999')
+        self.assertTrue(any(i['active'] and i['issue']=='o/app#7' for i in self.flow.requests(time.time())))
+        issue = next(i for i in self.flow.requests(time.time()+600) if i['issue']=='o/app#7')
+        self.assertFalse(issue['active'])
+        self.assertTrue(issue['runs'][0]['stale'])
+
     def test_direct_progress_omits_draft_and_private_details(self):
         info = dict(status='trying', commands=4, checks=1, reason='private', files=['app.py'])
         self.assertEqual(self.flow.direct_view(dict(progressive=info)), dict(status='trying',commands=4,checks=1))
@@ -327,11 +355,12 @@ class Flow(unittest.TestCase):
         self.addCleanup(server[0].shutdown)
         base = f'http://127.0.0.1:{server[0].server_address[1]}'
         self.assertEqual(urllib.request.urlopen(base + '/health').read(), b'ok\n')
-        self.assertIn(b'Control desk', urllib.request.urlopen(base + '/control').read())
+        self.assertIn(b'Factory', urllib.request.urlopen(base + '/control').read())
         self.assertIn(b'clipboard', urllib.request.urlopen(base + '/control.js').read())
         page = urllib.request.urlopen(base + '/')
         self.assertIn("default-src 'none'", page.headers['Content-Security-Policy'])
-        self.assertIn('o/my-app#3', page.read().decode())
+        self.assertIn(b'Work now', page.read())
+        self.assertIn(b'o/my-app#3', urllib.request.urlopen(base + '/timeline').read())
         self.assertIn("Scheduler sample missing", urllib.request.urlopen(base + "/gpu").read().decode())
         self.assertIn("GPU utilization · unavailable", self.flow.scheduler())
         self.assertEqual(self.flow.scheduler().count('class="big">—'), 3)

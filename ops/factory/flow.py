@@ -145,7 +145,7 @@ def step_metrics(state):
         total['untimed'] |= use['untimed']
         total['attempts'] += 1
         total['first'] = total['first'] or began
-        total['last'] = checked or worked or total['last']
+        total['last'] = checked or worked or mtime(attempt/'trajectory.jsonl') or began
         for key in ('turns', 'generated', 'generate_s', 'prompt', 'prompt_s', 'model_s'):
             total[key] += use[key]
         total['gpu_wait_s'] += paused
@@ -211,6 +211,7 @@ def queue_rounds(engine, producers=None, stage=0):
                           'parents':[p['id'] for p in (atom.get('handoff') or {}).get('upstream',[])],
                           'writes':len(atom.get('files',[])), 'reads':len(atom.get('read',[])), 'objective': (step.get('objective') or '')[:600], 'objective_cut':len(step.get('objective') or '')>600,
                           'status': result.get('status') or ('running' if start else 'not reached' if ended else 'waiting'),
+                          'updated': end or metrics['last'] or start,
                           'attempts': result.get('attempts') or metrics['attempts'] or None,
                           'detail': (result.get('detail') or '')[:400],
                           'acceptance': (result.get('acceptance') or '')[:200], 'start': start, 'end': end,
@@ -323,11 +324,25 @@ def direct_view(record):
     return dict(counts, status=info['status'])
 
 
+def activity(engine, rounds):
+    return max([mtime(engine/'record.json') or 0, mtime(engine/'request-budget.json') or 0] +
+               [s.get('updated') or 0 for r in rounds for s in r['steps']])
+
+
 def run_view(folder, now):
     status = read_json(folder / 'status.json', {}) or {}
     record = read_json(folder / 'engine' / 'record.json', {}) or {}
     rounds = queue_rounds(folder / 'engine')
     finished = status.get('phase') in ('done', 'failed')
+    updated = max(activity(folder/'engine', rounds), mtime(folder/'status.json') or 0)
+    stale = not finished and now - updated > 300
+    if stale and (folder/'pid').is_file():
+        try:
+            pid = int((folder/'pid').read_text())
+            args = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+            stale = os.fsencode(folder) not in args
+        except (ValueError, OSError):
+            pass
     start = int(folder.name)
     end = (mtime(folder / 'status.json') or now) if finished else now
     final = record.get('final') or {}
@@ -336,7 +351,7 @@ def run_view(folder, now):
     explore = read_json(folder / 'explore' / 'explore.json')
     return {
         'id': folder.name, 'workers': worker_runtimes(folder), 'usage': role_usage(folder),
-        'progressive': direct_view(record),
+        'progressive': direct_view(record), 'updated': updated, 'stale': stale,
         'integration_check': (record.get('integration_test') or {}).get('passed'), 'start': start, 'end': end, 'finished': finished,
         'phase': status.get('phase'), 'outcome': status.get('outcome'), 'error': (status.get('error') or '')[:500],
         'pr': status.get('pr'), 'code': (folder / 'code.sha').read_text().strip() if (folder / 'code.sha').exists() else None,
@@ -377,7 +392,7 @@ def requests(now, days=DAYS):
         views = [run_view(r, now) for r in sorted(recent, key=lambda r: int(r.name), reverse=True)]
         out.append({'issue': issue, 'title': title[:200], 'runs': views, 'link': f'{FORGE}/{issue.replace("#", "/issues/")}',
                     'log': [{'at': e.get('at'), 'text': str(e.get('text', ''))[:300]} for e in by_issue.get(issue, [])[-40:]],
-                    'active': not views[0]['finished'], 'updated': max(v['end'] for v in views)})
+                    'active': not views[0]['finished'] and not views[0]['stale'], 'updated': max(v['updated'] for v in views)})
     known = {r['issue'] for r in out}
     for issue, rows in by_issue.items():  # questions and anything else the loop handled without a build
         if issue and issue not in known and rows and rows[-1].get('at', '') >= time.strftime('%Y-%m-%d', time.localtime(now - days * 86400)):
@@ -459,12 +474,17 @@ def projects():
     """Private evaluation projects only. Return counters and queue metadata, never the oracle or traces verbatim."""
     rows = []
     folders = sorted((FACTORY/'projects').glob('*/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
-    for path in folders[:12]:
-        root = path.parent
-        if path.is_symlink() or root.is_symlink() or not re.fullmatch('[a-zA-Z0-9_-]+',root.name):
+    trials = sorted(FACTORY.glob('*/engine/record.json'),key=lambda p:mtime(p) or 0,reverse=True)
+    for path in folders[:12] + trials[:12]:
+        trial = path in trials
+        root = path.parent.parent if trial else path.parent
+        if path.is_symlink() or path.parent.is_symlink() or root.is_symlink() or not re.fullmatch('[a-zA-Z0-9_-]+',root.name):
             continue
         data = read_json(path,{}) or {}
-        calls = (read_json(root/'request-budget.json',{}) or {}).get('calls',[])
+        if trial and data.get('loop') != 'atoms':
+            continue
+        ledger = path.parent/'request-budget.json'
+        calls = (read_json(ledger,{}) or {}).get('calls',[])
         stages, producers = [], {}
         roles = {}
         for call in calls:
@@ -480,7 +500,22 @@ def projects():
             role['calls'] += 1
             role['tokens'] += (call.get('usage') or {}).get('total_tokens',0)
             role['errors'] += int(call.get('status')=='error')
-        last = mtime(path) or 0
+        last = max(mtime(path) or 0, mtime(ledger) or 0)
+        if trial:
+            rounds = queue_rounds(path.parent)
+            for r in rounds:
+                for step in r['steps']:
+                    for field in ('objective', 'detail', 'acceptance'):
+                        step[field] = ''
+            last = max(last,activity(path.parent,rounds))
+            status = data.get('status') or ('building' if rounds else 'planning')
+            check = root/'independent.json'
+            if status == 'delivered' and check.is_file() and not check.is_symlink():
+                passed = (read_json(check,{}) or {}).get('passed')
+                if isinstance(passed,bool):
+                    status = 'verified' if passed else 'failed_holdout'
+            stages.append(dict(goal='Standalone trial',status=status,rounds=rounds))
+            data = dict(status=status,progressive=direct_view(data))
         for i,goal in enumerate(data.get('outline',[])):
             folder = root/'stages'/str(i)/'engine'
             record = read_json(folder/'record.json',{}) or {}
@@ -488,13 +523,13 @@ def projects():
             status = record.get('status') or ('accepted' if i<len(data.get('memory',[])) else
                       'building' if data.get('current')==i else 'waiting')
             stages.append(dict(goal=str(goal)[:350]+('…' if len(str(goal))>350 else ''),status=status,rounds=rounds))
-            last = max(last,mtime(folder/'record.json') or 0)
+            last = max(last,activity(folder,rounds))
         rows.append(dict(name=root.name,status=data.get('status','unknown'),stages=stages,roles=roles,
                          parent=(data.get('parent') or {}).get('name'),
                          regression=(data.get('regression') or {}).get('passed'),
                          holdout=(data.get('independent') or {}).get('passed'),
                          started=data.get('started'),finished=data.get('finished'),
-                         updated=max(last,mtime(root/'request-budget.json') or 0),
+                         updated=last, direct=data.get('progressive') if trial else None,
                          role=(calls[-1].get('role') if calls and calls[-1].get('status')=='incomplete' else None),
                          calls=len(calls),tokens=sum((c.get('usage') or {}).get('total_tokens',0) for c in calls),
                          missing=sum(not c.get('usage') for c in calls)))
@@ -725,7 +760,7 @@ def render(data):
     legend = ''.join(f'<span class="key" style="background:{c}">{e(LABELS.get(k, k))}</span>' for k, c in COLORS.items())
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style></head><body>
-<header><h1>Factory · <a href="/control">Control desk</a></h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
+<header><h1>Factory · <a href="/">Home</a></h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
 <section class="cards">{"".join(cards)}</section>
 <h2>Requests <small class="legend">{legend}</small></h2>{"".join(reqs) or "<div class=muted>nothing in the last days</div>"}
 <section class="cols"><div><h2>Services</h2><table>{services or "<tr><td>none</td></tr>"}</table>
@@ -841,13 +876,13 @@ def serve(bind, port):
                 body, kind = b'ok\n', 'text/plain'
             elif path == "/gpu":
                 body, kind = scheduler().encode(), "text/html; charset=utf-8"
-            elif path in ('/control', '/control.js'):
-                file = 'control.html' if path == '/control' else 'control.js'
+            elif path in ('/', '/control', '/control.js'):
+                file = 'control.js' if path == '/control.js' else 'control.html'
                 body = Path(__file__).with_name(file).read_bytes()
-                kind = 'text/html; charset=utf-8' if path == '/control' else 'text/javascript'
+                kind = 'text/javascript' if path == '/control.js' else 'text/html; charset=utf-8'
             elif path == '/api.json':
                 body, kind = json.dumps(cache.get()).encode(), 'application/json'
-            elif path == '/':
+            elif path == '/timeline':
                 body, kind = render(cache.get()).encode(), 'text/html; charset=utf-8'
             else:
                 self.send_error(404)
@@ -856,7 +891,7 @@ def serve(bind, port):
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
-                             ("; script-src 'self'; connect-src 'self'" if path == '/control' else ""))
+                             ("; script-src 'self'; connect-src 'self'" if path in ('/', '/control') else ""))
             self.end_headers()
             self.wfile.write(body)
 

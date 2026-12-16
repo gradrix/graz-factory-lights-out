@@ -71,13 +71,9 @@ function drawCpu(check) {
 }
 function draw() {
   if (!data) return
-  const monitor=location.hash==='#atoms'
-  get('desk').hidden=monitor
-  get('atoms').hidden=!monitor
-  get('page').textContent=monitor?'Atom monitor':'Control desk'
   drawCpu(data.cpu_check)
   drawPool(data.pool)
-  if (monitor) drawMonitor()
+  drawMonitor()
   const experimental=get('experiments').checked
   const apps=data.inventory.filter(a=>a.experiment===experimental)
   const old=target.value
@@ -111,9 +107,11 @@ function draw() {
     if (repo.split('/')[1]?.startsWith('u29-eval-')!==experimental) continue
     const card=add(requests,'article'), run=req.runs[0]
     add(card,'small',req.issue+' · ')
-    add(card,'strong',run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
+    add(card,'strong',run?.stale?'No recent activity':run?.deploy?.phase || run?.outcome || run?.phase || 'Thread')
     if (run?.workers?.length) add(card,'small',' · '+run.workers.join(', '))
     add(card,'h3',req.title)
+    if(run?.rounds?.length || run?.progressive)
+      add(card,'button','Inspect build').onclick=()=>inspectBuild(req.issue+'/'+run.id)
     if (run?.usage?.length) {
       const details=add(card,'details')
       details.id=req.issue+'-usage'
@@ -142,31 +140,80 @@ async function refresh() {
     if (!response.ok) throw Error()
     data=await response.json()
     draw()
-  } catch {get('status').textContent='Refresh failed · data may be stale'}
+    document.body.classList.remove('offline')
+  } catch {document.body.classList.add('offline');get('status').textContent='Refresh failed · data may be stale'}
 }
 refresh()
 setInterval(refresh,15000)
-window.addEventListener('hashchange',draw)
+function navigate(){
+  if(location.hash==='#atoms')get('atoms').open=true
+}
+navigate()
+window.addEventListener('hashchange',navigate)
 
 const number = n => n==null ? '—' : n.toLocaleString()
 const duration = s => s==null ? '—' : s<60 ? Math.round(s)+'s' : Math.floor(s/60)+'m '+Math.floor(s%60)+'s'
 const clock = t => t ? new Date(t*1000).toLocaleTimeString() : '—'
-let selectedAtom
-get('build').onchange=()=>{selectedAtom=null;drawMonitor()}
+let selectedAtom,pinned
+function inspectBuild(key,atom){
+  pinned=key
+  selectedAtom=atom
+  get('atoms').open=true
+  drawMonitor()
+  get('atoms').scrollIntoView()
+}
+get('build').onchange=()=>{pinned=get('build').value;selectedAtom=null;drawMonitor()}
+function drawWork(builds){
+  const live=builds.filter(b=>b.live), current=get('current'), queue=get('queue'), alerts=get('alerts')
+  for(const node of [current,queue,alerts])node.replaceChildren()
+  const lease=data.infra.lease, holder=lease?.holder, waiting=lease?.waiting||[]
+  const jobs=waiting.filter(j=>j.name?.startsWith('factory:'))
+  const active=live.flatMap(b=>b.stages.flatMap((s,i)=>s.rounds.flatMap(r=>
+    r.steps.filter(a=>a.status==='running').map(a=>({b,a,key:[b.key,i,r.name,a.id].join('/')})))))
+  add(current,'small','FACTORY  /  '+live.length+' active builds')
+  add(current,'h2',active.length?active.length+' running atom'+(active.length===1?'':'s'):'No running atoms detected')
+  for(const {b,a,key} of active){
+    const trace=a.traces.at(-1)
+    const phase=trace?.pending?'Model response pending':trace?.worked?'Verifying':trace?.tools.at(-1)?.name||'Starting'
+    const button=add(current,'button',b.title+'  /  '+a.id+'  ↗')
+    add(button,'div',phase+' · '+a.turns+' turns · '+duration(data.at-a.start)+' elapsed')
+    button.onclick=()=>inspectBuild(b.key,key)
+  }
+  for(const b of live.filter(b=>!active.some(x=>x.b===b))){
+    const phase=b.direct?.status==='trying'?'Pi working · '+b.direct.commands+' shell calls':b.role||b.status
+    add(current,'button',b.title+' · '+phase+' ↗').onclick=()=>inspectBuild(b.key)
+  }
+  if(!live.length)add(current,'p',jobs.length?'Factory is waiting for GPU time.':
+    holder?.name?.startsWith('factory:')?'Factory holds the GPU. No active step reported yet.':'No active build reported.')
+  if(['reviewing','prototyping'].includes(data.study?.status))add(current,'small','Research · '+data.study.status)
+  add(queue,'small','GPU  /  '+(data.infra.gpu?data.infra.gpu.util+'% utilization':'telemetry unavailable'))
+  add(queue,'h2',holder?(holder.idle?'Lending · ':'Assigned · ')+holder.name:lease?'Unassigned':'Scheduler unavailable')
+  add(queue,'small',waiting.length?'Waiting for GPU':'No waiters reported')
+  for(const job of waiting)add(queue,'p',job.name+' · '+job.cls)
+  add(queue,'a','Scheduler details','/gpu')
+  for(const req of data.requests){
+    const run=req.runs[0]
+    if(run?.stale)add(alerts,'a',req.issue+' · No recent activity since '+new Date(run.updated*1000).toLocaleString()+' · Review issue ↗',req.link)
+  }
+}
 function drawMonitor(){
-  const select=get('build'), previous=select.value, rail=get('rail'), focus=get('focus'), counts=get('counts')
-  const builds=(data.projects||[]).map(p=>({...p,key:'project/'+p.name,title:'Trial · '+p.name}))
+  const select=get('build'), rail=get('rail'), focus=get('focus'), counts=get('counts')
+  const builds=(data.projects||[]).map(p=>({...p,key:'project/'+p.name,title:'Trial · '+p.name,
+    live:!p.finished && ['planning','building','running'].includes(p.status) && data.at-p.updated<300}))
   for(const req of data.requests) for(const run of req.runs){
-    if(!run.rounds?.length && !run.progressive) continue
+    if(!run.rounds?.length && !run.progressive && run.finished) continue
     builds.push({key:req.issue+'/'+run.id,title:req.issue+' · '+clock(run.start),direct:run.progressive,
+      live:!run.finished&&!run.stale,updated:run.updated,finished:run.finished,
       status:run.outcome||run.phase,stages:[{goal:run.objective,status:run.outcome||run.phase,rounds:run.rounds}],
       calls:run.usage?.reduce((n,r)=>n+r.calls,0),tokens:run.usage?.reduce((n,r)=>n+r.tokens,0),
       missing:run.usage?.some(r=>r.missing)})
   }
+  builds.sort((a,b)=>Number(b.live)-Number(a.live)||b.updated-a.updated)
+  drawWork(builds)
   for(const el of [rail,focus,counts,select]) el.replaceChildren()
-  for(const b of builds) add(select,'option',b.title+' · '+b.status).value=b.key
+  for(const b of builds) add(select,'option',(b.live?'Active · ':'History · ')+b.title+' · '+b.status).value=b.key
   get('progress').replaceChildren()
-  const b=builds.find(row=>row.key===previous)||builds.find(row=>['planning','building','running'].includes(row.status))||builds[0]
+  const b=builds.find(row=>row.key===pinned)||builds[0]
   for(const id of ['signals','allocation']) get(id).replaceChildren()
   const g=data.infra.gpu, holder=data.infra.lease?.holder
   get('resource').textContent='Rig · '+(g?g.name+' · '+g.util+'% GPU · '+g.mem_used+' / '+g.mem_total+' MiB · '+g.temp+' °C':'GPU telemetry unavailable')+
@@ -178,6 +225,8 @@ function drawMonitor(){
     (study.queued?' · next review queued':'')
   if(!b){get('graph').replaceChildren();add(focus,'p','No recorded builds in this window.');return}
   select.value=b.key
+  if(!b.live)add(get('signals'),'strong','History · last reported '+b.status)
+  if(pinned)add(get('signals'),'button','Follow latest build').onclick=()=>{pinned=null;selectedAtom=null;drawMonitor()}
   if(b.direct){
     const labels={trying:'Pi attempt',submitted:'Pi proposal submitted',escalated:'Handed to planner'}
     add(get('signals'),'strong',labels[b.direct.status]+' · '+b.direct.commands+' shell call'+(b.direct.commands===1?'':'s')+' · '+b.direct.checks+' suite run'+(b.direct.checks===1?'':'s'))
@@ -228,7 +277,7 @@ function drawMonitor(){
         button.className=a.status==='running'?'working':a.status==='accepted'?'ok':a.status==='exhausted'?'bad':''
         if(a.overlap) add(button,'small','Pipeline · '+a.overlap+(a.launch_lead_s!=null?' · launched '+a.launch_lead_s+'s early':''))
         add(button,'small',a.status+' · '+a.traces.length+(a.traces.length===1?' attempt · ':' attempts · ')+number(a.generated+a.prompt)+' tokens')
-        button.onclick=()=>{selectedAtom=id;drawMonitor();if(innerWidth<=740)focus.scrollIntoView({block:'start'})}
+        button.onclick=()=>{pinned=b.key;selectedAtom=id;drawMonitor();if(innerWidth<=740)focus.scrollIntoView({block:'start'})}
         const item={id,a,button,i,j,repair:round.repair_of}
         nodes.push(item)
         if(id===selectedAtom)chosen=item

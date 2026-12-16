@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Factory · Control desk</title>
+<title>Factory · Work overview</title>
 <style>
 *{box-sizing:border-box}body{margin:auto;max-width:1180px;padding:24px;color:#192f34;background:#f1f5f4;font:16px/1.5 system-ui}
 nav,header,.row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}nav{border-bottom:1px solid #c8d6d3;padding-bottom:14px}nav b,header h1{margin-right:auto}
@@ -53,18 +53,30 @@ border:1px solid #aebfbe;color:#1c3e44;background:#f8fbfb;box-shadow:0 2px 6px #
 :is(#cpu,#pool){margin-bottom:20px}:is(#cpu,#pool) article{flex:1 1 270px;margin:0;padding:12px 16px}
 :is(#cpu,#pool) .passed{border-left:5px solid #00796b}:is(#cpu,#pool) .running{border-left:5px solid #2976b7}
 :is(#cpu,#pool) .failed,:is(#cpu,#pool) .stale,:is(#cpu,#pool) .missing{border-left:5px solid #c16932}
+#now{display:grid;grid-template-columns:1.4fr 1fr;gap:12px;margin-bottom:16px}
+#now article{margin:0}#now small{display:block}#now h2{margin:6px 0}
+#current{color:white;background:#10383b}#current small{color:#b4d7d2}#current button{background:#e2f5ef;color:#10383b;text-align:left;margin-bottom:0;overflow-wrap:anywhere}
+#queue p{margin:5px 0}#queue small{margin-top:8px}#alerts a{display:block;margin:10px 0}
+body.offline #now{opacity:.55}body.offline #status{color:#91301b}
+details.panel{margin-bottom:20px}details.panel>summary{padding:12px 0;font-weight:650;font-size:16px;color:#00665d}
+@media(max-width:740px){#now{grid-template-columns:minmax(0,1fr)}}
 </style>
-<nav><b>Factory</b><a href="#atoms">Atom monitor</a><a href="#ask">Ask</a><a href="#apps">Applications</a><a href="/">Timeline</a><a href="/gpu">GPU</a><a href="https://skills.ts.vpn.lmgx.site/#updates">Skills</a></nav>
-<header><h1 id="page">Control desk</h1><span id="status" role="status">Connecting…</span></header>
-<section id="pool" hidden></section><section id="cpu" hidden></section>
-<section id="atoms" hidden>
+<nav><b>Factory</b><a href="#ask">New request</a><a href="#requests">Requests</a><a href="#apps">Applications</a><a href="#atoms">Build details</a><a href="https://skills.ts.vpn.lmgx.site/">Skills Lab ↗</a></nav>
+<header><h1 id="page">Work now</h1><span id="status" role="status">Connecting…</span></header>
+<div id="now"><article id="current"></article><article id="queue"></article></div>
+<div id="alerts"></div>
+<details class="panel" id="atoms"><summary>Build history &amp; atom details</summary>
+<section>
 <div class="console"><div class="row"><label for="build">BUILD</label><select id="build"></select></div>
 <div id="resource"></div><small id="study" hidden></small><div id="counts"></div><div id="progress"></div></div>
 <section class="pathview"><div class="row"><h2>Execution graph</h2><small>Solid · file handoff　 Dashed · repair</small></div>
 <div id="signals"></div><div id="graph" tabindex="0" aria-label="Select an atom to inspect its attempts"></div>
 <div id="allocation"></div></section>
 <div class="monitor"><div id="rail"></div><article id="focus"></article></div>
-</section>
+</section></details>
+<details class="panel"><summary>Infrastructure &amp; diagnostics</summary>
+<p><a href="/gpu">GPU scheduler</a> · <a href="/timeline">Request timelines</a></p>
+<section id="pool" hidden></section><section id="cpu" hidden></section></details>
 <main id="desk"><section><label><input id="experiments" type="checkbox"> Show evaluation repositories only</label>
 <h2>Recent conversations</h2><div id="requests"></div><h2 id="apps">Applications & repositories</h2><div id="inventory"></div></section>
 <aside id="ask"><h2>Ask Factory</h2>
