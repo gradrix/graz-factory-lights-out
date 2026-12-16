@@ -72,7 +72,7 @@ def merge(clone, step, result):
                       'prepared environment, so make this change by hand and start a new queue from it')
         return None
     git(clone, '-c', 'user.name=gflo', '-c', 'user.email=gflo@local', 'commit', '-q', '--allow-empty',
-        '-m', f'gflo queue step {step["id"]} {marker}', '-m', step['objective'].strip())
+        '-F', '-', input=f'gflo queue step {step["id"]} {marker}\n\n' + step['objective'].strip() + '\n')
     return git(clone, 'rev-parse', 'HEAD')
 
 

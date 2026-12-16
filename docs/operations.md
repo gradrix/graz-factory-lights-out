@@ -932,3 +932,19 @@ receive producer and consumer handoffs. In local specialist mode, if earlier
 repairs exhausted the ordinary allowance before the first integration failure,
 a reviewer may justify one further round by citing an added line and explaining
 the implementation error. The original probe, QA and wall deadline still apply.
+
+### Sizing an atom plan
+
+Plan length, acceptance count, nonempty behaviour descriptions and positive
+line estimates have no fixed upper bound in the atom validator. The line count
+is an estimate. Acceptance still checks every criterion. Each Pi worker gets
+its declared files and the full criteria. The queue commits long objectives
+through standard input. For compatible local model servers, structured_plan
+requests a JSON schema for the planner. The paired evaluation enables it.
+
+Split work by independently testable behaviour. Each step retains its own
+scope (three writable files, three additional inputs, up to two superseded
+tests). The Pi file boundary of 256000 bytes also applies to generated test
+files and the independent probe. Repository snapshots and diagnostic excerpts
+are bounded. A complete plan with all its tests still has to fit a model
+response and its repairs have to fit the context window and request deadline.

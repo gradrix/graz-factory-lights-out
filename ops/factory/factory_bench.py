@@ -40,7 +40,7 @@ def local_config(base):
     config = {k:base[k] for k in ('image','endpoint','api_key_file','sampling') if k in base}
     return dict(config, model='qwen4-35b',mode='local',loop='atoms',worker='pi',use_server_context=True,
                 role_reasoning={'coder':'xhigh'},thinking_budget=None, public_docs=False,
-                atom_context=True,scratch_python=True,request_budget=dict(seconds=5400,max_calls=100))
+                atom_context=True,scratch_python=True,structured_plan=True,request_budget=dict(seconds=5400,max_calls=100))
 
 
 def seed(repo):

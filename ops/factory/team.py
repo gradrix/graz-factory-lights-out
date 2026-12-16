@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from gflo import public_docs, gpu_turn
+from gflo.atom_context import FILE_BYTES
 from gflo.sandbox import Sandbox, DEFAULT_IMAGE
 import engine
 import modes
@@ -47,8 +48,8 @@ def specialists(config, registry, client_for, record, text):
 
 def check_probe(answer):
     code = answer.get('probe') if isinstance(answer, dict) else None
-    if not isinstance(code, str) or len(code) > 12000:
-        return 'expected probe string up to 12000 characters'
+    if not isinstance(code, str) or len(code.encode(errors='surrogatepass')) > FILE_BYTES:
+        return f'expected probe string up to {FILE_BYTES} bytes'
     if code:
         try:
             tree = ast.parse(code)

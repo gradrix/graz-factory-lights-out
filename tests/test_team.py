@@ -51,6 +51,8 @@ class TeamTests(unittest.TestCase):
         for value in (None, {}, {'probe':'if'}, {'probe':'print(1)'}, {'probe':'x'*13000}):
             self.assertTrue(team.check_probe(value))
         self.assertIsNone(team.check_probe(dict(probe='')))
+        self.assertIsNone(team.check_probe(dict(probe='assert True\n#'+'x'*18000)))
+        self.assertTrue(team.check_probe(dict(probe='assert True\n#'+'x'*team.FILE_BYTES)))
         self.record.save('test_design',dict(probe=''))
         self.assertIn('skipped',team.integration(self.record,self.config,'.','abc'))
 

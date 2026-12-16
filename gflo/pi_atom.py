@@ -49,7 +49,7 @@ def tool(root, task, sandbox, name, args):
         if (path not in allowed or not file.is_relative_to(root) or file.resolve() != file
                 or '..' in Path(path).parts or '.git' in Path(path).parts or Path(path).is_absolute()):
             raise ValueError('outside atom scope')
-        if file.exists() and (not file.is_file() or file.stat().st_nlink != 1 or file.stat().st_size > 256000):
+        if file.exists() and (not file.is_file() or file.stat().st_nlink != 1 or file.stat().st_size > atom_context.FILE_BYTES):
             raise ValueError('expected a small regular file')
         if name == 'read':
             return dict(text=file.read_text())
@@ -60,7 +60,7 @@ def tool(root, task, sandbox, name, args):
             text = old.replace(args['old'], args['new'])
         else:
             text = args['text']
-        if len(text.encode()) > 256000:
+        if len(text.encode()) > atom_context.FILE_BYTES:
             raise ValueError('file too large')
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)

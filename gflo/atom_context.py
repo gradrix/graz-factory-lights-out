@@ -1,6 +1,8 @@
 """Small, current views of a worker's declared files. All reads use the normal scope guard."""
 import json
 
+FILE_BYTES = 256000  # shared with the Pi file tools
+
 
 def schema(name, description, **types):
     return dict(type='function', function=dict(name=name, description=description, parameters=dict(

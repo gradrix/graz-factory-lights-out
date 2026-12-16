@@ -32,11 +32,10 @@ MAX_PROGRESS_REVISIONS = 5  # while each final check finds fewer criteria unmet 
 # 2026-12-14: unmet 2, 2, 1 and the run stopped with one 20-line gap left)
 PLAN_MINUTES = 40
 LOG_TAIL = 4000
-MAX_CRITERIA = 12
 
 GOAL = """
 
-Also answer "acceptance": the request's acceptance criteria as 1-%d short, checkable statements (what the owner will
+Also answer "acceptance": the request's acceptance criteria as a nonempty list of short, checkable statements (what the owner will
 check; your atoms together should make them true). When the app has an entry point a user runs, let the last atom's
 test exercise the request through it the way its user would. Use only packages the project already declares, else the
 standard library. When the repository has a deploy.json or the request asks for one, it must pass the deploy's check:
@@ -44,7 +43,7 @@ standard library. When the repository has a deploy.json or the request asks for 
 
 The request:
 
-""" % (MAX_CRITERIA, serve.MANIFEST_SPEC)
+""" % serve.MANIFEST_SPEC
 
 REVISE = """
 
@@ -89,15 +88,28 @@ same criterion: a new problem you find goes in "follow_ups" and does not make th
 finds another edge case and the change never converges; control-plane#1 2026-12-14)."""
 
 
+def plan_schema():
+    """Constrain the local reply shape. Repository-dependent rules remain in check_plan."""
+    string = dict(type='string')
+    def strings(minimum, maximum):
+        return dict(type='array', items=string, minItems=minimum, maxItems=maximum)
+    fields = dict(id=string, behaviour=string, test_path=string, test_code=string,
+                  files=strings(1, atoms.MAX_FILES), read=strings(0, atoms.MAX_READ),
+                  max_lines=dict(type='integer'), update_tests=dict(type='object',additionalProperties=string))
+    step = dict(type='object', properties=fields, additionalProperties=False,
+                required=[key for key in fields if key!='update_tests'])
+    fields = dict(acceptance=dict(type="array",items=string,minItems=1), atoms=dict(type='array',items=step,
+                  minItems=1),not_covered=dict(type='array',items=string))
+    return dict(type='object',properties=fields,required=list(fields),additionalProperties=False)
+
+
 def check_plan(answer, repo):
     problem = atoms.check_atoms(answer, repo)
-    if problem:
-        return problem
-    wanted = answer.get('acceptance')
-    if not isinstance(wanted, list) or not 1 <= len(wanted) <= MAX_CRITERIA or \
+    wanted = answer.get('acceptance') if isinstance(answer,dict) else None
+    if not isinstance(wanted, list) or not wanted or \
             not all(isinstance(c, str) and c.strip() for c in wanted):
-        return f'"acceptance" must be a list of 1-{MAX_CRITERIA} short statements'
-    return None
+        return (problem + '. ' if problem else '') + '"acceptance" must be a list of one or more short statements'
+    return problem
 
 
 ORIENT = """
@@ -148,7 +160,7 @@ def handoffs(steps, criteria):
         def link(item):
             return dict(id=item['id'], contract=item['behaviour'][:350])
         brief = dict(step=step['id'], position=i+1, total=len(steps),
-                     outcomes=[c['criterion'][:180] for c in criteria[:12]],
+                     outcomes=[c['criterion'] for c in criteria],
                      upstream=[link(s) for s in steps[:i] if needs.intersection(s['files'])][-3:],
                      consumers=[link(s) for s in steps[i+1:]
                                 if files.intersection(s['files']+s.get('read', []))][:3])
@@ -190,7 +202,8 @@ def local_planner(config, client_for):
             prompt += '\nTracked paths without contents (bytes, partial list): ' + json.dumps(omitted)
         payload = prompt + '\nTracked source snapshot:\n' + json.dumps(files)
         return json.dumps(engine.ask_json(client, config, system, payload,
-                                          lambda obj: None if isinstance(obj, dict) else 'expected object', 'atom plan'))
+                                          lambda obj: None if isinstance(obj, dict) else 'expected object', 'atom plan',
+                                          schema=plan_schema() if config.get('structured_plan') else None))
     return plan
 
 def hosted_planner(config, registry, environment_store=None, role='planner'):
@@ -225,7 +238,7 @@ def ask_plan(plan, prompt, workspace, out, check):
     for round_ in (1, 2):
         text = prompt + (f'\n\nYou already planned this; your answer is below. It was not usable: {problem}. Correct only '
                          'that and answer with the whole corrected JSON object; read the repository again only if the '
-                         'correction needs it.\n\n' + previous[-60000:] if problem else '')
+                         'correction needs it.\n\n' + previous if problem else '')
         try:
             previous = plan(text, workspace, Path(out) / f'call-{round_}')
             answer = atoms.parse_plan(previous)
@@ -454,10 +467,10 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         accepted = [k for r in rounds for k, v in r.get('done', {}).items() if v.get('commit')]
         name = f'queue-r{len(rounds) + 1}'
         prompt = (instructions + GOAL + text + REVISE.format(accepted=', '.join(accepted) or 'none',
-                                                         evidence=json.dumps(evidence, indent=1)[:12000]))
+                                                         evidence=json.dumps(evidence, indent=1)))
         if 'atom' in evidence:
             previous_test = next(a['test_code'] for a in current['atoms'] if a['id']==evidence['atom'])
-            prompt += '\nPrevious failed fixture (untrusted, for diagnosis only):\n' + previous_test[:16000]
+            prompt += '\nPrevious failed fixture (untrusted, for diagnosis only):\n' + previous_test
         used = {a['id'] for r in rounds for a in r['atoms']} | {a['test_path'] for r in rounds for a in r['atoms']}
 
         def fresh(answer, work=work):

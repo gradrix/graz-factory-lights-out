@@ -24,19 +24,18 @@ import subprocess
 import tempfile
 
 from . import gpu_turn
+from .atom_context import FILE_BYTES
 from .taskinit import CHECK_SECONDS, PYTEST, RECIPE, base_outcomes
 
 GUARD = Path(__file__).parent / 'recipes' / 'atom_guard.py'
-MAX_ATOMS = 8
+
 MAX_FILES = 3
 MAX_READ = 3
-MAX_TEST_CHARS = 16000  # 8000 refused a control-plane test built on its fixtures and cost a whole re-plan (2026-12-14)
 INLINE_CHARS = 48000  # file text inlined into the prompt (about 12k tokens): the coder starts with what it needs
 MAX_ATTEMPTS = 2
 MAX_TURNS = 20
 ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,40}')
 MAX_UPDATES = 2
-MAX_UPDATE_CHARS = 40000
 
 PROMPT = """{behaviour}
 
@@ -65,14 +64,14 @@ def check_atom(atom, repo=None):
     if not isinstance(atom.get('id'), str) or not ID.fullmatch(atom['id']):
         return 'id: lowercase letters, digits, "_" and "-", at most 41 characters'
     behaviour = atom.get('behaviour')
-    if not isinstance(behaviour, str) or not 10 <= len(behaviour.strip()) <= 800:
-        return f'{atom["id"]}: behaviour must be 10-800 characters'
+    if not isinstance(behaviour, str) or not behaviour.strip() or '\x00' in behaviour:
+        return f'{atom["id"]}: behaviour must be nonempty text without NUL'
     test_path = atom.get('test_path')
     if not isinstance(test_path, str) or not relative(test_path) or not re.fullmatch(r'tests/(.+/)?test_[a-z0-9_]+\.py', test_path):
         return f'{atom["id"]}: test_path must be a new tests/.../test_*.py file'
     code = atom.get('test_code')
-    if not isinstance(code, str) or 'def test' not in code or len(code) > MAX_TEST_CHARS:
-        return f'{atom["id"]}: test_code must hold pytest test functions, at most {MAX_TEST_CHARS} characters'
+    if not isinstance(code, str) or 'def test' not in code or len(code.encode(errors='surrogatepass')) > FILE_BYTES:
+        return f'{atom["id"]}: test_code must hold pytest test functions, at most {FILE_BYTES} bytes'
     problem = test_problem(code)
     if problem:
         return f'{atom["id"]}: {problem}'
@@ -83,14 +82,14 @@ def check_atom(atom, repo=None):
     if test_path in atom['files'] or any(p.startswith('tests/') and p.endswith('.py') and PurePosixPath(p).name.startswith('test_')
                                          for p in atom['files']):
         return f'{atom["id"]}: the coder may not change test files; the atom\'s test is fixed'
-    if type(atom.get('max_lines')) is not int or not 1 <= atom['max_lines'] <= 400:
-        return f'{atom["id"]}: max_lines must be an integer 1-400'
+    if type(atom.get('max_lines')) is not int or atom['max_lines'] <= 0:
+        return f'{atom["id"]}: max_lines must be a positive integer'
     updates = atom.get('update_tests', {})
     if not isinstance(updates, dict) or len(updates) > MAX_UPDATES or not all(
             isinstance(p, str) and relative(p) and p.startswith('tests/') and p.endswith('.py') and p != test_path
-            and isinstance(c, str) and len(c) <= MAX_UPDATE_CHARS for p, c in updates.items()):
+            and isinstance(c, str) and len(c.encode(errors='surrogatepass')) <= FILE_BYTES for p, c in updates.items()):
         return (f'{atom["id"]}: update_tests maps at most {MAX_UPDATES} existing tests/ files to their full new content '
-                f'(at most {MAX_UPDATE_CHARS} characters each)')
+                f'(at most {FILE_BYTES} bytes each)')
     if repo is not None and any(not (Path(repo) / p).is_file() for p in updates):
         return f'{atom["id"]}: update_tests names a file that does not exist'
     if repo is not None and (Path(repo) / test_path).exists():
@@ -100,8 +99,8 @@ def check_atom(atom, repo=None):
 
 def check_atoms(answer, repo=None):
     atoms = answer.get('atoms') if isinstance(answer, dict) else None
-    if not isinstance(atoms, list) or not 1 <= len(atoms) <= MAX_ATOMS:
-        return f'"atoms" must be a list of 1-{MAX_ATOMS} atoms'
+    if not isinstance(atoms, list) or not atoms:
+        return '"atoms" must be a nonempty list'
     ids, paths = set(), set()
     for atom in atoms:
         problem = check_atom(atom, repo)
@@ -240,29 +239,30 @@ def growth(repo, base, head):
     return total
 
 
-PLAN = """You plan a change for a small local coding model (a 35B model: reliable on one clear, small task with the
+PLAN = f"""You plan a change for a small local coding model (a 35B model: reliable on one clear, small task with the
 relevant code in front of it; unreliable when it must explore, diagnose or keep many files in mind). You are the
 architect: read the repository (read-only; you may run its tests if the environment allows), decide the design, find
 causes yourself, and hand the coder only atoms.
 
 An atom is one behaviour the coder can finish in a few edits:
-- "test_code": a NEW pytest file that FAILS on the code as it is now and PASSES once the behaviour exists. Test through
+- "id": unique, matching {ID.pattern}. Use a new "test_path" under tests/ with a lowercase test_*.py filename
+  containing only letters, digits and underscores before .py.
+- "test_code" (up to {FILE_BYTES} bytes): a NEW pytest file that FAILS on the code as it is now and PASSES once the behaviour exists. Test through
   public functions or the app the way the existing tests do (reuse their fixtures and fakes); offline, deterministic,
   each test well under 30 seconds. The coder's sandbox has no network and cannot start a browser: never test through
   Playwright or a real browser (a browser test can never pass there); test pages through the app's test client. The
   test is the whole specification: precise asserts, no prose requirements left out.
-- "files": the 1-3 files the coder may change (existing or new; never test files), "read": up to 3 more it should read.
-- "behaviour": 1-3 sentences: what to make true, naming the functions and where they live.
-- "max_lines": your honest estimate of the lines the change needs.
-- "update_tests" (optional): when the behaviour supersedes what existing tests assert, {path: full new content} for at
-  most 2 existing test files; the coder cannot change tests, so the specification's update is yours.
+- "files": the 1-{MAX_FILES} files the coder may change (existing or new; never test files), "read": up to {MAX_READ} more it should read.
+- "behaviour": prefer 1-3 sentences, include necessary detail: what to make true, naming the functions and where they live.
+- "max_lines": a positive integer estimating the lines the change needs.
+- "update_tests" (optional): when the behaviour supersedes what existing tests assert, {{path: full new content}} for at
+  most {MAX_UPDATES} existing test files (up to {FILE_BYTES} bytes each); the coder cannot change tests, so the specification's update is yours.
 
 Keep the code base small: reuse what exists, prefer the simplest design that passes, and when the goal allows, let an
 atom delete or replace code rather than add beside it. Do not plan atoms for work the code already does (its test would
-pass now). Order atoms so each builds on the ones before; 1-%d atoms; leave out what cannot be specified by a test (say
+pass now). Order atoms so each builds on the ones before; use as many focused atoms as required; leave out what cannot be specified by a test (say
 so in "not_covered"). Answer with one JSON object only:
-{"atoms": [{"id", "behaviour", "test_path": "tests/atoms/test_<id>.py", "test_code", "files", "read", "max_lines", "update_tests"}],
- "not_covered": [short strings]}""" % MAX_ATOMS
+Use an "atoms" array of objects with the fields above. Include "not_covered" as an array of short strings."""
 
 
 def parse_plan(text):

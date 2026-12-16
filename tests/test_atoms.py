@@ -39,6 +39,15 @@ def atom(**changes):
 
 
 class TestPreflight(unittest.TestCase):
+    def test_large_plans_and_tests_keep_their_content(self):
+        big = atom(behaviour='contract '*600, max_lines=900,
+                   test_code='def test_example(): assert True\n#'+'x'*50000)
+        self.assertIsNone(atoms.check_atom(big))
+        self.assertIsNone(atoms.check_atom(atom(behaviour='Fix API')))
+        self.assertIn('behaviour',atoms.check_atom(atom(behaviour=' ')))
+        self.assertIn('bytes',atoms.check_atom(atom(test_code=big['test_code']+'é'*atoms.FILE_BYTES)))
+        self.assertIn(str(atoms.FILE_BYTES),atoms.PLAN)
+
     def test_invalid_python_before_coding(self):
         for body in ('assert (', 'break'):
             self.assertIn('syntax', atoms.check_atom(atom(test_code='def test_fixture():\n    '+body)))
@@ -83,7 +92,7 @@ class AtomTests(unittest.TestCase):
 
     def test_malformed_atoms_are_refused_with_the_reason(self):
         self.assertIsNone(atoms.check_atom(atom(), self.repo))
-        for change, reason in (({'id': 'Bad Id'}, 'id'), ({'behaviour': 'short'}, 'behaviour'),
+        for change, reason in (({'id': 'Bad Id'}, 'id'), ({'behaviour': ' '}, 'behaviour'),
                                ({'test_path': 'calc_test.py'}, 'test_path'), ({'test_path': 'tests/test_calc.py'}, 'exists already'),
                                ({'test_code': 'assert True'}, 'test_code'), ({'files': []}, 'files'),
                                ({'files': ['a.py', 'b.py', 'c.py', 'd.py']}, 'files'), ({'files': ['../etc/x']}, 'files'),
@@ -93,7 +102,7 @@ class AtomTests(unittest.TestCase):
                 self.assertIn(reason, atoms.check_atom(atom(**change), self.repo))
         self.assertIsNone(atoms.check_atom(atom(id='snake_case_id'), self.repo))
         self.assertIn('unique', atoms.check_atoms({'atoms': [atom(), atom()]}))
-        self.assertIn('1-8', atoms.check_atoms({'atoms': []}))
+        self.assertIn('nonempty', atoms.check_atoms({'atoms': []}))
 
     def test_an_atom_becomes_a_task_whose_acceptance_needs_its_own_test_to_pass(self):
         result = atoms.build(self.repo, atom(), self.root / 'task', RunSandbox())

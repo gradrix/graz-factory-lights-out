@@ -141,7 +141,7 @@ class EngineError(RuntimeError):
     pass
 
 
-def ask_json(client, config, system, payload, check, phase):
+def ask_json(client, config, system, payload, check, phase, *, schema=None):
     """One JSON answer from the role's model; one corrective retry when it is malformed or fails CHECK. An answer cut
     off at the token budget (reasoning counts against it) is asked again with the budget doubled, up to MAX_TOKENS
     (control-plane#1: the final check's answer stopped mid-JSON at 4,096 tokens)."""
@@ -153,6 +153,9 @@ def ask_json(client, config, system, payload, check, phase):
     while True:
         body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': tokens,
                 'reasoning_effort': config.get('reasoning', 'medium'), 'response_format': {'type': 'json_object'}}
+        if schema is not None:
+            body['response_format'] = dict(type='json_schema',json_schema=dict(
+                name='factory_answer',strict=True,schema=schema))
         if config.get('use_server_context'):
             client.fit_context(body)
         if config.get('specialists') and config.get('thinking_budget') and not config['model'].startswith('codex:'):

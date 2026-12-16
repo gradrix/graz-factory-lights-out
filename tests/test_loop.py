@@ -337,6 +337,35 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(record['rounds']), 4)  # past MAX_REVISIONS: each check found fewer unmet
         self.assertEqual([c['unmet'] for c in record['unmet_counts']], [3, 2, 1])
 
+    def test_large_plan_reaches_final_verifier_with_every_criterion(self):
+        names = [f'step{i}' for i in range(13)]
+        wanted = [f'criterion {i} '+('detail '*35) for i in range(18)]
+        answer = json.loads(plan(*names,acceptance=wanted))
+        self.assertIsNone(loop.check_plan(answer,self.repo))
+        handoff = loop.handoffs(answer['atoms'],[dict(criterion=c) for c in wanted])
+        self.assertEqual(handoff[-1]['handoff']['outcomes'],wanted)
+        final = FakeFinal('accept')
+        record = self.run_loop([json.dumps(answer)],FakeQueue(),final)
+        self.assertEqual(record['status'],'delivered')
+        self.assertEqual(len(record['steps']['done']),len(names))
+        self.assertEqual([c['criterion'] for c in record['verification']['criteria']],wanted)
+
+    def test_plan_contract_and_combined_correction(self):
+        from unittest.mock import Mock
+        client = Mock()
+        client.request.return_value = {'choices':[{'message':{'content':plan('alpha')}}]}
+        planner = loop.local_planner(dict(model='local-a',structured_plan=True),lambda *args:client)
+        planner('plan',self.repo,self.root/'out')
+        fmt = client.request.call_args.args[1]['response_format']
+        self.assertEqual(fmt['type'],'json_schema')
+        schema = fmt['json_schema']['schema']
+        self.assertIn('acceptance',schema['required'])
+        self.assertNotIn('maxItems',schema['properties']['atoms'])
+        self.assertEqual(schema['properties']['acceptance']['items'],dict(type='string'))
+        problem = loop.check_plan(dict(atoms=[atom('bad',behaviour='')]),self.repo)
+        self.assertIn('behaviour',problem)
+        self.assertIn('acceptance',problem)
+
     def test_a_plan_without_acceptance_criteria_is_asked_again(self):
         bare = json.dumps({'atoms': [atom('alpha')]})
         record = self.run_loop([bare, plan('alpha')], FakeQueue(), FakeFinal('accept'))
