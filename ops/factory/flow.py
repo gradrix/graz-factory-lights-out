@@ -557,9 +557,31 @@ def cpu_pool(now):
     return rows
 
 
+def study_status(now, lease):
+    """Expose counters and fixed lifecycle labels only. Candidate text stays private."""
+    root = FACTORY/'study'
+    if not (root/'tick').is_file():
+        return None
+    pending = any(w.get('name')=='study:local' for w in lease.get('waiting',[]))
+    runs = [p for p in (root/'runs').glob('*/started.json') if re.fullmatch('[a-f0-9]{64}',p.parent.name)]
+    if not runs:
+        return dict(status='queued' if pending else 'waiting for evidence', calls=0)
+    latest = max(runs,key=lambda p:mtime(p) or 0)
+    job = latest.parent
+    events = jsonl(job/'events.jsonl',tail=1)
+    state = events[0].get('event') if events and isinstance(events[0],dict) else None
+    active = (lease.get('holder') or {}).get('name')=='study:local'
+    if state not in ('failed','awaiting_review'):
+        state = ('prototyping' if (job/'plan.json').exists() else 'reviewing') if active else 'inactive'
+    calls = (read_json(job/'budget.json',{}) or {}).get('calls') or []
+    return dict(status=state.replace('_',' '),calls=len(calls),queued=pending,
+                started=mtime(latest),inputs=len(read_json(latest,{}) or {}))
+
+
 def collect(now=None):
     now = now or time.time()
-    return {'at': now, 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': infra(now)}
+    resources = infra(now)
+    return {'at': now, 'study': study_status(now, resources.get('lease') or {}), 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(), 'requests': requests(now), 'infra': resources}
 
 
 # ---------------------------------------------------------------- page

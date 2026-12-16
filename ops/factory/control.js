@@ -171,6 +171,11 @@ function drawMonitor(){
   const g=data.infra.gpu, holder=data.infra.lease?.holder
   get('resource').textContent='Rig · '+(g?g.name+' · '+g.util+'% GPU · '+g.mem_used+' / '+g.mem_total+' MiB · '+g.temp+' °C':'GPU telemetry unavailable')+
      ' · Lease '+(holder?.name||'idle')+(holder?.idle?' (lent)':'')
+  const study=data.study
+  get('study').hidden=!study
+  if(study)get('study').textContent='Local research · '+study.status+
+    (study.started?' · '+study.inputs+' runs · '+study.calls+' calls · started '+clock(study.started):'')+
+    (study.queued?' · next review queued':'')
   if(!b){get('graph').replaceChildren();add(focus,'p','No recorded builds in this window.');return}
   select.value=b.key
   if(b.parent)add(get('signals'),'strong','From '+b.parent)

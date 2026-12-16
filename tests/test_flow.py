@@ -85,6 +85,18 @@ class Flow(unittest.TestCase):
         self.assertEqual(first['end'],11.5)
         self.assertEqual(second['overlap'],'speculative')
 
+    def test_study_shows_queue_and_review_without_model_content(self):
+        root=self.flow.FACTORY/'study'
+        write(root/'tick','')
+        self.assertEqual(self.flow.study_status(100,dict(waiting=[dict(name='study:local')]))['status'],'queued')
+        job=root/'runs'/('a'*64)
+        write(job/'started.json',dict(sample='PRIVATE'))
+        write(job/'plan.json',dict(idea='PRIVATE'))
+        write(job/'events.jsonl',json.dumps(dict(event='awaiting_review',text='PRIVATE')))
+        data=self.flow.study_status(100,{})
+        self.assertEqual(data['status'],'awaiting review')
+        self.assertNotIn('PRIVATE',str(data))
+
     def test_project_probe_exposes_only_fixed_broker_labels(self):
         trace = write(self.flow.FACTORY/'trial/trajectory.jsonl',''.join(json.dumps(dict(
             event='tool',call=dict(name='project_probe',args='PRIVATE'),result=result))+'\n'
