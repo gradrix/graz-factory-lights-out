@@ -373,6 +373,9 @@ class Factory:
                                     ('interrupted', run_id, row['attempts']))
         for number in range(row['attempts'] + 1, task['max_attempts'] + 1):
             if previous and task.get('atom'):
+                if previous.get('escalate_blocked'):
+                    self._state(run_id, 'exhausted', 'Worker requested planner input and verification failed')
+                    return self.status(run_id)
                 from .atoms import missing_fixture
                 fixture = missing_fixture(task, previous)
                 if fixture:
@@ -430,6 +433,8 @@ class Factory:
                                 save(attempt / 'review.json', review)
                                 verdict['review'] = review
                                 verdict['passed'] = review['decision'] == 'pass'
+                if task.get('atom') and result.get('escalate_blocked') and result.get('request_context'):
+                    verdict['escalate_blocked'] = True
                 verdict['candidate'] = fingerprint(workspace)
                 save(attempt / 'verification.json', verdict)
                 if self._finish(root, run_id, number, verdict):

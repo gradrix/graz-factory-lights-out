@@ -177,7 +177,10 @@ def pr_body(issue, out):  # ISSUE: where it was asked, #N or OWNER/REPO#N
     if record.get('follow_ups'):  # problems the final check noticed beyond the criteria (ops/factory/loop.py)
         lines += ['', '**Noticed, not fixed here (follow-ups):**'] + [f'- {f}' for f in record['follow_ups']]
     lines += ['', '**Steps:**'] + [f'{i}. {s["objective"]}' for i, s in enumerate((record.get('plan') or {}).get('steps', []), 1)]
-    if record.get('loop') == 'atoms':
+    if record.get('progressive'):
+        how = ('Built by the GFLO factory with Pi. The atom queue checked the change against frozen tests '
+               'and the project suite. QA reviewed the result against the request.')
+    elif record.get('loop') == 'atoms':
         how = ('Built by the GFLO factory\'s atom loop: the planner specified each step as a failing test, the local '
                'model made it pass with no new failures in the suite, and QA checked the whole change.')
     else:
@@ -371,7 +374,7 @@ def build(args, *, run_request=None, opener=None):
         if run_request is None and config.get('loop') == 'atoms':  # product decision 009: the atom loop
             import functools
             import loop
-            run_request = functools.partial(loop.run, environment_store=args.environment_store)
+            run_request = functools.partial(loop.run, progressive=True, environment_store=args.environment_store)
         record = (run_request or engine.run_request)(
             text, out / 'repo', out / 'engine', config=config,
             registry=json.loads(engine.REGISTRY.read_text()),

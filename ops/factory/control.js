@@ -157,8 +157,8 @@ function drawMonitor(){
   const select=get('build'), previous=select.value, rail=get('rail'), focus=get('focus'), counts=get('counts')
   const builds=(data.projects||[]).map(p=>({...p,key:'project/'+p.name,title:'Trial · '+p.name}))
   for(const req of data.requests) for(const run of req.runs){
-    if(!run.rounds?.length) continue
-    builds.push({key:req.issue+'/'+run.id,title:req.issue+' · '+clock(run.start),
+    if(!run.rounds?.length && !run.progressive) continue
+    builds.push({key:req.issue+'/'+run.id,title:req.issue+' · '+clock(run.start),direct:run.progressive,
       status:run.outcome||run.phase,stages:[{goal:run.objective,status:run.outcome||run.phase,rounds:run.rounds}],
       calls:run.usage?.reduce((n,r)=>n+r.calls,0),tokens:run.usage?.reduce((n,r)=>n+r.tokens,0),
       missing:run.usage?.some(r=>r.missing)})
@@ -178,6 +178,10 @@ function drawMonitor(){
     (study.queued?' · next review queued':'')
   if(!b){get('graph').replaceChildren();add(focus,'p','No recorded builds in this window.');return}
   select.value=b.key
+  if(b.direct){
+    const labels={trying:'Pi attempt',submitted:'Pi proposal submitted',escalated:'Handed to planner'}
+    add(get('signals'),'strong',labels[b.direct.status]+' · '+b.direct.commands+' shell calls · '+b.direct.checks+' suite runs')
+  }
   if(b.parent)add(get('signals'),'strong','From '+b.parent)
   for(const [key,label] of [['holdout','Independent test'],['regression','Prior contract']]){
     if(typeof b[key]==='boolean')add(get('signals'),'strong',label+(b[key]?' passed':' failed'))
@@ -196,7 +200,7 @@ function drawMonitor(){
   const traces=all.flatMap(a=>a.traces||[])
   for(const [label,value] of [
       ['Accepted atoms',all.filter(a=>a.status==='accepted').length+' / '+all.length],
-      ['Worker attempts',traces.length],['Tool calls',traces.reduce((n,a)=>n+a.tools.length,0)],
+      ['Queue attempts',traces.length],['Queue tool calls',traces.reduce((n,a)=>n+a.tools.length,0)],
       ['Build tokens'+(b.missing?' · partial':''),b.calls?number(b.tokens):'—']]){
     const cell=add(counts,'div')
     add(cell,'small',label);add(cell,'b',value)

@@ -143,6 +143,24 @@ class AtomWorker(ModelWorker):
                     raise ValueError('undeclared artifact')
                 if hashlib.sha256((Path(workspace)/item['path']).read_bytes()).hexdigest() != item['sha256']:
                     raise ValueError('stale artifact')
+            draft = self.config.get('initial_candidate')
+            if draft and task['atom']['id'] == 'direct':
+                root = Path(workspace).resolve()
+                atom = task['atom']
+                if (set(draft['files']) != set(atom['files']) or draft['test'] != atom['test_path']
+                        or hashlib.sha256((root/draft['test']).read_bytes()).hexdigest() != draft['sha256']):
+                    raise ValueError('candidate specification changed')
+                for path in atom['files']:
+                    file = root/path
+                    if file.resolve() != file or (hashlib.sha256(file.read_bytes()).hexdigest()
+                                                  if file.exists() else None) != draft['before'][path]:
+                        raise ValueError('candidate base changed')
+                for path, text in draft['files'].items():
+                    result = tool(root, task, self.sandbox, 'write', dict(path=path, text=text))
+                    if 'error' in result:
+                        raise ValueError(result['error'])
+                record(dict(event='candidate', files=atom['files']))
+                return dict(summary='Submitted Pi proposal for frozen checks', turns=0, tool_calls=0)
         schema = tool_schema(self.config)
         names = [entry['function']['name'] for entry in schema]
         docs = 'docs' in names
@@ -211,6 +229,10 @@ class AtomWorker(ModelWorker):
                                 result = dict(error='Already recorded. No permission change.')
                             else:
                                 context.update(result)
+                                if self.config.get('escalate_blocked'):
+                                    record(dict(event='tool', turn=turns, call=event, result=dict(escalated=True)))
+                                    return dict(context, summary='Planner input requested', turns=turns,
+                                                tool_calls=calls, escalate_blocked=True)
                                 result = dict(recorded=True, access_granted=False)
                     elif contextual and event['name'] in ('lines','search','symbols'):
                         result = atom_context.navigate(task, read, event['name'], event['args'])

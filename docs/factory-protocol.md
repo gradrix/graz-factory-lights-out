@@ -75,3 +75,47 @@ For questions answered from the lab, the controller writes `lab-now`, a read-onl
 (`ops/controller/infra_snapshot.sh`: services, alerts, hosts, certificates, the GPU rig, open issues, pull requests,
 checks), next to the repository snapshots. Its queries are fixed in the script; the model reads files and cannot ask
 Prometheus or Forgejo anything itself.
+
+## Local issue execution
+
+Factory makes one decision automatically. For a fresh local Pi request with an
+existing Python test suite and a complete Python snapshot within the code graph
+budget, Pi gets a disposable checkout first. It sees tracked Python sources and
+selected metadata. It has offline shell access with prepared dependencies.
+Explicit plans, prior attempts, protected environments, custom test settings,
+deployment manifests, incomplete context and specialist workflows keep their
+planner path. No new issue labels or user controls are needed.
+
+Pi can propose one atom with a new test and up to three changed Python files.
+The queue checks the test against the original code, freezes it, replays the
+draft against matching inputs and runs normal verification. Local QA checks
+the entire original request. A new test passing on the original code requires
+a revised plan. The same model can write both the draft and its test, so this
+still needs independent evaluation for defects that both missed.
+
+A request for help, an invalid proposal, repeated public failures or the atom
+turn limit sends the work to planning. Pi checks the remaining time between
+actions and hands back control when half the starting time has elapsed.
+An in-flight call can run beyond that point. All work shares the request
+deadline. A scoped worker reporting a blocker still gets verified. A failed
+verification with that report goes directly to revision. No permissions change.
+
+The atom monitor shows the initial route, shell calls and public checks.
+The private engine record holds the reason for escalation. The discarded
+workspace never becomes the integration checkout.
+
+### Comparing the policy
+
+From a frozen checkout under a GPU lease, run
+`python3 ops/factory/factory_bench.py OUT CASES CONFIG --challenger progressive --repeats 2`
+with the repository root on PYTHONPATH. Each case needs an ID, request and
+independent Python assertion script in the oracle field. This benchmark uses
+a small synthetic seed and rotates order. Both arms include QA. Count every
+failure and escalation against the originating policy. Compare verified
+outcomes, active time and tokens per verified success. Also use existing
+project trials before generalizing to large repositories.
+
+The design follows [Building effective agents](https://www.anthropic.com/research/building-effective-agents)
+and the task-dependent coordination results in
+[Towards a Science of Scaling Agent Systems](https://arxiv.org/abs/2512.08296).
+Those studies do not establish which path wins for local Qwen4.

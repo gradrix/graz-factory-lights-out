@@ -250,7 +250,8 @@ def stages(events, start, end, finished):
     return [s for s in spans if s['end'] - s['start'] >= 1]
 
 
-LOOP_LABELS = {'intent': ('master plans', '#8b5cf6'), 'revision': ('master revises', '#ef4444'),
+LOOP_LABELS = {'progressive': ('Pi first attempt', '#0284c7'),
+               'intent': ('master plans', '#8b5cf6'), 'revision': ('master revises', '#ef4444'),
                'rounds': ('atoms (local coder)', '#0ea5e9')}
 
 
@@ -314,6 +315,14 @@ def worker_runtimes(folder):
     return sorted(workers)
 
 
+def direct_view(record):
+    info = record.get('progressive')
+    if not isinstance(info, dict) or info.get('status') not in ('trying', 'submitted', 'escalated'):
+        return None
+    counts = {k: info[k] if type(info.get(k)) is int else 0 for k in ('commands', 'checks')}
+    return dict(counts, status=info['status'])
+
+
 def run_view(folder, now):
     status = read_json(folder / 'status.json', {}) or {}
     record = read_json(folder / 'engine' / 'record.json', {}) or {}
@@ -327,6 +336,7 @@ def run_view(folder, now):
     explore = read_json(folder / 'explore' / 'explore.json')
     return {
         'id': folder.name, 'workers': worker_runtimes(folder), 'usage': role_usage(folder),
+        'progressive': direct_view(record),
         'integration_check': (record.get('integration_test') or {}).get('passed'), 'start': start, 'end': end, 'finished': finished,
         'phase': status.get('phase'), 'outcome': status.get('outcome'), 'error': (status.get('error') or '')[:500],
         'pr': status.get('pr'), 'code': (folder / 'code.sha').read_text().strip() if (folder / 'code.sha').exists() else None,

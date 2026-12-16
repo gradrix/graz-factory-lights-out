@@ -98,6 +98,12 @@ class ContextTest(unittest.TestCase):
         result = worker(self.root,self.task,None,1)
         self.assertEqual(result['request_context'],args)
         self.assertEqual(result['summary'],'blocked')
+        worker.config['escalate_blocked'] = True
+        worker.request = Mock(return_value=dict(choices=[dict(message=dict(role='assistant',tool_calls=[call]))]))
+        result = worker(self.root,self.task,None,2)
+        worker.request.assert_called_once()
+        self.assertTrue(result['escalate_blocked'])
+        self.assertEqual(result['request_context'],args)
         self.assertNotIn('private',atom_context.paths(self.task))
         self.assertNotIn('secret',str(result))
         self.assertIn('error',atom_context.context_request(dict(need='x',evidence='')))

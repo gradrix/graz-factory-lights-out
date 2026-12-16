@@ -14,7 +14,9 @@ from gflo import gpu_turn
 from gflo.hosted import client_for
 
 
-def schedule(cases, repeats):
+def schedule(cases, repeats, challenger='specialists'):
+    if challenger not in ('specialists', 'progressive'):
+        raise ValueError('unknown challenger')
     if not isinstance(cases, list) or not cases or repeats < 1:
         raise ValueError('need cases and positive repeats')
     ids = set()
@@ -28,7 +30,7 @@ def schedule(cases, repeats):
     rows = []
     for repeat in range(repeats):
         for i, case in enumerate(cases):
-            arms = ('basic','specialists')
+            arms = ('basic', challenger)
             for arm in (arms[::-1] if (i+repeat)%2 else arms):
                 rows.append(dict(case=case['id'], repeat=repeat, arm=arm))
     return rows
@@ -60,7 +62,7 @@ def evaluate(out, case, config):
     if before['passed'] or before['timed_out']:
         raise ValueError('independent check must fail on seed without timeout')
     envs = Path.home()/'gflo-bench/envs'
-    result = loop.run(case['request'],repo,out/'engine',config=config,
+    result = loop.run(case['request'],repo,out/'engine',config=config,progressive=config.get('progressive',False),
                       registry=json.loads(engine.REGISTRY.read_text()),client_for=client_for,
                       run_steps=engine.queue_runner(out/'state',envs),environment_store=envs)
     if result['status'] != 'delivered':
@@ -89,9 +91,9 @@ def measure(out, case, config):
                 active_seconds=round(end-start-gpu_turn.paused_between(start,end),2))
 
 
-def summary(rows):
+def summary(rows, challenger='specialists'):
     report = {}
-    for arm in ('basic','specialists'):
+    for arm in ('basic',challenger):
         subset = [r for r in rows if r['arm']==arm]
         n = sum(r['status']=='verified' for r in subset)
         seconds = sum(r['active_seconds'] for r in subset)
@@ -104,16 +106,17 @@ def summary(rows):
     for row in rows:
         key = (row.get('case'), row.get('repeat'))
         pairs.setdefault(key,{})[row['arm']] = row['status']=='verified'
-    outcomes = dict(both=0, basic_only=0, specialists_only=0, neither=0, incomplete=0)
+    outcomes = dict(both=0, basic_only=0, neither=0, incomplete=0)
+    outcomes[challenger+'_only'] = 0
     for pair in pairs.values():
         if len(pair) < 2:
             outcomes['incomplete'] += 1
-        elif pair['basic'] and pair['specialists']:
+        elif pair['basic'] and pair[challenger]:
             outcomes['both'] += 1
         elif pair['basic']:
             outcomes['basic_only'] += 1
-        elif pair['specialists']:
-            outcomes['specialists_only'] += 1
+        elif pair[challenger]:
+            outcomes[challenger+'_only'] += 1
         else:
             outcomes['neither'] += 1
     report['pairs'] = outcomes
@@ -131,8 +134,8 @@ def source_digest():
     return h.hexdigest()
 
 
-def run(out, cases, base, repeats):
-    plan = schedule(cases,repeats)
+def run(out, cases, base, repeats, challenger='specialists'):
+    plan = schedule(cases,repeats,challenger)
     config = local_config(base)
     out.mkdir(parents=True,exist_ok=False)
     frozen = json.dumps(cases,sort_keys=True)
@@ -147,13 +150,17 @@ def run(out, cases, base, repeats):
         case = next(c for c in cases if c['id']==item['case'])
         folder = out/str(i)
         folder.mkdir()
-        result = measure(folder,case,dict(config,specialists=item['arm']=='specialists'))
+        result = measure(folder,case,dict(config,specialists=item['arm']=='specialists',
+                                         progressive=item['arm']=='progressive'))
         row = dict(item,**result)
+        record = folder/'engine/record.json'
+        if item['arm']=='progressive' and record.exists():
+            row['route'] = json.loads(record.read_text()).get('progressive',{}).get('status')
         with (out/'results.jsonl').open('a') as f:
             f.write(json.dumps(row)+'\n')
         results.append(row)
         print(json.dumps(row),flush=True)
-        (out/'summary.json').write_text(json.dumps(summary(results),indent=2))
+        (out/'summary.json').write_text(json.dumps(summary(results,challenger),indent=2))
 
 
 if __name__ == '__main__':
@@ -161,5 +168,6 @@ if __name__ == '__main__':
     for key in ('out','cases','config'):
         parser.add_argument(key,type=Path)
     parser.add_argument('--repeats',type=int,default=2)
+    parser.add_argument('--challenger',choices=['specialists','progressive'],default='specialists')
     args = parser.parse_args()
-    run(args.out.resolve(),json.loads(args.cases.read_text()),json.loads(args.config.read_text()),args.repeats)
+    run(args.out.resolve(),json.loads(args.cases.read_text()),json.loads(args.config.read_text()),args.repeats,args.challenger)

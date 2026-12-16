@@ -174,7 +174,8 @@ class ModelWorker:
                 stream.flush()
                 os.fsync(stream.fileno())
 
-        record({'event': 'start', 'config': self.config, 'attempt': attempt})
+        record({'event': 'start', 'config': {k: v for k, v in self.config.items() if k != 'initial_candidate'},
+                'attempt': attempt})
         started, paused_at = time.monotonic(), gpu_turn.paused()
         result = self._attempt(workspace, task, messages, record, attempt)
         # every ending carries its time, also one cut off by a limit: without it, its GPU waits read as tool time on

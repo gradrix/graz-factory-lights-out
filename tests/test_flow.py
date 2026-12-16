@@ -28,6 +28,11 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_direct_progress_omits_draft_and_private_details(self):
+        info = dict(status='trying', commands=4, checks=1, reason='private', files=['app.py'])
+        self.assertEqual(self.flow.direct_view(dict(progressive=info)), dict(status='trying',commands=4,checks=1))
+        self.assertIsNone(self.flow.direct_view(dict(progressive=dict(status='private'))))
+
     def test_pool_summarizes_only_known_hosts_and_kinds(self):
         root = self.home/'factory/cpu-pool'
         write(root/'nodes.json', {'rig':dict(slots=3,kinds=['python','secret']),
