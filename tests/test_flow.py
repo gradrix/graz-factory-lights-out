@@ -28,6 +28,15 @@ def write(path, data):
 
 
 class Flow(unittest.TestCase):
+    def test_inventory_separates_experiments_and_omits_service_configuration(self):
+        write(self.flow.FACTORY / 'loop/repos.txt', 'gradrix/demo\ngradrix/u29-eval-case\n../bad\n')
+        write(self.flow.APPS / 'services.json', {'demo': {'token': 'SECRET'}})
+        write(self.flow.APPS / 'services.jsonl', '{"service":"demo","image":"a","env":"SECRET"}\n')
+        apps = self.flow.inventory()
+        self.assertEqual([a['experiment'] for a in apps], [False, True])
+        self.assertEqual(apps[0]['history'][0]['image'], 'a')
+        self.assertNotIn('SECRET', json.dumps(apps))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -166,6 +175,8 @@ class Flow(unittest.TestCase):
         self.addCleanup(server[0].shutdown)
         base = f'http://127.0.0.1:{server[0].server_address[1]}'
         self.assertEqual(urllib.request.urlopen(base + '/health').read(), b'ok\n')
+        self.assertIn(b'Control desk', urllib.request.urlopen(base + '/control').read())
+        self.assertIn(b'clipboard', urllib.request.urlopen(base + '/control.js').read())
         page = urllib.request.urlopen(base + '/')
         self.assertIn("default-src 'none'", page.headers['Content-Security-Policy'])
         self.assertIn('o/my-app#3', page.read().decode())

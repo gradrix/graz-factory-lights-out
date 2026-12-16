@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Factory · Control desk</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1180px;padding:24px;color:#192f34;background:#f1f5f4;font:16px/1.5 system-ui}
+nav,header,.row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}nav{border-bottom:1px solid #c8d6d3;padding-bottom:14px}nav b,header h1{margin-right:auto}
+a{color:#00665d;text-underline-offset:3px}main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:22px}
+article,aside{background:white;border:1px solid #cededb;border-radius:14px;padding:18px;margin-bottom:12px;overflow-wrap:anywhere}
+aside{align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:20px;margin-top:12px}h3{font-size:17px}
+label,small,summary,#status{font-size:14px;color:#466167}summary{cursor:pointer}select,textarea,button{display:block;width:100%;font:inherit;border:1px solid #9db8b5;padding:10px;border-radius:8px;margin:4px 0 14px;background:white;color:inherit}
+button{background:#00665d;color:white;cursor:pointer}strong{background:#dfefeb;border-radius:6px;padding:3px 8px;font-size:14px}textarea{resize:vertical}
+@media(max-width:740px){main{display:flex;flex-direction:column}aside,section{width:100%}body{padding:14px}nav{gap:10px}h1{font-size:26px}}
+</style>
+<nav><b>Factory</b><a href="#ask">Ask</a><a href="#apps">Applications</a><a href="/">Timeline</a><a href="/gpu">GPU</a><a href="https://skills.ts.vpn.lmgx.site/#updates">Skills</a></nav>
+<header><h1>Control desk</h1><span id="status" role="status">Connecting…</span></header>
+<main><section><label><input id="experiments" type="checkbox"> Show evaluation repositories only</label>
+<h2>Recent conversations</h2><div id="requests"></div><h2 id="apps">Applications & repositories</h2><div id="inventory"></div></section>
+<aside id="ask"><h2>Ask Factory</h2>
+<label>Repository<select id="target"></select></label>
+<label>Request<select id="kind"><option>Something changed or built</option><option>An answer to a question</option><option>A new app or project (its own repository)</option><option>Rollback request</option></select></label>
+<label>Access<select id="access"><option>Keep existing access</option><option>Private Headscale preview</option><option>Public preview proposal only</option></select></label>
+<label>What should happen?<textarea id="draft" rows="6" placeholder="Describe the outcome and how to verify it. Leave out secrets."></textarea></label>
+<button id="copy">Copy request</button><p id="feedback" role="status"></p><a id="open">Review in Forgejo ↗</a>
+<p><small>Choose the matching request type, paste the text and add a title. Submit with the factory label. Reply in the same issue for clarification. Rollbacks go through code review. Public access needs separate approval.</small></p></aside></main>
+<script src="/control.js"></script></html>

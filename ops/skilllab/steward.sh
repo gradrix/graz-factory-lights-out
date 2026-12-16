@@ -106,3 +106,6 @@ if found=$(rig 'cd ~/skills-lab/code/ops/skilllab && python3 checkpoint.py' 2>>"
 else
   log "checkpoint could not run"
 fi
+
+# Poll independently of long cells. The watcher serializes checks and enforces its six-hour interval.
+rig "cd ~/skills-lab/code/ops/skilllab && timeout 180 python3 upstream.py check >/dev/null" 2>>"$STATE/steward.log" || log "upstream check failed"

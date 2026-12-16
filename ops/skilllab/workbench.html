@@ -14,11 +14,12 @@ small,label,aside{color:#50627a}strong{color:#132239}input,select{font:inherit;p
 progress{accent-color:#147d73;max-width:100%}span{background:#e5f3f1;color:#075b54;border-radius:6px;padding:3px 8px}
 .pair{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px;border-top:1px solid #eee;padding:8px 0}
 @media(max-width:600px){main,nav{padding:14px}nav{gap:12px}nav b{width:100%}aside{min-width:135px}section{gap:8px}label{max-width:100%}}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:8px;white-space:nowrap;border-bottom:1px solid #dbe1ea}th:first-child{text-align:left}tr[data-result=worse] td:last-child{color:#982b1e}tr[data-result=better] td:last-child{color:#00634f}
 </style>
-<header><nav><b>GFLO / Workbench</b><a href="#skills">Skills</a><a href="/studio">Studio</a><a href="/benchmarks">Bench</a><a href="/live">Live</a><a href="#factory">Factory</a><a id="builds">Builds ↗</a></nav></header>
+<header><nav><b>GFLO / Workbench</b><a href="#updates">Revisions</a><a href="#skills">Skills</a><a href="/studio">Studio</a><a href="/benchmarks">Bench</a><a href="/live">Live</a><a href="#factory">Factory</a><a id="builds">Builds ↗</a></nav></header>
 <main><div class="line"><h1>Skill performance</h1><button onclick="location.reload()">Refresh snapshot</button></div>
 <section id="status">Reading experiments…</section>
-<details><summary>Queue and GPU waits</summary><div id="queue"></div></details><h2 id="skills">Evidence by skill</h2>
+<details><summary>Queue and GPU waits</summary><div id="queue"></div></details><h2 id="updates">Upstream revisions</h2><p>Each comparison uses the same model, tasks and repeat count. A change starts a separate evaluation. Factory defaults stay unchanged.</p><div id="revisions"></div><h2 id="skills">Evidence by skill</h2>
 <section><label>Skill <select id="skill"></select></label><label>Model <select id="model"></select></label><label>Role <select id="role"></select></label><label>Suite <select id="suite"></select></label></section>
 <div id="results"></div><div id="workers"></div><h2 id="factory">Factory · isolated comparisons</h2><a href="https://factory.ts.vpn.lmgx.site/">Open delivery timeline ↗</a>
 <div id="reports"></div><h2>Studio releases</h2><div id="releases"></div></main>
@@ -47,7 +48,29 @@ function pairs(c){
  return '<details><summary>Compare trials</summary><div class="pair"><b>Task</b><b>Baseline</b><b>Skill</b></div>'+
  Object.entries(c.pairs).map(([name,p])=>'<div class="pair"><div>'+esc(name)+'</div><div>'+links(c.control,p.none)+'</div><div>'+links(c.cell,p.skill)+'</div></div>').join('')+'</details>'
 }
+function revisionDesk(reports){
+ const pct=x=>x==null?'—':pp(x)+'%'
+ const points=x=>(x>0?'+':'')+pp(x)+' pp'
+ const count=x=>x==null?'—':Math.round(x).toLocaleString()
+ const cards=reports.map((r,i)=>{
+  const changes=r.changes
+  const heading='<div class="line"><b>'+esc(r.arm)+' · '+esc(r.previous||'First observation')+' → '+esc(r.variant)+'</b><span>'+esc(r.finding)+'</span></div>'
+  const scope='<small>'+esc(r.cell||r.experiment||'Waiting for suite')+' · '+esc(r.model||'Pending')+' · '+(r.tasks?Number(r.tasks)+' tasks × '+Number(r.repeats)+' repeats':'Queued')+'</small>'
+  if(!changes)return '<article>'+heading+scope+'<p>'+Number(r.completed||0)+' new trials recorded. Results require all three versions on matching inputs.</p></article>'
+  const versions=r.versions.map((v,j)=>'<tr><th>'+['No skill','Previous','New'][j]+'</th><td>'+pct(v.score)+'</td><td>'+v.passes+'/'+v.trials+'</td><td>'+count(v.tokens)+'</td><td>'+count(v.seconds)+'</td><td>'+v.opened+'/'+v.trials+'</td></tr>').join('')
+  const rows=r.details.map(t=>'<tr data-result="'+(t.delta<0?'worse':t.delta>0?'better':'same')+'"><th>'+esc(t.task)+'</th>'+t.scores.map(x=>'<td>'+pct(x)+'</td>').join('')+'<td>'+points(t.delta)+'</td></tr>').join('')
+  return '<article>'+heading+scope+'<p><b>'+points(r.delta.diff)+'</b> vs previous · 90% interval '+points(r.delta.low90)+' to '+points(r.delta.high90)+'</p>'+
+    '<div class="scroll"><table><thead><tr><th>Version</th><th>Score</th><th>Passes</th><th>Tokens / success</th><th>Mean seconds</th><th>Referenced</th></tr></thead><tbody>'+versions+'</tbody></table></div>'+
+    '<details><summary>'+changes.better+' improved · '+changes.worse+' regressed · '+changes.same+' unchanged</summary>'+
+    '<label>Show tasks <select class="delta"><option value="">All</option><option value="worse">Regressed</option><option value="better">Improved</option><option value="same">Unchanged</option></select></label>'+
+    '<div class="scroll"><table><thead><tr><th>Task</th><th>None</th><th>Previous</th><th>New</th><th>Change</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<p>'+r.versions.slice(1).map(v=>'<a href="/skill/'+q(v.name)+'">'+esc(v.name)+' · '+esc(v.revision.slice(0,10))+'</a>').join(' &nbsp; ')+'</p></details></article>'
+ }).join('')
+ $('revisions').innerHTML=cards||'<p>No upstream changes recorded yet.</p>'
+ for(const el of document.querySelectorAll('.delta'))el.onchange=()=>el.closest('details').querySelectorAll('[data-result]').forEach(row=>row.hidden=!!el.value&&row.dataset.result!==el.value)
+}
 function show(d){
+ revisionDesk(d.revisions||[])
  const workers=d.workers||[]
  $('workers').innerHTML=workers.length?'<h2>Factory workers · no optional skills</h2><p>Compare workers within the same study. Counts include completed trials only.</p><section>'+
  workers.map(w=>'<aside><strong>'+esc(({pi:'Pi agent',scoped:'Scoped control',gflo:'Native worker'})[w.harness])+'</strong>Study '+esc(w.protocol.slice(0,8))+

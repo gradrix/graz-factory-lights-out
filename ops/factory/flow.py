@@ -297,9 +297,30 @@ def infra(now):
     }
 
 
+def inventory():
+    path = FACTORY / 'loop/repos.txt'
+    names = path.read_text().splitlines() if path.exists() else []
+    registry = read_json(APPS / 'services.json', {}) or {}
+    history = {}
+    for row in jsonl(APPS / 'services.jsonl'):
+        history.setdefault(row.get('service'), []).append(
+            {key: row.get(key) for key in ('at', 'image', 'status', 'previous')})
+    result = []
+    for repo in sorted(set(names)):
+        if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or '..' in repo:
+            continue
+        name = repo.split('/')[1]
+        service = 'control' if name == 'control-plane' else name
+        deployed = service in registry and repo.startswith('gradrix/')
+        result.append(dict(repo=repo, experiment=name.startswith('u29-eval-'),
+                           service=service if deployed else None,
+                           history=history.get(service, [])[-12:][::-1] if deployed else []))
+    return result
+
+
 def collect(now=None):
     now = now or time.time()
-    return {'at': now, 'requests': requests(now), 'infra': infra(now)}
+    return {'at': now, 'inventory': inventory(), 'requests': requests(now), 'infra': infra(now)}
 
 
 # ---------------------------------------------------------------- page
@@ -433,7 +454,7 @@ def render(data):
     legend = ''.join(f'<span class="key" style="background:{c}">{e(LABELS.get(k, k))}</span>' for k, c in COLORS.items())
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{CSS}</style></head><body>
-<header><h1>Factory</h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
+<header><h1>Factory · <a href="/control">Control desk</a></h1><span class="muted">updated {clock(now)} · refreshes every 30 s · <a href="/gpu">GPU scheduler</a> · <a href="/api.json">data</a></span></header>
 <section class="cards">{"".join(cards)}</section>
 <h2>Requests <small class="legend">{legend}</small></h2>{"".join(reqs) or "<div class=muted>nothing in the last days</div>"}
 <section class="cols"><div><h2>Services</h2><table>{services or "<tr><td>none</td></tr>"}</table>
@@ -549,6 +570,10 @@ def serve(bind, port):
                 body, kind = b'ok\n', 'text/plain'
             elif path == "/gpu":
                 body, kind = scheduler().encode(), "text/html; charset=utf-8"
+            elif path in ('/control', '/control.js'):
+                file = 'control.html' if path == '/control' else 'control.js'
+                body = Path(__file__).with_name(file).read_bytes()
+                kind = 'text/html; charset=utf-8' if path == '/control' else 'text/javascript'
             elif path == '/api.json':
                 body, kind = json.dumps(cache.get()).encode(), 'application/json'
             elif path == '/':
@@ -559,7 +584,8 @@ def serve(bind, port):
             self.send_response(200)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'")
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
+                             ("; script-src 'self'; connect-src 'self'" if path == '/control' else ""))
             self.end_headers()
             self.wfile.write(body)
 

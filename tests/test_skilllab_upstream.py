@@ -95,6 +95,16 @@ class Upstream(unittest.TestCase):
         action = labplan.next_action(self.lab, x)
         self.assertEqual((action['arm'], action['out']), ('none', str(self.lab / 'runs' / 'build1-search-none')))
 
+    def test_revision_inherits_model_and_cannot_promote(self):
+        path = self.lab/'experiments/build1.json'
+        labplan.save(self.lab, dict(json.loads(path.read_text()), model='local-model'))
+        self.matt.commit('b'*40, matt_files(extra='Changed'))
+        state = self.run_check(1000)
+        run = json.loads((self.lab/'experiments/up-matt-bbbbbbb.json').read_text())
+        self.assertEqual(run['model'],'local-model')
+        self.assertTrue(run['research_only'] and run['requires_fingerprint'])
+        self.assertEqual(state['events'][0]['previous_commit'],'pinned')
+
     def test_a_later_change_is_compared_with_the_previous_upstream_version(self):
         self.matt.commit('a' * 40, matt_files(extra='\nOne.\n'))
         self.run_check(1000)

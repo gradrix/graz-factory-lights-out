@@ -127,6 +127,11 @@ def next_action(lab_dir, x):
                             set(meta['names']) & set(lab_json(cell_of(lab_dir, x, 'search', arm) / 'inputs.json').get('names', []))):
                         result['verdict'] = 'replication only'
         x.setdefault('results', {})[stage] = results
+        # Replay both revisions on the same independent split, regardless of search outcomes.
+        if stage == 'search' and x.get('upstream') and x.get('research_only'):
+            x['winners'] = list(x['arms'])
+            x['stage'] = 'done' if x.get('heldout_is_replication') else 'heldout'
+            return next_action(lab_dir, x)
         if stage == 'search' and x.get('screen'):
             x['screen_result'] = screen_step(lab_dir, x)
             x['stage'] = 'done'

@@ -876,12 +876,19 @@ if [ "${1:-}" = --finish ]; then  # by hand: a release the loop did not finish; 
 fi
 
 ROUND=1
+# Publish only repository names, never the API response or owner credentials.
+if catalog=$(repos); then
+  printf '%s\n' "$catalog" | ssh -o BatchMode=yes "$RIG" 'mkdir -p ~/factory/loop && cat > ~/factory/loop/repos.tmp && mv ~/factory/loop/repos.tmp ~/factory/loop/repos.txt' || log "catalog refresh failed"
+else
+  catalog=
+fi
 while read -r repo; do
+  [ -n "$repo" ] || continue
   # every open issue, filtered here by its factory label: Forgejo answers a label filter from its search index, which
   # can lag (2026-12-14: control-plane#22 and #23 went unseen for 55 minutes after they were filed)
   while read -r it; do handle "$repo" "$it"; done < <(api "$API/repos/$repo/issues?state=open&type=issues&limit=50" |
     jq -c '.[] | select(any(.labels[]?; .name == "factory"))')
-done < <(repos)
+done <<< "$catalog"
 # Self-improvement (owner 2026-12-11: "factory has to be autonomous"): at most every GFLO_IMPROVE_EVERY_S, once the rig
 # has a ledger of finished builds, ops/factory/improve.py looks for a problem in the factory itself that recurs across
 # them and may file one change request on the factory's own repository (label self-improvement); the loop above then

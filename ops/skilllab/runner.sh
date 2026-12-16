@@ -40,10 +40,13 @@ while [ ! -e "$LAB/STOP" ]; do
       skills=(); [ "$(jq -r '.skills // ""' <<<"$action")" ] && skills=(--skills "$(jq -r .skills <<<"$action")")
       [ "$(jq -r '.suite // ""' <<<"$action")" ] && skills+=(--suite "$(jq -r .suite <<<"$action")")
       [ "$(jq -r '.model // ""' <<<"$action")" ] && skills+=(--model "$(jq -r .model <<<"$action")")
-      bash "$cell_code/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
-        --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" "${skills[@]}" >> "$LAB/runner.log" 2>&1 ||
-        { rc=$?; if [ "$rc" = 76 ]; then log "cell stopped: setup broken (state/health-alert); retry in 1 h"; sleep 3600
-          else log "cell stopped (exit $rc); it resumes after a pause"; sleep 300; fi; }
+      if bash "$cell_code/ops/skilllab/cell.sh" --arm "$(jq -r .arm <<<"$action")" --tasks "$(jq -r .tasks <<<"$action")" \
+        --out "$(jq -r .out <<<"$action")" --k "$(jq -r .k <<<"$action")" "${skills[@]}" >> "$LAB/runner.log" 2>&1; then
+        log "cell completed"
+      else
+        rc=$?; if [ "$rc" = 76 ]; then log "cell stopped: setup broken (state/health-alert); retry in 1 h"; sleep 3600
+          else log "cell stopped (exit $rc); it resumes after a pause"; sleep 300; fi
+      fi
       ;;
     propose)
       log "propose $(jq -c '{experiment, generation}' <<<"$action")"
@@ -80,6 +83,11 @@ while [ ! -e "$LAB/STOP" ]; do
       $PY/labplan.py --lab "$LAB" promote "$arm" --experiment "$experiment" --repo "$LAB/skills" --private-terms "$LAB/state/private-terms.txt" \
         --push --code "$(basename "$(readlink -f "$CODE")")" >> "$LAB/runner.log" 2>&1 || log "promote $arm failed"
       ;;
+    idle)
+      if jq -e 'any(.blocked[]?; contains("different snapshots"))' <<<"$action" >/dev/null; then
+        log "snapshot conflict $(jq -c .blocked <<<"$action")"
+      fi
+      sleep 600 ;;
     *) sleep 600 ;;  # idle: nothing to do, or every experiment waits for another one
   esac
 done

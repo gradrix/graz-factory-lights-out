@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 from collections import Counter
 if __package__:
-    from . import evidence
+    from . import evidence, revisions
 else:
-    import evidence
+    import evidence, revisions
 
 
 def comparison(base, candidate, meta, matched):
@@ -91,7 +91,7 @@ def snapshot(view):
         if x and x.get('stage') != 'done':
             queue.append({k:x.get(k) for k in ('name','lane','stage','priority','paused')})
     releases = [{k:r[k] for k in ('skill','model','version')} for r in studio.get('releases',[])]
-    return dict(catalog=sorted(catalog-{'none'}), studio=skills, cells=sorted(trials,key=lambda c:c['started'] or '',reverse=True),
+    return dict(revisions=revisions.reports(view, cells), catalog=sorted(catalog-{'none'}), studio=skills, cells=sorted(trials,key=lambda c:c['started'] or '',reverse=True),
                 workers=list(worker_runs(root,view.read_json)), factory=factory, lease=view.lease(), play=view.PLAY_URL, releases=releases, queue=queue)
 
 

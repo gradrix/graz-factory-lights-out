@@ -99,3 +99,16 @@ class Checkpoint(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class RetryLoops(unittest.TestCase):
+    def test_idle_retry_and_recovery(self):
+        lab, d = lab_with_cell([])
+        stamp = time.strftime('%F %T')
+        log = lab/'runner.log'
+        line = f'{stamp} [build] cell stopped (exit 1); it resumes after a pause\n'
+        log.write_text(line*2)
+        self.assertIn('retry',keys(checkpoint.problems(lab,running=[],free_gb=500)))
+        log.write_text(line*2+f'{stamp} [build] runner start (code code-abc)\n')
+        self.assertNotIn('retry',keys(checkpoint.problems(lab,running=[],free_gb=500)))
+        log.write_text(f'{stamp} [build] snapshot conflict in bench\n'*2)
+        self.assertIn('retry',keys(checkpoint.problems(lab,running=[],free_gb=500)))

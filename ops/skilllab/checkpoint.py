@@ -83,6 +83,7 @@ def problems(lab_dir=None, running=None, free_gb=None, now=None):
     log = lab / 'runner.log'
     if log.exists():
         recent = []
+        retries = {}
         for line in log.read_text(errors='replace').splitlines()[-400:]:
             try:
                 at = time.mktime(time.strptime(line[:19], '%Y-%m-%d %H:%M:%S'))
@@ -90,6 +91,15 @@ def problems(lab_dir=None, running=None, free_gb=None, now=None):
                 continue
             if now - at < 2 * 3600 and re.search(r'\bfailed\b', line):
                 recent.append(line[20:].strip())
+            if now - at < 2 * 3600:
+                lane = 'build' if line[20:].startswith('[build]') else 'main'
+                if 'runner start (' in line or 'cell completed' in line:
+                    retries.pop(lane, None)
+                elif 'snapshot conflict' in line or 'cell stopped' in line or 'missing or invalid cell snapshot' in line:
+                    retries[lane] = retries.get(lane, 0) + 1
+        for lane, count in retries.items():
+            if count >= 2:
+                found.append(dict(key=f'retry:{lane}', text=f'{lane}: {count} unsuccessful starts or stops in 2 h. Check runner.log and frozen inputs.'))
         if recent:
             found.append({'key': 'planner', 'text': f'runner: {len(recent)} failure line(s) in 2 h, last: {recent[-1][:150]}'})
     if free_gb < DISK_GB:

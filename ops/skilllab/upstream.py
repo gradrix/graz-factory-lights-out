@@ -13,6 +13,7 @@ our pinned copy (`pinned`, an arms.json arm); for `each` sources (our own publis
 State and events: LAB/upstream/state.json (shown on the lab view's home page).
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -83,16 +84,18 @@ def queue(lab, bench, variant, vdir, previous):
     name = f'up-{variant.replace("~", "-")}'
     x = {'name': name, 'arms': [variant], 'n': base['n'], 'k': base['k'], 'stage': 'search',
          'lane': bench.get('lane', base.get('lane', '')), 'priority': bench.get('priority', 0),
-         'skills': {variant: str(vdir)}, 'upstream': True,
+         'skills': {variant: str(vdir)}, 'upstream': True, 'research_only': True, 'requires_fingerprint': True,
          'lists': {s: labplan.tasks_file(lab, base, s) for s in ('search', 'heldout')},
          'reuse': {f'{s}:none': str(labplan.cell_of(lab, base, s, 'none')) for s in ('search', 'heldout')}}
-    for key in ('suite', 'heldout_is_replication'):
+    for key in ('model', 'suite', 'heldout_is_replication'):
         if key in base:
             x[key] = base[key]
     if previous:
         x['arms'].append(previous['arm'])
-        if previous.get('experiment'):  # an earlier upstream version: its own cell and text
+        if previous.get('experiment') and (lab / 'experiments' / f"{previous['experiment']}.json").exists():  # an earlier upstream version: its own cell and text
             x['reuse'][f'search:{previous["arm"]}'] = str(labplan.cell_dir(lab, previous['experiment'], 'search', previous['arm']))
+            x['skills'][previous['arm']] = str(lab / 'variants' / previous['arm'])
+        elif (lab / 'variants' / previous['arm']).is_dir():
             x['skills'][previous['arm']] = str(lab / 'variants' / previous['arm'])
         else:  # our pinned copy: its cell in the bench experiment (run there if it has not run yet)
             x['reuse'][f'search:{previous["arm"]}'] = str(labplan.cell_of(lab, base, 'search', previous['arm']))
@@ -128,18 +131,19 @@ def check(lab=None, config=None, now=None, force=False, head=remote_head, fetch_
             continue
         for w in watches(source, snap):
             dirs = [snap / p for p in w['paths'] if (snap / p / 'SKILL.md').exists()]
-            if not dirs:
+            if not dirs or any(not d.resolve().is_relative_to(snap.resolve()) or d.is_symlink()
+                               or any(p.is_symlink() for p in d.rglob('*')) for d in dirs):
                 continue
             digest = tree_hash(dirs)
             a = state['arms'].setdefault(w['arm'], {'source': source['name']})
+            initial = False
             if 'hash' not in a:
                 pinned = w.get('pinned')
                 if pinned and pinned in arms_json:
                     a.update(hash=tree_hash([OPS / d for d in arms_json[pinned]]), arm=pinned, commit='pinned')
                 else:
-                    a.update(hash=digest, arm=None, commit=sha, since=now)
-                    continue
-            if a['hash'] == digest:
+                    initial = True
+            if a.get('hash') == digest:
                 continue
             variant = f'{w["arm"]}~{sha[:7]}'
             vdir = lab / 'variants' / variant
@@ -147,14 +151,19 @@ def check(lab=None, config=None, now=None, force=False, head=remote_head, fetch_
                 vdir.mkdir(parents=True)
                 for d in dirs:
                     shutil.copytree(d, vdir / d.name, ignore=shutil.ignore_patterns(*IGNORE))
+            if initial:
+                a.update(hash=digest, arm=variant, commit=sha, since=now)
+                continue
             previous = {'arm': a['arm'], 'experiment': a.get('experiment')} if a.get('arm') else None
             experiment = queue(lab, config['bench'], variant, vdir, previous)
             state['events'].append({'at': now, 'source': source['name'], 'arm': w['arm'], 'commit': sha,
-                                    'variant': variant, 'previous': a.get('arm'), 'experiment': experiment})
+                                    'variant': variant, 'previous': a.get('arm'), 'previous_commit': a.get('commit'), 'experiment': experiment})
             a.update(hash=digest, arm=variant, commit=sha, experiment=experiment, since=now)
         s['seen'] = sha
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state, indent=1))
+    tmp = state_path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(state, indent=1))
+    tmp.replace(state_path)
     return state
 
 
@@ -167,7 +176,11 @@ def main(argv=None):
     sub.add_parser('show')
     a = p.parse_args(argv)
     if a.command == 'check':
-        state = check(Path(a.lab), force=a.force)
+        root = Path(a.lab)
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / '.upstream.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = check(root, force=a.force)
     else:
         path = Path(a.lab) / 'upstream' / 'state.json'
         state = json.loads(path.read_text()) if path.exists() else {}
