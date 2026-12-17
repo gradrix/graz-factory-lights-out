@@ -188,6 +188,7 @@ def pending(root, data):
 def run(args, data):
     import engine
     import factory_bench
+    import routing_trial
     import solo
     config = factory_bench.local_config(read(args.config))
     sandbox = Sandbox()
@@ -208,7 +209,8 @@ def run(args, data):
                     if path.parent!=job for name,value in read(path).items()}
         payload = dict(trials=data, new_results=[name for name,row in data.items() if reviewed.get(name)!=row],
             previous_hypotheses=prior,
-            caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Reasoning is part of generated tokens. Pauses can overlap calls. Historical runs may have ambiguous acceptance criteria. Report only association.',
+            routing_shadow=routing_trial.shadow(data),
+            caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Reasoning is part of generated tokens. Pauses can overlap calls. Shadow routing predicts second repeats from other tasks first repeats by request and starter file sizes. Treat as exploratory, do not promote. Historical runs may have ambiguous acceptance criteria. Report only association.',
             annotations=read(args.lab/'annotations.json'),
             reviewed_findings=read(Path(__file__).with_name('study_findings.json')))
         with Budget.from_config(config).deadline():

@@ -41,7 +41,7 @@ assert gateway.submit(sqlite3.connect(':memory:'),dict(id='x',cents=3))==3""",
             'Incident log: worker lost jobs after send() raised on job 2. Repair queue storage and '
             'delivery. store.add(path,job) appends a JSON object with string id, ignoring duplicate '
             'pending ids. delivery.drain(path,send) must persist progress after each successful send, '
-            'propagate errors, and resume remaining jobs in FIFO order after restart. Support existing '
+            'propagate errors, and resume remaining jobs in FIFO order after restart, including abrupt process exit during a later send. Support existing '
             'JSON list files. A malformed queue must raise ValueError and remain intact. Missing means empty.',
             """import tempfile, json, store, delivery, importlib
 from pathlib import Path
@@ -63,6 +63,18 @@ with tempfile.TemporaryDirectory() as d:
     delivery.drain(p,seen.append)
     delivery.drain(p,seen.append)
     assert seen==[dict(id='a'),dict(id='b',n=1),dict(id='c')]
+    import subprocess,sys
+    p.write_text(json.dumps([dict(id='first'),dict(id='second')]))
+    child='''import os,sys,delivery
+from pathlib import Path
+def send(job):
+    if job['id']=='second': os._exit(47)
+delivery.drain(Path(sys.argv[1]),send)
+'''
+    assert subprocess.run([sys.executable,'-c',child,str(p)],timeout=10).returncode==47
+    pending=[]
+    delivery.drain(p,pending.append)
+    assert pending==[dict(id='second')]
     for raw in ('[','{}','[1]','[{}]'):
         p.write_text(raw)
         try: delivery.drain(p,seen.append)

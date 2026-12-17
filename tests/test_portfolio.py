@@ -120,3 +120,48 @@ class PortfolioTests(unittest.TestCase):
                 self.assertEqual(len((root/'count').read_text().splitlines()),attempts)
             (root/'STOP').touch()
             self.assertEqual(run(),130)
+
+    def test_crash_after_successful_send(self):
+        case=stress_trial.cases(p.task)['recovery']
+        with tempfile.TemporaryDirectory() as tmp:
+            repo=Path(tmp)
+            (repo/'store.py').write_text("""import json
+def add(path,job):
+    jobs=json.loads(path.read_text()) if path.exists() else []
+    if not any(j['id']==job['id'] for j in jobs):
+        path.write_text(json.dumps(jobs+[job]))
+""")
+            for eager in (True,False):
+                (repo/'delivery.py').write_text(f"""import json
+def drain(path,send):
+    jobs=json.loads(path.read_text()) if path.exists() else []
+    if not isinstance(jobs,list) or any(not isinstance(j,dict) or 'id' not in j for j in jobs):
+        raise ValueError
+    try:
+        while jobs:
+            send(jobs[0])
+            jobs.pop(0)
+            if {eager}: path.write_text(json.dumps(jobs))
+    finally:
+        path.write_text(json.dumps(jobs))
+""")
+                result=subprocess.run([sys.executable,'-B','-c',case['oracle']],cwd=repo,
+                                      env={'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,timeout=20)
+                self.assertEqual(result.returncode==0,eager,result.stderr)
+                if not eager:
+                    self.assertIn(b'AssertionError',result.stderr)
+
+    def test_shadow_never_trains_on_same_case_or_another_source(self):
+        import routing_trial
+        features=dict(a=(1,),b=(2,),c=(4,))
+        rows={}
+        for name,repeat in [('a',0),('b',0),('c',0),('a',1)]:
+            for arm in ('solo','factory'):
+                rows[f'control79/{name}-r{repeat}-{arm}']=dict(status='verified',tokens=7,
+                    source='foreign' if name=='b' else 'fixed',interventions=0,
+                    active_seconds=1 if (arm=='solo')==(name=='a') else 2)
+        result=routing_trial.evaluate(rows,features)
+        self.assertEqual(result['control79/a']['choice'],'factory')
+        self.assertEqual(result['control79/a']['neighbor'],'c')
+        rows['control79/c-r0-solo']['interventions']=1
+        self.assertFalse(routing_trial.evaluate(rows,features))
