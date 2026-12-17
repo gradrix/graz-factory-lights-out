@@ -63,6 +63,10 @@ def factory_runs(root, read):
 def snapshot(view):
     root = view.LAB
     cells = view.cells()
+    for cell in cells:
+        if cell['done']:
+            revisions.attach_traces(root/'runs'/cell['cell'],cell['rows'])
+    taxonomy = {t['dir']:t['archetype'] for t in evidence.lab.tasks_of(root/'suites'/'skill2env-lite-net')}
     studio = view.read_json(root/'studio/index.json', {})
     skills = {s['name']: s['versions'][0]['id'] for s in studio.get('skills', []) if s.get('versions')}
     catalog = set(view.read_json(Path(__file__).with_name('arms.json'), {})['arms']) | set(skills)
@@ -90,6 +94,9 @@ def snapshot(view):
         row['control'] = base['cell']
         row['matched'] = bool(meta.get('protocol') and meta['protocol']==bmeta.get('protocol'))
         row.update(comparison(base,c,meta,row['matched']))
+        if row.get('score') and row['matched'] and base['done'] and c['done']:
+            row.update(revisions.diagnostics((base,c),meta['names'],taxonomy))
+            row['signals'] = revisions.signals(c['rows'])
         row['pairs'] = {}
         row['builds'] = {}
         for group in (base,c):
@@ -100,13 +107,15 @@ def snapshot(view):
                         row['builds'][r['trial']] = view.PLAY_URL.rstrip('/')+'/'+group['cell']+'/'+r['trial']+'/'
                 pair = row['pairs'].setdefault(r['task'], {'none':[], 'skill':[]})
                 pair['none' if group is base else 'skill'].append([r.get('trial'),r.get('score')])
-    queue = []
+    queue, screens = [], []
     for path in sorted((root/'experiments').glob('*.json')):
         x = view.read_json(path,{})
+        if x and x.get('kind') == 'explore':
+            screens.append(ablations(x))
         if x and x.get('stage') != 'done':
             queue.append({k:x.get(k) for k in ('name','lane','stage','priority','paused')})
     releases = [{k:r[k] for k in ('skill','model','version')} for r in studio.get('releases',[])]
-    return dict(revisions=revisions.reports(view, cells), catalog=sorted(catalog-{'none'}), studio=skills, cells=sorted(trials,key=lambda c:c['started'] or '',reverse=True),
+    return dict(ablations=screens, revisions=revisions.reports(view, cells, taxonomy), catalog=sorted(catalog-{'none'}), studio=skills, cells=sorted(trials,key=lambda c:c['started'] or '',reverse=True),
                 workers=list(worker_runs(root,view.read_json)), factory=factory, lease=view.lease(), play=view.PLAY_URL, releases=releases, queue=queue)
 
 
@@ -118,3 +127,13 @@ def worker_runs(root, read):
                 and report.get('harness') in ('pi', 'scoped', 'gflo') and report.get('target')):
             yield {k:report.get(k) for k in ('protocol','harness','completed','target','accepted',
                                              'first_pass','tokens_per_success')}
+
+
+def ablations(experiment):
+    """Reuse skillexplore screens, whose removal_diff is variant minus full skill."""
+    units = (experiment.get('results') or {}).get('units') or {}
+    return dict(skill=experiment.get('skill'), name=experiment.get('name'),
+                tasks=len(experiment.get('screen') or []), repeats=experiment.get('k'),
+                units=[dict(unit=u, delta=r['removal_diff'], low=r.get('low90'), high=r.get('high90'),
+                            input_share=(r.get('cost_share') or {}).get('tokens_in'))
+                       for u,r in units.items() if r.get('removal_diff') is not None])

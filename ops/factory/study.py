@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import tempfile
@@ -18,7 +19,9 @@ uncertainty worth investigating. Try to falsify your own hypothesis. Consider wh
 wins, task ambiguity, codebase navigation, context pressure, integration, recovery, tools or infrastructure.
 A stopped or error status without checks is a delivery failure, not a scored solution.
 Separate differences in test design from model failures. Never claim causality from one sample.
-Focus on new_results. Choose a useful, concrete offline experiment or prototype a general improvement to GFLO that can be tested
+Focus on new_results. Trials supply aggregate measurements only. You cannot inspect previous rejected
+workspaces or infer causes from counts. Require a reproducible failing control and a passing control for each
+claimed improvement. Distinguish synthetic evidence from observation and preserve independent checks. Choose a useful, concrete offline experiment or prototype a general improvement to GFLO that can be tested
 on this checkout with Python, pytest and stdlib. No network, external systems, deployments or new privileges.
 You can build a simulation or a new diagnostic. Do not tailor logic to a case name, expected answer or score.
 Use evidence IDs verbatim. Return JSON with evidence (a list of IDs), observation, uncertainty, hypothesis,
@@ -34,6 +37,26 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def paired_trial(job, row):
+    """Allow two arms only for predeclared matched runs, bound to source and seed."""
+    manifest = read(job.parent/'manifest.json')
+    item = {key:row[key] for key in ('case','repeat','arm')}
+    if (item not in manifest['plan'] or job.name != '{case}-r{repeat}-{arm}'.format(**item)
+            or not re.fullmatch(r'[a-z][a-z0-9_]*-r[0-9]+-(solo|factory)',job.name)
+            or not manifest['source'] or row['source']!=manifest['source']
+            or row['base']!=manifest['bases'][row['case']]):
+        return False
+    if row['status'] in ('error','stopped'):
+        return True
+    if row['status'] not in ('verified','failed'):
+        return False
+    passed = [row[k]['passed'] for k in ('independent','regression','tests')]
+    if not all(type(v) is bool for v in passed):
+        return False
+    green = all(passed) and row['suite']['exit_code']==0 and row['suite']['timed_out'] is False
+    return green == (row['status']=='verified')
+
+
 def snapshot(root):
     """Fixed data fields only. Never feed an oracle, source, model text or execution log to the reviewer."""
     result = {}
@@ -45,6 +68,9 @@ def snapshot(root):
             row = read(path)
             if not isinstance(row,dict) or not ('independent' in row or row.get('status') in ('stopped','error','failed')):
                 continue
+            portfolio = job.parent.name=='control78'
+            if portfolio and not paired_trial(job,row):
+                continue
             calls = (read(job/'budget.json') or read(job/'request-budget.json')).get('calls',[])
             if not calls or any(c.get('model')!='qwen4-35b' for c in calls):
                 continue
@@ -55,23 +81,30 @@ def snapshot(root):
                 status=row.get('status'),seconds=round(seconds,2) if seconds is not None else None,
                 independent=row.get('independent',{}).get('passed'),regression=row.get('regression',{}).get('passed'),
                 tokens=sum((c.get('usage') or {}).get('total_tokens') or 0 for c in calls),
-                missing=sum(not c.get('usage') for c in calls),
+                missing=sum(type((c.get('usage') or {}).get('total_tokens')) is not int or c['usage']['total_tokens']<=0 for c in calls),
                 peak_prompt=max((c.get('usage') or {}).get('prompt_tokens') or 0 for c in calls))
-        except (ValueError,TypeError,AttributeError,OSError):
+            if portfolio:
+                result[str(job.relative_to(root))].update(source=row['source'],active_seconds=row.get('active_seconds'),
+                    interventions=row.get('interventions'),fixture_reviews=len(read(job/'engine/record.json').get('test_reviews',{})))
+        except (ValueError,TypeError,AttributeError,OSError,KeyError):
             continue
     return matched(result)
 
 
 def matched(rows):
-    """Only compare complete triples with the same base and measured checks."""
+    """Compare complete historical triples or scheduled head-to-head pairs."""
     selected = {}
     for prefix in {name.rpartition('-')[0] for name in rows}:
-        names = [prefix+'-'+arm for arm in ('solo','skill','factory')]
+        pair = prefix.startswith('control78/')
+        arms = ('solo','factory') if pair else ('solo','skill','factory')
+        names = [prefix+'-'+arm for arm in arms]
         triple = [rows.get(name,{}) for name in names]
         if not all(isinstance(row.get('base'),str) and row['base'] and not row.get('missing')
                    and (row.get('status') in ('error','stopped') or
                         (type(row.get('independent')) is bool and type(row.get('regression')) is bool))
                    for row in triple):
+            continue
+        if pair and (not triple[0].get('source') or triple[0]['source']!=triple[1].get('source')):
             continue
         if len({r['base'] for r in triple})==1:
             selected.update(zip(names,triple))
@@ -138,7 +171,8 @@ def run(args, data):
         payload = dict(trials=data, new_results=[name for name,row in data.items() if reviewed.get(name)!=row],
             previous_hypotheses=prior,
             caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Historical runs may have ambiguous acceptance criteria. Report only association.',
-            annotations=read(args.lab/'annotations.json'))
+            annotations=read(args.lab/'annotations.json'),
+            reviewed_findings=read(Path(__file__).with_name('study_findings.json')))
         with Budget.from_config(config).deadline():
             plan = engine.ask_json(worker,config,SYSTEM,json.dumps(payload),lambda value:check(value,data),'study',
                                    schema=plan_schema(data))
@@ -175,7 +209,9 @@ def run(args, data):
                 (job/'check.json').write_text(json.dumps(test,indent=2))
                 if test['exit_code'] or test['timed_out']:
                     raise ValueError('Original tests failed')
-                if (job/'candidate-test.json').exists() and extra['exit_code']:
+                if not (job/'candidate-test.json').exists():
+                    raise ValueError('Missing candidate tests')
+                if extra['exit_code'] or extra['timed_out']:
                     raise ValueError('Candidate test failed')
         record(dict(event='awaiting_review'))
     except Exception as exc:

@@ -85,6 +85,25 @@ def by_turn(entry):
     return RANK[entry['cls']], entry['ts']
 
 
+def handoff_delay(holder, ready, now, slice_s, *, drained=True):
+    """Seconds until eligible at a safe point, or None without a scheduled turn."""
+    if any(RANK[w['cls']] < RANK[holder['cls']] or w['id'] == holder.get('loan') for w in ready):
+        return 0
+    peers = [w for w in ready if w['cls'] == holder['cls']]
+    if not peers or not slice_s:
+        return None
+    # Older relays consult their bundled policy before draining. An unmarked
+    # checkpoint must agree with their original quantum.
+    if drained:
+        if holder.get('aged'):
+            slice_s = min(120, slice_s)
+        elif any(w.get('aged') for w in ready):
+            slice_s = min(300, slice_s)
+        elif holder['cls'] == 'batch' and holder.get('kind') == 'llm' and peers[0].get('kind') == 'llm':
+            slice_s = min(300, slice_s)
+    return max(0, slice_s - (now - holder.get('granted', now)))
+
+
 class Gpu:
     def __init__(self, root, clock=boot_clock, alive=pid_alive, hook=None, starts=proc_start, slice_s=None, boot=None,
                  lend_after=None):
@@ -407,22 +426,7 @@ class Gpu:
         """A stricter request waits, or the lender of this borrowed GPU wants it back, or an equal one waits and the
         holder's time slice is used up. Parked (idle) waiters do not count."""
         waiting = [w for w in waiting if not w.get('idle')]
-        if any(RANK[w['cls']] < RANK[holder['cls']] for w in waiting):
-            return True
-        if holder.get('loan') and any(w['id'] == holder['loan'] for w in waiting):
-            return True
-        used = self.clock() - holder.get('granted', self.clock())
-        # Shorter turns only during cross-class contention.
-        quantum = self.slice_s
-        if not drained:
-            # Older relays ask their bundled policy before draining outstanding calls.
-            # The installed CLI must agree with their original quantum.
-            return bool(quantum) and used >= quantum and any(w['cls'] == holder['cls'] for w in waiting)
-        if holder.get('aged'):
-            quantum = min(120, self.slice_s)
-        elif any(w.get('aged') for w in waiting):
-            quantum = min(300, self.slice_s)
-        return bool(quantum) and used >= quantum and any(w['cls'] == holder['cls'] for w in waiting)
+        return handoff_delay(holder, sorted(waiting, key=by_turn), self.clock(), self.slice_s, drained=drained) == 0
 
     def yield_turn(self, lid, waiter_pid=None, *, drained=True):
         """Give the GPU to a stricter waiter, keeping this lease's place in line; False when nobody stricter waits or

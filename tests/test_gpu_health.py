@@ -33,6 +33,14 @@ class Health(unittest.TestCase):
             gpu.release(gpu.request('history unavailable', pid=os.getpid()))
             self.assertEqual(gpu.status()['waiting'], [])
 
+    def test_turn_estimate_uses_grant_even_after_idle(self):
+        a = dict(id="a", name="first", cls="batch", kind="llm", ts=0, granted=100, phase_since=280)
+        state = dict(holder=a, waiting=[dict(a, id="b")])
+        report = watch.observe(state, {}, {}, 300, 300, "boot")
+        self.assertEqual(report["handoff_s"], 100)
+        a["nested"] = [dict(id="child")]
+        self.assertIsNone(watch.observe(state, {}, {}, 300, 300, "boot")["handoff_s"])
+
     def test_watchdog(self):
         holder = dict(id='a', cls='batch', name='first', ts=50)
         waiter = dict(holder, id='b')

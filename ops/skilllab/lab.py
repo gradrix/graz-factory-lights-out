@@ -87,6 +87,30 @@ def skill_opened(steps):
     return False
 
 
+def trace_signals(steps):
+    """Conservative tool request evidence only. A request can fail or be unrelated."""
+    selected = set()
+    tested = False
+    for step in steps:
+        pending = set()
+        for call in step.get('tool_calls') or []:
+            args = call.get('arguments')
+            if not isinstance(args, dict):
+                continue
+            tool = call.get('function_name')
+            command = str(args.get('command') or '').strip() if tool == 'bash' else ''
+            if selected and re.search(r'(?:^|&&\s*|;\s*)(?:pytest|python3? -m (?:pytest|unittest)|npm test|make test|go test|cargo test)\b', command):
+                tested = True
+            path = str(args.get('path')) if tool == 'read' else ''
+            if command.startswith('cat '):
+                path = command.split()[1].strip("'\"")
+            match = re.fullmatch(r'/root/\.agents/skills/([\w.-]+)/SKILL\.md', path)
+            if match:
+                pending.add(match[1])
+        selected.update(pending)
+    return dict(selected=sorted(selected), test_after_read=tested)
+
+
 def _union(spans):
     """Total length of the union of (start, end) spans."""
     total, reach = 0.0, None
@@ -142,6 +166,7 @@ def row_of(trial_dir, arm, calls=()):
         'exception': (exception or {}).get('exception_type') if isinstance(exception, dict) else (str(exception) if exception else None),
         'reward_valid': result.get('reward_valid'),
         'ended_on_cut': ended_on_cut(trial),
+        'trace': trace_signals(steps) if steps else None,
     }
     if agent.get('n_input_tokens') == 0:  # the agent never got a model answer (relay down): no measurement
         row.update({m: None for m in METRICS}, exception='no model answer', reward_valid=False)

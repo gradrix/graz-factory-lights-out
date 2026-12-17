@@ -9,6 +9,7 @@ import time
 
 from . import atom_context, gpu_turn, public_docs, scratchpad
 from .worker import ModelWorker
+from .progress import Progress, RECOVER
 
 TOOLS = {
     'read': ('Read a declared source file or upstream artifact.', ['path']),
@@ -159,7 +160,7 @@ class AtomWorker(ModelWorker):
                 if hashlib.sha256((Path(workspace)/item['path']).read_bytes()).hexdigest() != item['sha256']:
                     raise ValueError('stale artifact')
             draft = self.config.get('initial_candidate')
-            if draft and task['atom']['id'] == 'direct':
+            if draft and task['atom']['id'] == draft.get('atom', 'direct'):
                 root = Path(workspace).resolve()
                 atom = task['atom']
                 if (set(draft['files']) != set(atom['files']) or draft['test'] != atom['test_path']
@@ -221,6 +222,7 @@ class AtomWorker(ModelWorker):
         agent = pi(messages, record, schema) if self.config['worker'] == 'pi' else native()
         start, paused = time.monotonic(), gpu_turn.paused()
         turns = calls = 0
+        progress = Progress(record)
         result = None
         context = {}
         try:
@@ -268,8 +270,13 @@ class AtomWorker(ModelWorker):
                         result = tool(Path(workspace).resolve(), task, self.sandbox, event['name'], event['args'])
                     if preview:
                         self.checked = result.get('passed') is True
+                    action = progress.observe(event['name'], event['args'], result)
                     record(dict(event='tool', turn=turns, call=event, result=result,
                                 active_s=round(max(0,time.monotonic()-gpu_turn.paused()-call_start),3)))
+                    if action == 'handoff':
+                        return dict(summary='Repeated observations', turns=turns, tool_calls=calls,
+                                    escalate_blocked=True,request_context=dict(
+                                        need='Reconsider approach or scope',evidence=result['guidance']))
                     continue
                 turns += 1
                 messages.extend(event['results'])
@@ -285,7 +292,21 @@ class AtomWorker(ModelWorker):
                             active_s=round(max(0,time.monotonic()-gpu_turn.paused()-call_start),3)))
                 self.observe('model_response', attempt=attempt, turn=turns, usage=response.get('usage', {}))
                 choice = response['choices'][0]
-                if choice.get('finish_reason') == 'length':
+                action = progress.response(response)
+                if action == 'retry' and turns < limit:
+                    messages.append(dict(role='user',content=RECOVER))
+                    turns += 1
+                    body = self.chat_body(messages,schema)
+                    self.fit_context(body)
+                    remaining = 1800 - (time.monotonic()-start-(gpu_turn.paused()-paused))
+                    if remaining <= 0:
+                        return dict(context,summary='Atom budget exhausted',turns=turns,limited=True)
+                    record(dict(event='request',turn=turns,body=body))
+                    response = self.request('/v1/chat/completions',body,timeout=min(remaining,timeout))
+                    record(dict(event='response',turn=turns,body=response))
+                    choice = response['choices'][0]
+                    action = progress.response(response)
+                if action:
                     return dict(context, summary='Truncated reply', turns=turns, limited=True)
                 message = {k:v for k,v in choice['message'].items()
                            if k in ('role','content','tool_calls','reasoning','reasoning_content')}

@@ -30,6 +30,18 @@ article,aside{border-radius:14px;border-color:#d6e0e3}#catalog{display:flex;gap:
 #catalog button,button.secondary{color:#065e55;background:white;border:1px solid #c8d6d3;font-size:14px}
 [hidden]{display:none!important}.pair>*{overflow-wrap:anywhere;min-width:0}#status strong{font-size:20px}
 @media(max-width:740px){main,nav{padding:14px}nav{gap:1px;justify-content:space-between}nav a,#tabs a{font-size:13px;padding:9px 4px}nav b{width:100%}#status aside{min-width:42%}#status strong{font-size:16px}#tabs{justify-content:space-between}}
+@media(max-width:740px){
+.task-changes thead{position:absolute;clip-path:inset(100%);height:1px;width:1px;overflow:hidden}
+.task-changes,.task-changes tbody,.task-changes tr:not([hidden]),.task-changes th,.task-changes td{display:block}
+.task-changes tr[hidden]{display:none}
+.task-changes th,.task-changes td{white-space:normal;overflow-wrap:anywhere}
+.task-changes th{padding-top:18px}
+.task-changes td::before{float:left;font-weight:bold}
+.task-changes td:nth-child(2)::before{content:'None'}
+.task-changes td:nth-child(3)::before{content:'Previous'}
+.task-changes td:nth-child(4)::before{content:'New'}
+.task-changes td:nth-child(5)::before{content:'Change'}
+}
 </style>
 <header><nav><b>Factory</b><a href="https://factory.ts.vpn.lmgx.site/">Home</a><a href="https://factory.ts.vpn.lmgx.site/#work">Work</a><a href="https://factory.ts.vpn.lmgx.site/#apps">Applications</a><a href="https://factory.ts.vpn.lmgx.site/#research" aria-current="page">Research</a><a href="https://factory.ts.vpn.lmgx.site/gpu">GPU</a></nav></header>
 <main><div class="line"><h1>Skills Lab</h1><a class="primary" href="/studio">Open Studio →</a></div>
@@ -37,7 +49,7 @@ article,aside{border-radius:14px;border-color:#d6e0e3}#catalog{display:flex;gap:
 <section id="status">Reading experiments…</section>
 <div class="line"><details><summary>Queue and GPU waits</summary><div id="queue"></div></details><button class="secondary" onclick="location.reload()">Refresh snapshot</button></div>
 <small id="fresh"></small><section id="tabs"><a href="#skills">Skills</a><a href="#updates">Revisions</a><a href="#factory">Factory</a><a href="#published">Releases</a></section>
-<div id="revisionPanel" hidden><h2>Upstream revisions</h2><p>Each comparison uses the same model, tasks and repeat count. A change starts a separate evaluation. Factory defaults stay unchanged.</p><div id="revisions"></div></div>
+<div id="revisionPanel" hidden><h2>Revisions and removal experiments</h2><p>Each comparison uses the same model, tasks and repeat count. A change starts a separate evaluation. Factory defaults stay unchanged.</p><div id="revisions"></div></div>
 <section id="filters"><label>Search skills<input type="search" id="skill" placeholder="All skills"></label><label>Model <select id="model"></select></label><label>Role <select id="role"></select></label><label>Suite <select id="suite"></select></label></section>
 <details id="library"><summary>Browse skill catalog</summary><div id="catalog"></div></details><div class="line" id="pager"></div><div id="results"></div><div id="comparisons"><div id="workers"></div><h2>Factory · isolated comparisons</h2><a href="https://factory.ts.vpn.lmgx.site/timeline">Open delivery timeline ↗</a>
 <div id="reports"></div></div><div id="releasePanel"><h2>Studio releases</h2><div id="releases"></div></div></main>
@@ -60,11 +72,33 @@ function metrics(c){
  (c.passed?' · Full passes '+pp(c.passed.base_mean)+'% → '+pp(c.passed.arm_mean)+'%':'')+
  (c.tokens_per_success?' · Tokens per success (baseline → skill) '+c.tokens_per_success.map(x=>x?Math.round(x).toLocaleString():'—').join(' → '):'')+'</p>':''
 }
+function signals(s){
+ if(!s?.observed)return 'Trace summary unavailable'
+ const skills=Object.entries(s.names).map(([name,n])=>esc(name)+' × '+Number(n)).join(', ')
+ return s.selected+'/'+s.observed+' traces requested a skill read · '+s.tested+' later requested a test command'+(skills?' ('+skills+')':'')
+}
+function categories(r){
+ const render=(title,groups)=>!groups?.length?'':
+ '<details><summary>'+title+' · mean score change</summary><ul>'+groups.map(c=>
+  '<li>'+esc(c.category)+' · '+pp(c.delta)+' pp across '+Number(c.tasks)+' tasks</li>').join('')+'</ul></details>'
+ return render('Task categories from current suite',r.archetypes)+render('Verifier categories',r.categories)
+}
+function movement(t){
+ const fmt=x=>x==null?'—':(x>0?'+':'')+Math.round(x).toLocaleString()
+ return 'Δ input '+fmt(t.delta_tokens_in)+' · output '+fmt(t.delta_tokens_out)+' · turns '+fmt(t.delta_turns)+' · tools '+fmt(t.delta_tool_calls)+' · seconds '+fmt(t.delta_agent_s)
+}
+function screens(items){
+ return '<h2>Item and sentence ablations</h2><p>Screening tasks are selected for variability. Changes show removal minus full skill, with 90% score intervals. Confirm on fresh tasks before changing the skill.</p>'+
+ (items.map(x=>'<article><b>'+esc(x.skill)+' · '+esc(x.name)+'</b><p>'+Number(x.tasks)+' tasks × '+Number(x.repeats)+' repeats</p>'+
+ (x.units.length?'<ul>'+x.units.map(u=>'<li>'+esc(u.unit)+' · '+pp(u.delta)+' pp'+(u.low!=null&&u.high!=null?' ['+pp(u.low)+', '+pp(u.high)+']':'')+(u.input_share!=null?' · input token change '+pp(u.input_share)+'%':'')+'</li>').join('')+'</ul>':'Awaiting removal scores')+'</article>').join('')||'<p>No removal screens recorded.</p>')+
+ '<a href="/benchmarks">Inspect screened items in benchmark reports</a>'
+}
 function pairs(c){
  if(!c.pairs)return ''
  const links=(cell,rows)=>rows.map(([t,s],i)=>t?'<a title="Repeat '+(i+1)+'" href="/trial/'+q(cell)+'/'+q(t)+'">'+(s==null?'N/A':pp(s)+'%')+'</a>'+(Object.hasOwn(c.builds||{},t)?' <a href="'+esc(c.builds[t])+'">Build ↗</a>':''):'—').join(' ')
- return '<details><summary>Compare trials</summary><div class="pair"><b>Task</b><b>Baseline</b><b>Skill</b></div>'+
- Object.entries(c.pairs).map(([name,p])=>'<div class="pair"><div>'+esc(name)+'</div><div>'+links(c.control,p.none)+'</div><div>'+links(c.cell,p.skill)+'</div></div>').join('')+'</details>'
+ const changes=new Map((c.details||[]).map(t=>[t.task,t]))
+ return (c.signals?'<p>'+signals(c.signals)+'. Requests alone cannot establish adherence.</p>':'')+categories(c)+'<details><summary>Compare trials</summary><div class="pair"><b>Task</b><b>Baseline</b><b>Skill</b></div>'+
+ Object.entries(c.pairs).map(([name,p])=>'<div class="pair"><div>'+esc(name)+(changes.has(name.split('/').pop())?'<br><small>'+movement(changes.get(name.split('/').pop()))+'</small>':'')+'</div><div>'+links(c.control,p.none)+'</div><div>'+links(c.cell,p.skill)+'</div></div>').join('')+'</details>'
 }
 function revisionDesk(reports){
  const pct=x=>x==null?'—':pp(x)+'%'
@@ -76,12 +110,14 @@ function revisionDesk(reports){
   const scope='<small>'+esc(r.cell||r.experiment||'Waiting for suite')+' · '+esc(r.model||'Pending')+' · '+(r.tasks?Number(r.tasks)+' tasks × '+Number(r.repeats)+' repeats':'Queued')+'</small>'
   if(!changes)return '<article>'+heading+scope+'<p>'+Number(r.completed||0)+' new trials recorded. Results require all three versions on matching inputs.</p></article>'
   const versions=r.versions.map((v,j)=>'<tr><th>'+['No skill','Previous','New'][j]+'</th><td>'+pct(v.score)+'</td><td>'+v.passes+'/'+v.trials+'</td><td>'+count(v.tokens)+'</td><td>'+count(v.seconds)+'</td><td>'+v.opened+'/'+v.trials+'</td></tr>').join('')
-  const rows=r.details.map(t=>'<tr data-result="'+(t.delta<0?'worse':t.delta>0?'better':'same')+'"><th>'+esc(t.task)+'</th>'+t.scores.map(x=>'<td>'+pct(x)+'</td>').join('')+'<td>'+points(t.delta)+'</td></tr>').join('')
+  const rows=r.details.map(t=>'<tr data-result="'+(t.delta<0?'worse':t.delta>0?'better':'same')+'"><th>'+esc(t.task)+'<br><small>'+movement(t)+'</small></th>'+t.scores.map((x,j)=>'<td>'+pct(x)+'<br>'+t.trials[j].map((id,k)=>'<a href="/trial/'+q(r.versions[j].cell)+'/'+q(id)+'">Trace '+(k+1)+'</a>').join(' ')+'</td>').join('')+'<td>'+points(t.delta)+'</td></tr>').join('')
   return '<article>'+heading+scope+'<p><b>'+points(r.delta.diff)+'</b> vs previous · 90% interval '+points(r.delta.low90)+' to '+points(r.delta.high90)+'</p>'+
     '<div class="scroll"><table><thead><tr><th>Version</th><th>Score</th><th>Passes</th><th>Tokens / success</th><th>Mean seconds</th><th>Referenced</th></tr></thead><tbody>'+versions+'</tbody></table></div>'+
+    r.versions.slice(1).map(v=>'<p>'+esc(v.name)+' · '+signals(v.signals)+'</p>').join('')+
+    '<small>References include any tool argument mentioning SKILL.md. Read requests and later test commands are partial behavior signals. Inspect traces to verify adherence.</small>'+categories(r)+
     '<details><summary>'+changes.better+' improved · '+changes.worse+' regressed · '+changes.same+' unchanged</summary>'+
     '<label>Show tasks <select class="delta"><option value="">All</option><option value="worse">Regressed</option><option value="better">Improved</option><option value="same">Unchanged</option></select></label>'+
-    '<div class="scroll"><table><thead><tr><th>Task</th><th>None</th><th>Previous</th><th>New</th><th>Change</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<div class="scroll"><table class="task-changes"><thead><tr><th>Task</th><th>None</th><th>Previous</th><th>New</th><th>Change</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
     '<p>'+r.versions.slice(1).map(v=>'<a href="/skill/'+q(v.name)+'">'+esc(v.name)+' · '+esc(v.revision.slice(0,10))+'</a>').join(' &nbsp; ')+'</p></details></article>'
  }).join('')
  $('revisions').innerHTML=cards||'<p>No upstream changes recorded yet.</p>'
@@ -90,6 +126,7 @@ function revisionDesk(reports){
 function show(d){
  $('fresh').textContent='Snapshot loaded '+new Date().toLocaleTimeString()+' · Open Live trials for current worker activity.'
  revisionDesk(d.revisions||[])
+ $('revisions').insertAdjacentHTML('beforeend',screens(d.ablations||[]))
  const workers=d.workers||[]
  $('workers').innerHTML=workers.length?'<h2>Factory workers · no optional skills</h2><p>Compare workers within the same study. Counts include completed trials only.</p><section>'+
  workers.map(w=>'<aside><strong>'+esc(({pi:'Pi agent',scoped:'Scoped control',gflo:'Native worker'})[w.harness])+'</strong>Study '+esc(w.protocol.slice(0,8))+

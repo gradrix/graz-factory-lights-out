@@ -122,6 +122,51 @@ class LoopTests(unittest.TestCase):
         return loop.run('Make the app answer.', self.repo, self.root / 'out', config=config, registry=REGISTRY,
                         run_steps=queue, client_for=lambda role, local: final, plan=planner)
 
+    def test_review_first_verified_failure_before_planner_replaces_work(self):
+        from unittest.mock import patch
+        queue = FakeQueue(fail={'one'})
+        def run(*args):
+            queue(*args)
+            if len(queue.specs)==1:
+                result = self.root/'state/r1/attempts/2/verification.json'
+                result.write_text(json.dumps(dict(passed=False, checks=[
+                    dict(exit_code=0), dict(exit_code=1, output='wrong expectation')],
+                    candidate='abc')))
+        def planner(prompt, workspace, out):
+            self.prompts.append(prompt)
+            return plan('one' if len(self.prompts)==1 else 'two')
+        with patch.object(loop.team,'review_test',return_value=dict(
+                contradiction=True,line="assert one() == 'one'",reason='incorrect example')) as review:
+            result = loop.run('Build a tool.',self.repo,self.root/'out',
+                config={'model':'local-a'},registry=REGISTRY,run_steps=run,
+                client_for=lambda *a:FakeFinal('accept'),plan=planner)
+        self.assertIn('incorrect example',self.prompts[1])
+        self.assertEqual(result['status'],'delivered')
+        review.assert_called_once()
+
+    def test_recheck_only_identical_scope_intact_proposal_against_corrected_fixture(self):
+        from gflo.runner import fingerprint
+        state = self.root/'state'
+        job = state/'run'
+        attempt = job/'attempts/1'
+        attempt.mkdir(parents=True)
+        source = job/'workspace'
+        source.mkdir()
+        (source/'app.py').write_text('def one(): return "one"')
+        old = atom('one')
+        new = atom('two', test_code="def test_one(): assert True")
+        prior = dict(atoms=[old],done={'one':{'run':'run'}})
+        current = dict(atoms=[new],base=str(self.repo),after=dict(atom='one',fixture_review={'contradiction':True}))
+        (attempt/'verification.json').write_text(json.dumps(dict(candidate=fingerprint(source),
+            checks=[dict(exit_code=0),dict(exit_code=1)],passed=False)))
+        draft = loop.recheck_draft(state,prior,current)
+        self.assertEqual(draft['atom'],'two')
+        self.assertIn('def one',draft['files']['app.py'])
+        self.assertFalse(loop.recheck_draft(state,prior,dict(current,atoms=[old])))
+        self.assertFalse(loop.recheck_draft(state,prior,dict(current,atoms=[atom('two',files=['other'])])))
+        (source/'app.py').write_text('tampered')
+        self.assertFalse(loop.recheck_draft(state,prior,current))
+
     def test_extra_round_only_for_reviewed_test_error(self):
         from unittest.mock import patch
         queue = FakeQueue(fail={'one','two','three','four'})

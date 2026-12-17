@@ -334,6 +334,9 @@ function drawMonitor(){
     const queued=(lease?.waiting||[]).filter(j=>j.name?.startsWith('skills:'))
     get('skills').textContent=(active?.startsWith('skills:')?'GPU assigned to '+active.slice(7):'No skill run holding the GPU')+
       (queued.length?' · Waiting for GPU · '+queued.map(j=>j.name.slice(7)).join(', '):'')
+    const trial=data.portfolio
+    get('portfolio').hidden=!trial
+    if(trial)get('portfolio').textContent=`Factory vs solo Pi · ${trial.completed}/${trial.planned} runs finished. Verified by both ${trial.both} · Factory only ${trial.factory_only} · Pi only ${trial.solo_only} · neither ${trial.neither} · waiting for peer ${trial.incomplete}.`
     const study=data.study
     get('study').textContent=study?'Local study · '+study.status+' · '+study.calls+' calls'+(study.queued?' · queued':''):'No study reported.'
     return

@@ -714,6 +714,19 @@ def cpu_pool(now):
     return rows
 
 
+def portfolio_status():
+    root = FACTORY/'control78'
+    manifest = read_json(root/'manifest.json',{}) or {}
+    if not manifest.get('plan'):
+        return None
+    data = read_json(root/'summary.json',{}) or {}
+    pairs = data.get('pairs',{})
+    counts = {name:pairs.get(name,0) for name in ('both','solo_only','factory_only','neither','incomplete')}
+    if any(type(n) is not int or n<0 for n in counts.values()):
+        return None
+    return dict(completed=len(data.get('rows',[])),planned=len(manifest['plan']),**counts)
+
+
 def study_status(now, lease):
     """Expose counters and fixed lifecycle labels only. Candidate text stays private."""
     root = FACTORY/'study'
@@ -748,7 +761,7 @@ def collect(now=None):
     for issue in issues:
         for run in issue['runs']:
             run.pop('intent_key',None)
-    return {'at': now, 'study': study_status(now, resources.get('lease') or {}), 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(now,state), 'requests': issues, 'outcomes': summary, 'infra': resources}
+    return {'at': now, 'portfolio': portfolio_status(), 'study': study_status(now, resources.get('lease') or {}), 'pool': cpu_pool(now), 'cpu_check': cpu_check(now), 'inventory': inventory(), 'projects': projects(now,state), 'requests': issues, 'outcomes': summary, 'infra': resources}
 
 
 # ---------------------------------------------------------------- page
@@ -939,6 +952,25 @@ def scheduler():
                     f'<td>{dur(r["age"])}</td></tr>' for r in rows)
     longest = max((r['age'] for r in waiting),default=0)
     notice = ('Longest current wait · '+dur(longest)+'. Handoffs occur between model calls.' if waiting else '')
+    if waiting:
+        delay = data.get('handoff_s')
+        if delay is None:
+            notice += ' Next turn time unknown.'
+        else:
+            when = 'at the next safe point' if delay <= 0 else f'in about {delay:.0f}s'
+            notice += (f' First in line · {e(waiting[0]["name"])}. Next turn eligible {when} at sample time.'
+                       ' Running calls must finish. Older workers and priority changes can delay the turn.')
+    for row in rows:
+        if row['phase'] in ('held', 'borrowed') and row['age'] >= 300:
+            notice += f' Long hold · {dur(row["age"])} by {e(row["name"])}. Check utilization below.'
+    service = {}
+    for event in events:
+        if event['prior'] in ('held', 'borrowed'):
+            source = event['name'].partition(':')[0]
+            total, longest_hold = service.get(source, (0, 0))
+            service[source] = total + event['seconds'], max(longest_hold, event['seconds'])
+    workloads = ''.join(f'<tr><td>{e(source)}</td><td>{dur(total)}</td><td>{dur(peak)}</td></tr>'
+                        for source, (total, peak) in sorted(service.items(), key=lambda item: item[1], reverse=True))
     recent = ''.join(f'<tr><td>{clock(r["at"])}</td><td>{e(r["name"])}</td>'
                      f'<td>{e(r["prior"] or "new")} → {e(r["phase"])}</td><td>{dur(r["seconds"])}</td></tr>'
                      for r in reversed(events[-40:]))
@@ -979,6 +1011,10 @@ body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;p
 <small>{clock(samples[0]["at"]) if samples else ""} – {clock(data.get("at"))} · {quiet_count} quiet samples with demand out of {len(measured)} measured ·
 <span style="color:#fbbf24">Amber</span> marks low activity with work waiting. Grey means missing data.</small></div>
 <details><summary>Utilization samples</summary><table><tr><th>Time</th><th>Owner</th><th>GPU %</th><th>Waiting</th></tr>{details}</table></details>
+<h2>Lease time by workload</h2>
+<small>Completed held and borrowed periods in the last {len(events)} transitions, grouped by job prefix. Excludes idle and queued time. GPU utilization is measured separately.</small>
+<table><tr><th>Workload</th><th>Total</th><th>Longest hold</th></tr>
+{workloads or '<tr><td colspan="3">No completed holds recorded</td></tr>'}</table>
 <h2>Wait before grant</h2><table><tr><th>Class</th><th>Grants</th><th>p50</th><th>p95</th><th>p99</th></tr>
 {waits or '<tr><td colspan="5">No grants recorded yet</td></tr>'}</table>
 <small>Last {len(events)} transitions. Each return to the queue starts a new wait.</small>

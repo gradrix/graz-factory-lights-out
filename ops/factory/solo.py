@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from gflo import gpu_turn
+from gflo.progress import Progress, RECOVER
 from gflo.atom_context import schema
 from gflo.budget import Budget
 from gflo.environment import resolve_binding
@@ -45,6 +46,7 @@ class NeedsPlan(Exception):
 
 
 def solve(worker, work, request, record, skill='', suite=None, *, turn_limit=None, checkpoint=None):
+    progress = Progress(record)
     tools = TOOLS
     turns = calls = failures = 0
     if turn_limit is not None:
@@ -85,6 +87,8 @@ def solve(worker, work, request, record, skill='', suite=None, *, turn_limit=Non
                     report = worker.sandbox.execute(work, ['bash','-c',args['script']], timeout=60)
                     result = {k:report[k] for k in ('exit_code','output','timed_out')}
                     record(dict(event='bash',exit_code=report['exit_code']))
+                    if progress.observe('bash',args,result)=='handoff':
+                        raise NeedsPlan('Repeated failed commands',result['guidance'])
                     continue
                 turns += 1
                 if turn_limit is not None and turns > turn_limit:
@@ -97,7 +101,20 @@ def solve(worker, work, request, record, skill='', suite=None, *, turn_limit=Non
                     record(dict(event='compaction'))
                     body = worker.chat_body(messages,tools)
                     worker.fit_context(body)
-                reply = worker.request('/v1/chat/completions',body,timeout=1800)['choices'][0]['message']
+                response = worker.request('/v1/chat/completions',body,timeout=1800)
+                action = progress.response(response)
+                if action == 'retry' and (turn_limit is None or turns < turn_limit):
+                    turns += 1
+                    if checkpoint:
+                        checkpoint()
+                    messages.append(dict(role='user',content=RECOVER))
+                    body = worker.chat_body(messages,tools)
+                    worker.fit_context(body)
+                    response = worker.request('/v1/chat/completions',body,timeout=1800)
+                    action = progress.response(response)
+                if action:
+                    raise NeedsPlan('Truncated response', RECOVER)
+                reply = response['choices'][0]['message']
                 result = {k:v for k,v in reply.items() if k in ('role','content','tool_calls','reasoning','reasoning_content')}
                 messages.append(result)
         finally:

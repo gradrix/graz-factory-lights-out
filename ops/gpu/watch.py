@@ -22,7 +22,7 @@ def readings(path, wall):
         return {}
 
 
-def observe(state, previous, metrics, now, wall, boot):
+def observe(state, previous, metrics, now, wall, boot, slice_s=1200):
     holder = state['holder'] or {}
     queue = sorted(state['waiting'], key=lambda e: bool(e.get('idle')))
     ready = [e for e in queue if not e.get('idle')]
@@ -64,13 +64,17 @@ def observe(state, previous, metrics, now, wall, boot):
     sample = dict(at=int(wall), name=holder.get('name', 'Free'), util=util, waiting=len(ready),
                   quiet=quiet, phase=phase)
     history = previous.get('history', [])[-119:] + [sample]
+    delay = None
+    if ready and holder and not holder.get("nested") and "granted" in holder:
+        delay = lease.handoff_delay(holder, ready, now, slice_s)
     return dict(at=int(wall), quiet=quiet, boot=boot, tick=now, owner=owner, phase=phase, since=since, seconds=seconds,
-                alarm=alarm, rows=rows, counters=counters, history=history)
+                handoff_s=delay, alarm=alarm, rows=rows, counters=counters, history=history)
 
 
 def main():
     root = Path(os.environ.get('GPU_LEASE_DIR') or Path.home() / '.local/state/gpu-lease')
-    state = lease.Gpu(root).status()
+    gpu = lease.Gpu(root)
+    state = gpu.status()
     target = root / 'health.json'
     try:
         previous = json.loads(target.read_text())
@@ -78,7 +82,7 @@ def main():
         previous = {}
     wall = time.time()
     path = Path(os.environ.get('GFLO_METRICS_OUT', '/var/lib/prometheus/node-exporter/gflo.prom'))
-    report = observe(state, previous, readings(path, wall), lease.boot_clock(), wall, lease.boot_id())
+    report = observe(state, previous, readings(path, wall), lease.boot_clock(), wall, lease.boot_id(), gpu.slice_s)
     tmp = target.with_suffix('.tmp')
     tmp.write_text(json.dumps(report))
     tmp.replace(target)

@@ -314,6 +314,14 @@ class Flow(unittest.TestCase):
         self.assertEqual(data['status'],'awaiting review')
         self.assertNotIn('PRIVATE',str(data))
 
+    def test_portfolio_exposes_matched_counts_without_private_text(self):
+        root=self.flow.FACTORY/'control78'
+        write(root/'manifest.json',dict(plan=[{},{}],source='PRIVATE'))
+        write(root/'summary.json',dict(rows=[dict(error='PRIVATE'),{}],
+            pairs=dict(both=0,solo_only=1,factory_only=0,neither=0,incomplete=0)))
+        self.assertEqual(self.flow.portfolio_status(),dict(completed=2,planned=2,both=0,
+                         solo_only=1,factory_only=0,neither=0,incomplete=0))
+
     def test_project_probe_exposes_only_fixed_broker_labels(self):
         trace = write(self.flow.FACTORY/'trial/trajectory.jsonl',''.join(json.dumps(dict(
             event='tool',call=dict(name='project_probe',args='PRIVATE'),result=result))+'\n'
@@ -510,6 +518,16 @@ class Flow(unittest.TestCase):
         for secret in ('SECRET-LOGIN', 'SECRET-CONFIG'):
             self.assertNotIn(secret, page)
             self.assertNotIn(secret, json.dumps(data))
+
+    def test_gpu_service_and_handoff(self):
+        event = dict(at=self.now, name="skills:x", cls="batch", prior="held", phase="idle", seconds=320)
+        write(self.home / "lease/events.jsonl", "\n".join(json.dumps(dict(event, prior=p)) for p in ("held","borrowed","idle")))
+        rows = [dict(name="skills:x", cls="batch", phase=p, age=360) for p in ("held","queued")]
+        write(self.home / "lease/health.json", dict(rows=rows, at=time.time(), handoff_s=90))
+        page = self.flow.scheduler()
+        self.assertIn("skills</td><td>10m</td><td>5m", page)
+        self.assertIn("Long hold · 6m", page)
+        self.assertIn("eligible in about 90s", page)
 
     def test_gpu_events_escape_names_and_count_only_grants(self):
         event = dict(at=self.now, name="<script>", cls="batch", prior="queued", phase="held", seconds=17)

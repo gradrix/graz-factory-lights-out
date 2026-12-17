@@ -14,6 +14,7 @@ It replaces the step engine (ops/factory/engine.py: intent, steps, harness, repa
 verification, outcome). Trial 2026-12-13: 6 of 7 atoms accepted at the first attempt in 17 minutes, where step runs on
 the same goal took 2 hours and stopped.
 """
+import hashlib
 import json
 import os
 import re
@@ -301,6 +302,58 @@ def checks_of(state, run):
     return '\n'.join((c.get('output') or '')[-2000:] for c in checks if isinstance(c, dict))[-LOG_TAIL:]
 
 
+def rejected_attempt(state, result):
+    """Review only checked proposals whose frozen test survived the worker."""
+    run = result.get('run')
+    if not state or not run or not re.fullmatch(r'[A-Za-z0-9_-]+',run):
+        return None
+    root = Path(state)/run
+    try:
+        last = max((root/'attempts').iterdir(),key=lambda d:int(d.name))
+        check = json.loads((last/'verification.json').read_text())
+        checks = check['checks']
+        if (check.get('passed') is False and check.get('candidate') and checks[0].get('exit_code')==0
+                and any(c.get('exit_code')==1 and not c.get('timed_out') for c in checks[1:])):
+            return root, check['candidate']
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
+        return None
+
+
+def recheck_draft(state, prior, current):
+    """Reuse only untrusted source on the first replacement step. All checks still run."""
+    from gflo.runner import fingerprint
+    evidence = current.get('after', {})
+    if not evidence.get('fixture_review', {}).get('contradiction'):
+        return
+    old = next(a for a in prior['atoms'] if a['id']==evidence['atom'])
+    new = current['atoms'][0]
+    if set(old['files']) != set(new['files']) or old['test_code'].strip()==new['test_code'].strip():
+        return
+    checked = rejected_attempt(state, prior['done'][old['id']])
+    if not checked:
+        return
+    root, digest = checked
+    source = (root/'workspace').resolve()
+    base = Path(current['base']).resolve()
+    before, files = {}, {}
+    try:
+        if fingerprint(source) != digest:
+            return
+        for name in new['files']:
+            original = base/name
+            if (not original.is_relative_to(base) or original.resolve()!=original
+                    or (original.exists() and not original.is_file())):
+                return
+            before[name] = hashlib.sha256(original.read_bytes()).hexdigest() if original.exists() else None
+            files[name] = pi_atom.tool(source, {'atom':new}, None, 'read', {'path':name})['text']
+    except (OSError,ValueError,RuntimeError,KeyError):
+        return
+    code = new['test_code']
+    test = code if code.endswith('\n') else code+'\n'
+    return dict(atom=new['id'], files=files, before=before, test=new['test_path'],
+                sha256=hashlib.sha256(test.encode()).hexdigest())
+
+
 def failure(round_dir, done, spec_atoms, state=None):
     """The first atom of a round that was not committed, with its evidence; None when all were."""
     for atom in spec_atoms:
@@ -485,6 +538,12 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
             settings = dict(coder_config)
             if current['queue'] == 'queue' and record.data.get('progressive', {}).get('status') == 'submitted':
                 settings['initial_candidate'] = json.loads(draft_path.read_text())
+            elif len(rounds)>1 and coder_config['worker']=='pi':
+                draft = recheck_draft(config.get('queue_state',record.out.parent/'state'),rounds[-2],current)
+                if draft:
+                    settings['initial_candidate'] = draft
+                    current['rechecking'] = draft['atom']
+                    record.save('rounds',rounds)
             coder.write_text(json.dumps(settings, indent=1) + '\n')
             run_steps(spec, queue_dir, coder)
             state = queue_dir / 'queue.json'
@@ -548,11 +607,15 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         counts = [c['unmet'] for c in record.data.get('unmet_counts', [])]
         progressing = len(counts) >= 2 and counts[-1] < counts[-2] and 'unmet' in evidence
         limit = MAX_PROGRESS_REVISIONS if progressing else MAX_REVISIONS
-        if config.get('specialists') and evidence.get('status')=='exhausted' and len(rounds)==MAX_REVISIONS+1:
-            review = team.review_test(config,registry,client_for,record,text,current,evidence)
-            if review['contradiction']:
-                evidence = {'fixture_review':review, **evidence}
-                limit += 1
+        if evidence.get('status')=='exhausted' and len(rounds)<=MAX_REVISIONS+1:
+            failed = current['done'][evidence['atom']]
+            checked = rejected_attempt(config.get('queue_state',record.out.parent/'state'),failed)
+            early = checked and config.get('mode','local')=='local' and coder_config['worker']=='pi'
+            if early or (config.get('specialists') and len(rounds)==MAX_REVISIONS+1):
+                review = team.review_test(config,registry,client_for,record,text,current,evidence)
+                if review['contradiction']:
+                    evidence = {'fixture_review':review, **evidence}
+                    limit += 1
         if (len(rounds) > limit and "integration_test" in evidence
                 and not any("integration_test" in r.get("after", {}) for r in rounds)):
             review = team.diagnose_integration(config, registry, client_for, record, text, work, probe)
@@ -573,13 +636,24 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         if 'atom' in evidence:
             previous_test = next(a['test_code'] for a in current['atoms'] if a['id']==evidence['atom'])
             prompt += '\nPrevious failed fixture (untrusted, for diagnosis only):\n' + previous_test
+        if 'fixture_review' in evidence:
+            prompt += ('\nResolve the quoted conflict against the original request. Preserve all required checks. '
+                       'Correct only the erroneous examples. Reuse the same source scope when possible.')
         used = {a['id'] for r in rounds for a in r['atoms']}
         # check_plan already rejects paths present in the integration checkout. A failed
         # attempt may have reserved a path only in a discarded working copy.
         prompt += '\nUse fresh atom IDs. A failed test path absent from the checkout can be reused for a revised test.'
 
         def fresh(answer, work=work):
-            return check_plan(answer, work) or next((f'{a["id"]}: id already used; choose a fresh ID'
+            problem = check_plan(answer,work)
+            if problem:
+                return problem
+            for prior in rounds:
+                review = record.data.get('test_reviews',{}).get(prior['queue'],{})
+                if review.get('contradiction') and any(a['test_code'].strip()==b['test_code'].strip()
+                        for a in answer['atoms'] for b in prior['atoms'] if review['line'] in b['test_code']):
+                    return 'Do not repeat a disputed fixture unchanged. Reconcile it with the original request.'
+            return next((f'{a["id"]}: id already used; choose a fresh ID'
                                                      for a in answer['atoms'] if a['id'] in used), None)
         revised = ask_plan(planner, prompt, work, record.out / 'planner' / name, fresh)
         rounds.append({'queue': name, 'base': str(work), 'atoms': revised['atoms'], 'after': evidence})

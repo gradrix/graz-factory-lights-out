@@ -58,3 +58,29 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(schema['properties']['evidence']['items']['enum'],['real'])
         self.assertEqual(schema['properties']['experiment']['type'],'string')
         self.assertEqual(set(schema['required']),set(study.FIELDS))
+
+    def test_paired_portfolio_excludes_drift_and_missing_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            out=root/'control78'
+            out.mkdir()
+            plan=[dict(case='x',repeat=0,arm=arm) for arm in ['solo','factory']]
+            (out/'manifest.json').write_text(json.dumps(dict(plan=plan,bases=dict(x='abc'),source='snap')))
+            for item in plan:
+                job=out/('x-r0-'+item['arm'])
+                job.mkdir()
+                result=dict(item,status='verified',base='abc',source='snap',seconds=4,active_seconds=3,
+                            independent=dict(passed=True,output='PRIVATE'),regression=dict(passed=True),
+                            tests=dict(passed=True),suite=dict(exit_code=0,timed_out=False))
+                (job/'result.json').write_text(json.dumps(result))
+                budget=job/'budget.json'
+                budget.write_text(json.dumps(dict(calls=[dict(model='qwen4-35b',usage=dict(total_tokens=34))])))
+            data=study.snapshot(root)
+            self.assertEqual(len(data),2)
+            self.assertNotIn('PRIVATE',str(data))
+            for change in (dict(source='other'),dict(base='other'),dict(tests=dict(passed=False)),dict(status='running')):
+                (job/'result.json').write_text(json.dumps(dict(result,**change)))
+                self.assertFalse(study.snapshot(root))
+            (job/'result.json').write_text(json.dumps(result))
+            budget.write_text(json.dumps(dict(calls=[dict(model='qwen4-35b',usage=dict(prompt_tokens=5))])))
+            self.assertFalse(study.snapshot(root))

@@ -27,11 +27,23 @@ class TimeSlice(Base):
         super().setUp()
         self.gpu.slice_s = 1200
 
+    def test_batch_llms_rotate_only_at_a_drained_five_minute_boundary(self):
+        a = self.ask("skills:a")
+        self.gpu.try_grant(a)
+        b = self.ask("skills:b")
+        self.tick(299)
+        self.assertFalse(self.gpu.should_yield(a))
+        self.tick()
+        self.assertTrue(self.gpu.should_yield(a))
+        self.assertFalse(self.gpu.yield_turn(a, drained=False))
+        self.assertTrue(self.gpu.yield_turn(a))
+        self.assertTrue(self.gpu.try_grant(b))
+
     def test_an_equal_waiter_gets_the_gpu_after_the_holders_slice_and_the_holder_goes_behind_it(self):
-        a = self.ask('queue:a', pid=201)
+        a = self.ask('queue:a', kind='media', pid=201)
         self.gpu.try_grant(a)
         self.tick()  # b asks later than a: only the slice puts a behind it
-        b = self.ask('queue:b', pid=202)
+        b = self.ask('queue:b', kind='media', pid=202)
         self.tick(1198)
         self.assertFalse(self.gpu.should_yield(a))
         self.tick(1)
@@ -80,7 +92,7 @@ class TimeSlice(Base):
     def test_a_stricter_interruption_does_not_reset_the_holders_slice(self):
         a = self.ask('queue:a', pid=201)
         self.gpu.try_grant(a)
-        self.tick(1000)
+        self.tick(100)
         f = self.ask('issue:5', 'factory', pid=203)
         self.assertTrue(self.gpu.yield_turn(a))
         self.assertTrue(self.gpu.try_grant(f))
@@ -90,7 +102,7 @@ class TimeSlice(Base):
         self.tick()
         self.ask('queue:b', pid=202)
         self.tick(198)
-        self.assertFalse(self.gpu.should_yield(a))  # 1000 + 199 s of its own
+        self.assertFalse(self.gpu.should_yield(a))  # 100 + 199 s of its own
         self.tick(1)
         self.assertTrue(self.gpu.should_yield(a))
 

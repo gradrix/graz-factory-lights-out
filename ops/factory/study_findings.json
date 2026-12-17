@@ -1,0 +1,12 @@
+{
+  "fixture_review": {
+    "evidence": "Two archived rejected implementations on one task each passed an independent behavior check and all 29 prior tests. Each failed one generated assertion contrary to the request. A later proposal passed the rewritten tests. Final review then failed output validation.",
+    "change": "Review disputed fixtures before replanning and retry an intact implementation against corrected checks when scope matches.",
+    "monitor": "Compare fixture review counts, independent success, failed deliveries and cost across matched tasks. Check for false accusations against valid tests. The original task alone cannot establish general benefit."
+  },
+  "progress": {
+    "evidence": "A separate forced skill trial exhausted context twice without emitting an action in either generation. This does not establish a general cause of Factory failures.",
+    "change": "Surface repeated observations and treat truncated replies as incomplete.",
+    "monitor": "Check for premature escalation on legitimate repeated observations and for continuing waste under changed tool arguments."
+  }
+}
