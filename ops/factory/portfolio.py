@@ -223,13 +223,15 @@ def summary(rows):
     return dict(report,interventions=sum(row['interventions'] for row in rows),rows=rows)
 
 
-def schedule(out,items,run,summarize=summary):
+def schedule(out,items,run,summarize=summary,*,check=None):
     rows=[]
     for item in items:
         folder=out/'{case}-r{repeat}-{arm}'.format(**item)
         if not folder.exists():
             if (out/'STOP').exists():
                 break
+            if check:
+                check()
             folder.mkdir()
             print(json.dumps(item),flush=True)
             run(folder,item)
@@ -388,7 +390,7 @@ def main():
                     or loop.git(repo,'rev-parse','HEAD')!=manifest['bases'][item['case']]):
                 raise ValueError('Source or seed drift')
             attempt(folder,item,repo,cfg)
-        schedule(out,manifest["plan"],run,summarize)
+        schedule(out,manifest["plan"],run,summarize,check=bench.require_local_service)
 
 
 if __name__=='__main__':

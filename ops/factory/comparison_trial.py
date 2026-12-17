@@ -10,6 +10,21 @@ def plan(names):
 
 def summary(rows):
     report={'rows':rows}
+    blocks={}
+    for row in rows:
+        if row['arm'] not in ARMS:
+            raise ValueError('unknown arm')
+        if 'case' not in row or 'repeat' not in row:
+            continue
+        block=blocks.setdefault((row['case'],row['repeat']),{})
+        if row['arm'] in block:
+            raise ValueError('duplicate comparison slot')
+        block[row['arm']]=row
+    complete=[block for block in blocks.values() if len(block)==len(ARMS)]
+    report.update(finished_runs=len(rows),complete_triples=len(complete),
+                  unassisted_triples=sum(all(r['status'] in ('verified','failed','stopped')
+                                            and r.get('calls',0)>0 and r['interventions']==0
+                                            for r in block.values()) for block in complete))
     for arm in ARMS:
         samples=[row for row in rows if row['arm']==arm]
         passed=sum(row['status']=='verified' for row in samples)
@@ -19,7 +34,7 @@ def summary(rows):
             active_seconds_per_success=(sum(row['active_seconds'] for row in samples)/passed
                                         if passed and measured else None),
             tokens_per_success=(sum(row['tokens'] for row in samples)/passed
-                                if passed and not any(row['unmetered'] for row in samples) else None))
+                                if passed and not any(row['unmetered'] or row.get('calls')==0 for row in samples) else None))
     return report
 
 

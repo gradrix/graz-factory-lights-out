@@ -96,6 +96,10 @@ export -f stop_relay
 
 inner() {
   check_hold
+  if [[ $(curl -sS --max-time 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:18000/health) != 200 ]]; then
+    echo "Local inference unavailable before $TASK, keeping the cell paused" >> "$out/harbor.log"
+    return 76
+  fi
   export SKILLS_KEY; SKILLS_KEY=$(cat "$LAB/state/client-key")
   # The previous task's relay can still be stopping (it notices its parent is gone within 5 s): wait for a free port.
   # Without this the new relay failed to bind, the old one answered the check below and then exited, and the whole

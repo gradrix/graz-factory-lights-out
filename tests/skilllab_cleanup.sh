@@ -23,7 +23,7 @@ if [[ $1 == */relay.py ]]; then
   exec sleep 15
 fi
 STUB
-echo 'test -s "$HOME/pid"' > "$tmp/.local/bin/curl"
+echo 'if [[ "$*" == *18000/health* ]]; then echo 200; else test -s "$HOME/pid"; fi' > "$tmp/.local/bin/curl"
 echo 'exit "$RESULT"' > "$tmp/.local/bin/harbor"
 echo "echo 0" > "$tmp/.local/bin/jq"
 chmod +x "$tmp/lease" "$tmp"/.local/bin/*

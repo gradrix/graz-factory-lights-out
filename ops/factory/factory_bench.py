@@ -1,6 +1,7 @@
 """Paired, local-only Factory builds. Run from a frozen checkout under a Factory lease."""
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,17 @@ import engine
 import team
 from gflo import gpu_turn
 from gflo.hosted import client_for
+
+
+def require_local_service():
+    """Probe the same fixed loopback service as local_config, without redirects or credentials."""
+    conn = http.client.HTTPConnection('127.0.0.1',18000,timeout=5)
+    try:
+        conn.request('GET','/health')
+        if conn.getresponse().status != 200:
+            raise RuntimeError('Local inference unavailable. Benchmark paused before next attempt.')
+    finally:
+        conn.close()
 
 
 def schedule(cases, repeats, challenger='specialists'):
@@ -134,7 +146,7 @@ def source_digest():
     return h.hexdigest()
 
 
-def run(out, cases, base, repeats, challenger='specialists'):
+def run(out, cases, base, repeats, challenger='specialists', *, check=None):
     plan = schedule(cases,repeats,challenger)
     config = local_config(base)
     out.mkdir(parents=True,exist_ok=False)
@@ -145,6 +157,10 @@ def run(out, cases, base, repeats, challenger='specialists'):
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2))
     results = []
     for i, item in enumerate(plan):
+        if (out/'STOP').exists():
+            break
+        if check:
+            check()
         if source_digest() != manifest['source']:
             raise RuntimeError('source changed during run')
         case = next(c for c in cases if c['id']==item['case'])
@@ -170,4 +186,4 @@ if __name__ == '__main__':
     parser.add_argument('--repeats',type=int,default=2)
     parser.add_argument('--challenger',choices=['specialists','progressive'],default='specialists')
     args = parser.parse_args()
-    run(args.out.resolve(),json.loads(args.cases.read_text()),json.loads(args.config.read_text()),args.repeats,args.challenger)
+    run(args.out.resolve(),json.loads(args.cases.read_text()),json.loads(args.config.read_text()),args.repeats,args.challenger,check=require_local_service)
