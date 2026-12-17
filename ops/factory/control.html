@@ -80,7 +80,17 @@ input[type=search]{padding:12px;border:1px solid #9db8b5;border-radius:9px;font:
 button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inventory{margin-top:12px}
 </style><link rel="stylesheet" href="/factory.css">
 <nav aria-label="Factory"><b>Factory</b><a href="#home">Home</a><a href="#work">Work</a><a href="#apps">Applications</a><a href="#research">Research</a><a href="/gpu">GPU</a></nav>
-<header><h1 id="page">Work now</h1><a class="primary" id="newRequest" href="#ask">+ New request</a><span id="status" role="status">Connecting…</span></header>
+<dialog id="hermes" aria-labelledby="hermes-title">
+<div class="row"><h2 id="hermes-title">Ask Hermes</h2><button id="dismiss" aria-label="Close">✕</button></div>
+<small>Local Qwen4 · Read only · Each question starts fresh</small>
+<p>Ask about active requests, GPU queue counts or benchmark results. Leave out secrets.</p>
+<div class="row" id="suggest"><button>How many requests are active?</button><button>Compare the finished trials</button></div>
+<form id="inquiry"><label for="question">Your question</label>
+<textarea id="question" maxlength="1500" rows="3" required></textarea>
+<button id="sendQuestion">Ask Hermes</button></form>
+<div role="status" id="reply"></div><small id="source"></small>
+</dialog>
+<header><h1 id="page">Work now</h1><button id="askHermes" aria-haspopup="dialog">Ask Hermes</button><a class="primary" id="newRequest" href="#ask">+ New request</a><span id="status" role="status">Connecting…</span></header>
 <section data-view="home">
 <div id="now"><article id="current"></article><article id="queue"></article></div>
 <div id="alerts"></div>

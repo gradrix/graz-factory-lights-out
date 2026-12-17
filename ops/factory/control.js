@@ -699,3 +699,34 @@ setInterval(()=>{if(!document.hidden && view==='conversation' && !get('confirm')
 navigate()
 refresh()
 setInterval(refresh,15000)
+
+get('askHermes').onclick=()=>{get('hermes').showModal();get('question').focus()}
+get('dismiss').onclick=()=>get('hermes').close()
+for(const button of get('suggest').children) button.onclick=()=>{
+  get('question').value=button.textContent
+  get('question').focus()
+}
+get('inquiry').onsubmit=async event=>{
+  event.preventDefault()
+  const question=get('question').value.trim(), reply=get('reply'), source=get('source')
+  if(!question || get('sendQuestion').disabled)return
+  const inputs=[get('question'),get('sendQuestion'),...get('suggest').children]
+  inputs.forEach(node=>node.disabled=true)
+  source.textContent=''
+  reply.textContent='Requesting a GPU turn and running local Qwen4…'
+  const start=Date.now()
+  const timer=setInterval(()=>reply.textContent='Waiting for the local reply · '+Math.floor((Date.now()-start)/1000)+'s · GPU queue or inference',1000)
+  try {
+    const response=await fetch('/hermes',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({question}),signal:AbortSignal.timeout(110000)})
+    const result=await response.json()
+    reply.textContent=response.ok?result.answer:result.error
+    if(response.ok)source.textContent='Snapshot '+new Date(result.at*1000).toLocaleTimeString()+
+      ' · Active requests '+result.facts.active_requests+' · GPU waiters '+(result.facts.gpu_waiters??'unknown')
+  }catch{
+    reply.textContent='Could not reach Hermes. Check the dashboard connection and GPU queue.'
+  }finally{
+    clearInterval(timer)
+    inputs.forEach(node=>node.disabled=false)
+  }
+}

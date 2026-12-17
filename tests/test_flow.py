@@ -565,6 +565,11 @@ class Flow(unittest.TestCase):
         self.assertIn(b'clipboard', urllib.request.urlopen(base + '/control.js').read())
         self.assertIn(b'--accent',urllib.request.urlopen(base+'/factory.css').read())
         headers={'Content-Type':'application/json','Host':'factory.ts.vpn.lmgx.site','Origin':self.flow.ORIGIN}
+        for origin,expected in [('https://other.invalid',403),(self.flow.ORIGIN,400)]:
+            req=urllib.request.Request(base+'/hermes',b'{}',dict(headers,Origin=origin))
+            with self.assertRaises(urllib.error.HTTPError) as fail:
+                urllib.request.urlopen(req)
+            self.assertEqual(fail.exception.code,expected)
         for origin,expected in [('https://other.invalid',403),(self.flow.ORIGIN,401)]:
             req=urllib.request.Request(base+'/conversation',b'{}',dict(headers,Origin=origin))
             with self.assertRaises(urllib.error.HTTPError) as fail:
@@ -590,3 +595,34 @@ class Flow(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ObserverTest(unittest.TestCase):
+    def test_scoped_question(self):
+        from unittest.mock import Mock, patch
+        flow = load(Path('/unused'))
+        cache = Mock()
+        data = dict(at=time.time(), requests=[dict(active=True, title='secret')],
+                    infra=dict(lease=dict(waiting=['secret'])))
+        cache.get.return_value = data
+        observer = flow.Observer()
+        with patch.object(flow.subprocess, 'run') as run:
+            for value in (None, '', '  ', 'a'*1501):
+                self.assertEqual(observer.ask(value, cache)[0], 400)
+            data['at'] -= 100
+            self.assertEqual(flow.Observer().ask('status', cache)[0], 503)
+            data['at'] = time.time()
+            with observer.lock:
+                self.assertEqual(observer.ask('busy', cache)[0], 429)
+            run.assert_not_called()
+            run.return_value = Mock(returncode=0, stdout='Hermes ready. Tools disabled.\nOne')
+            code, result = observer.ask('$(untrusted)', cache)
+            self.assertEqual((code,result['answer']), (200,'One'))
+            self.assertNotIn('secret', run.call_args.kwargs['input'])
+            self.assertNotIn('untrusted', str(run.call_args.args))
+            self.assertEqual(observer.ask('repeat', cache)[0], 429)
+            for rc, expected in [(75,503),(124,504),(1,503),(0,503)]:
+                run.return_value = Mock(returncode=rc,stdout='secret')
+                status, result = flow.Observer().ask('status', cache)
+                self.assertEqual(status, expected)
+                self.assertNotIn('secret', str(result))

@@ -1098,6 +1098,51 @@ def conversation(data, token, call=forge_call):
                 messages=[post(issue)]+[post(c) for c in comments],partial=len(comments)<issue.get('comments',0))
 
 
+class Observer:
+    """One local read-only inference at a time. Never forward credentials or logs."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.next_at = 0
+
+    def ask(self, question, cache):
+        if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1500:
+            return 400, dict(error='Enter a question up to 1,500 characters.')
+        if not self.lock.acquire(False):
+            return 429, dict(error='Hermes is answering another question. Try again shortly.')
+        try:
+            if time.monotonic() < self.next_at:
+                return 429, dict(error='Please wait a few seconds before asking again.')
+            self.next_at = time.monotonic() + 15
+            data = cache.get()
+            at = data['at']
+            if not 0 <= time.time() - at <= 30:
+                return 503, dict(error='Factory data is stale. Refresh before asking.')
+            lease = data['infra'].get('lease') or {}
+            waiting = lease.get('waiting')
+            facts = dict(active_requests=sum(bool(r.get('active')) for r in data['requests']),
+                         gpu_waiters=len(waiting) if isinstance(waiting, list) else None)
+            prompt = json.dumps(dict(dashboard=facts, question=question.strip()), ensure_ascii=False)
+            result = subprocess.run(
+                ['timeout', '-k', '5', '95', str(HOME/'.local/bin/gpu-lease'), 'run', '--class', 'interactive',
+                 '--name', 'hermes-observer', '--wait-max', '45', '--',
+                 'python3', '-B', str(FACTORY/'hermes81/observer.py'), '--dashboard'],
+                input=prompt, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=100)
+            if result.returncode in (124, 137):
+                return 504, dict(error='Local inference timed out. Check GPU activity before retrying.')
+            if result.returncode == 75:
+                return 503, dict(error='GPU lease unavailable. Check the GPU queue and retry.')
+            _, marker, answer = result.stdout.partition('Hermes ready. Tools disabled.\n')
+            if result.returncode or not marker or not answer.strip():
+                return 503, dict(error='Local Hermes is unavailable. Try again later.')
+            return 200, dict(answer=answer.strip(), at=at, facts=facts)
+        except subprocess.TimeoutExpired:
+            return 504, dict(error='Local inference timed out. Check GPU activity before retrying.')
+        except (OSError, KeyError, TypeError, ValueError):
+            return 503, dict(error='Local observer data is unavailable.')
+        finally:
+            self.lock.release()
+
+
 class Cache:
     def __init__(self, ttl=10):
         self.ttl, self.at, self.data, self.lock = ttl, 0, None, threading.Lock()
@@ -1111,6 +1156,7 @@ class Cache:
 
 def serve(bind, port):
     cache = Cache()
+    observer = Observer()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -1122,10 +1168,20 @@ def serve(bind, port):
                 self.send_header('Content-Length',str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            if (self.path != '/conversation' or self.headers.get('Origin') != ORIGIN or
+            if (self.path not in ('/conversation', '/hermes') or self.headers.get('Origin') != ORIGIN or
                     self.headers.get('Host') != ORIGIN.split('//')[1] or
                     self.headers.get('Content-Type') != 'application/json' or 'Transfer-Encoding' in self.headers):
                 return send(403,dict(error='Use the secure Factory dashboard.'))
+            if self.path == "/hermes":
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 10000:
+                        return send(413, dict(error="Question too long."))
+                    self.connection.settimeout(10)
+                    data = json.loads(self.rfile.read(size))
+                except (ValueError, RecursionError, OSError):
+                    return send(400, dict(error="Invalid question."))
+                return send(*observer.ask(data.get("question") if isinstance(data, dict) else None, cache))
             auth = self.headers.get('Authorization','')
             if not re.fullmatch(r'Bearer [a-zA-Z0-9_-]{32,128}',auth):
                 return send(401,dict(error='Enter a Forgejo issue token.'))
