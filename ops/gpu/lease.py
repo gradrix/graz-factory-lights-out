@@ -34,6 +34,7 @@ from pathlib import Path
 
 CLASSES = ('interactive', 'factory', 'batch')
 RANK = {name: i for i, name in enumerate(CLASSES)}
+DEFAULT_LEND_AFTER = 5
 ASKED_WITHIN_S = 30  # waiters poll every 2 s; one silent this long (or of an older version) is not asking for a loan
 LOST = 75  # exit code when a lease or request vanished (reaped, or its parent ended)
 
@@ -115,7 +116,7 @@ class Gpu:
         # an LLM holder idle this long (waiting on a hosted model, running tests) lends the GPU to the first waiting LLM
         # job; the lender keeps its place, stays parked while idle and gets the GPU back at the borrower's next safe
         # point after its own (unit 31); 0 = never lend
-        self.lend_after = float(os.environ.get('GPU_LEASE_LEND_AFTER', '120')) if lend_after is None else lend_after
+        self.lend_after = float(os.environ.get('GPU_LEASE_LEND_AFTER', DEFAULT_LEND_AFTER)) if lend_after is None else lend_after
         self.root.mkdir(parents=True, exist_ok=True)
         self.file = self.root / 'state.json'
         self.clock, self.alive, self.hook, self.starts = clock, alive, hook, starts

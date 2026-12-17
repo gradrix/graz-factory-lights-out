@@ -94,3 +94,25 @@ class Health(unittest.TestCase):
                 subprocess.run(['bash', 'ops/gpu/monitor.sh'], check=True, env=env,
                                cwd=Path(__file__).resolve().parents[1], capture_output=True)
             self.assertEqual((root / 'out').read_text().splitlines(), ['300', '330'])
+
+class IdleLoan(unittest.TestCase):
+    def test_idle_loan_countdown_and_return(self):
+        with tempfile.TemporaryDirectory() as root:
+            clock = [100]
+            gpu = lease.Gpu(root, clock=lambda: clock[0])
+            first = gpu.request('first', ttl=60)
+            self.assertTrue(gpu.try_grant(first))
+            gpu.idle(first)
+            second = gpu.request('second', ttl=60)
+            clock[0] += 4
+            self.assertFalse(gpu.try_grant(second))
+            state = gpu.status()
+            metrics = {'gflo_gpu{field="utilization_percent"}': 0}
+            self.assertEqual(watch.observe(state, {}, metrics, 104, 104, 'boot')['handoff_s'], 1)
+            clock[0] += 1
+            self.assertTrue(gpu.try_grant(second))
+            self.assertEqual(gpu.status()['holder']['loan'], first)
+            gpu.idle(first, on=False)
+            self.assertTrue(gpu.should_yield(second))
+            gpu.release(second)
+            self.assertTrue(gpu.try_grant(first))

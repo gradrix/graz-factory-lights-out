@@ -22,7 +22,7 @@ def readings(path, wall):
         return {}
 
 
-def observe(state, previous, metrics, now, wall, boot, slice_s=1200):
+def observe(state, previous, metrics, now, wall, boot, slice_s=1200, lend_after=lease.DEFAULT_LEND_AFTER):
     holder = state['holder'] or {}
     queue = sorted(state['waiting'], key=lambda e: bool(e.get('idle')))
     ready = [e for e in queue if not e.get('idle')]
@@ -67,6 +67,11 @@ def observe(state, previous, metrics, now, wall, boot, slice_s=1200):
     delay = None
     if ready and holder and not holder.get("nested") and "granted" in holder:
         delay = lease.handoff_delay(holder, ready, now, slice_s)
+        if (lend_after and holder.get("idle") and holder.get("kind") == "llm"
+                and ready[0].get("kind") == "llm"
+                and ready[0].get("asked", float("-inf")) >= now - lease.ASKED_WITHIN_S):
+            loan = max(0, holder["idle"] + lend_after - now)
+            delay = min(delay, loan) if delay is not None else loan
     return dict(at=int(wall), quiet=quiet, boot=boot, tick=now, owner=owner, phase=phase, since=since, seconds=seconds,
                 handoff_s=delay, alarm=alarm, rows=rows, counters=counters, history=history)
 
@@ -82,7 +87,7 @@ def main():
         previous = {}
     wall = time.time()
     path = Path(os.environ.get('GFLO_METRICS_OUT', '/var/lib/prometheus/node-exporter/gflo.prom'))
-    report = observe(state, previous, readings(path, wall), lease.boot_clock(), wall, lease.boot_id(), gpu.slice_s)
+    report = observe(state, previous, readings(path, wall), lease.boot_clock(), wall, lease.boot_id(), gpu.slice_s, gpu.lend_after)
     tmp = target.with_suffix('.tmp')
     tmp.write_text(json.dumps(report))
     tmp.replace(target)
