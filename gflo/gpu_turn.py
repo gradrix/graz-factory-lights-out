@@ -107,16 +107,22 @@ def _rejoin():
         print(f'gpu-lease: this job lost its lease (reaped); it holds a new one ({lid})', file=sys.stderr, flush=True)
     else:
         _lost = True
-        print('gpu-lease: this job lost its lease (reaped) and could not get another; it continues unleased',
+        print('gpu-lease: this job lost its lease (reaped) and could not get another',
               file=sys.stderr, flush=True)
     return time.monotonic() - start
 
 
-def safe_point():
+def safe_point(*, strict=False):
     """Give the GPU away here if the lease asks for it; returns the seconds waited (0 outside a lease)."""
     global _paused, _lost
     lid = os.environ.get('GPU_LEASE_ID')
-    if not lid or _lost or not os.access(lease_bin(), os.X_OK) or _clear(lid):
+    if not lid:
+        return 0.0
+    if _lost or not os.access(lease_bin(), os.X_OK):
+        if strict:
+            raise RuntimeError("GPU lease unavailable")
+        return 0.0
+    if _clear(lid):
         return 0.0
     start, wall, me = time.monotonic(), round(time.time(), 3), {'lease': lid, 'pid': os.getpid(), 'pstart': _proc_start(os.getpid())}
     # an open record first, so a parent measuring this job (drive.py) counts the pause while it lasts; closed even when
@@ -131,6 +137,10 @@ def safe_point():
         _log(dict(me, **{'from': wall, 'to': round(wall + waited, 3)}))
     if code == 75:
         waited += _rejoin()
+        if strict and _lost:
+            raise RuntimeError("GPU lease rejoin failed")
+    elif strict and code != 0:
+        raise RuntimeError("GPU checkpoint failed")
     if waited < NOTICEABLE_S:
         return 0.0
     _paused += waited

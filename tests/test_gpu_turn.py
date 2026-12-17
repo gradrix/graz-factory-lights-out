@@ -22,6 +22,19 @@ from tests.test_gpu_lease import Base  # noqa: E402
 LEASE = ROOT / 'ops' / 'gpu' / 'lease.py'
 
 
+class StrictAdmission(unittest.TestCase):
+    def test_strict_only_blocks_unavailable_leases(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {
+            "GPU_LEASE_ID": "held", "GPU_LEASE_BIN": root + "/missing", "GPU_LEASE_DIR": root
+        }):
+            self.assertEqual(gpu_turn.safe_point(), 0)
+            with self.assertRaises(RuntimeError):
+                gpu_turn.safe_point(strict=True)
+            with mock.patch.object(gpu_turn, "_lost", True), mock.patch.object(os, "access", return_value=True):
+                with self.assertRaises(RuntimeError):
+                    gpu_turn.safe_point(strict=True)
+
+
 class TimeSlice(Base):
     def setUp(self):
         super().setUp()

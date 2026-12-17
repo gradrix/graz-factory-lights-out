@@ -63,7 +63,7 @@ class RelayTest(unittest.TestCase):
         self.server = relay.serve('127.0.0.1:0', r)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f'http://127.0.0.1:{self.server.server_port}/v1/chat/completions'
-        steps = [mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: self.calls.append('safe') or 0.0),
+        steps = [mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda *, strict: self.calls.append('safe') or 0.0),
                  mock.patch.object(gpu_turn, 'step_aside', side_effect=lambda: self.calls.append('aside'))]
         for step in steps:
             step.start()
@@ -83,7 +83,7 @@ class RelayTest(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_checkpoint_error_denies_before_and_after_stream_headers_then_recovers(self):
-        def delayed_failure():
+        def delayed_failure(*, strict):
             time.sleep(.1)
             raise OSError('private detail')
 
@@ -173,7 +173,7 @@ class KvRoom(RelayTest):
     def test_a_call_gives_the_gpu_away_only_after_the_calls_in_flight_end(self):
         safe_at, slow_done = [], []
         due = mock.patch.object(relay.Relay, 'due', lambda r: True)
-        timed = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: safe_at.append(time.monotonic()) or 0.0)
+        timed = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda *, strict: safe_at.append(time.monotonic()) or 0.0)
         for p in (due, timed):
             p.start()
             self.addCleanup(p.stop)
@@ -191,7 +191,7 @@ class KvRoom(RelayTest):
 
     def test_calls_run_side_by_side_while_nobody_waits(self):
         safe_at, slow_done = [], []
-        timed = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: safe_at.append(time.monotonic()) or 0.0)
+        timed = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda *, strict: safe_at.append(time.monotonic()) or 0.0)
         timed.start()
         self.addCleanup(timed.stop)
         first = threading.Thread(target=lambda: (self.post({'model': 'm', 'messages': [], 'delay': 0.8}),
@@ -274,7 +274,7 @@ class HeldWhileWaiting(unittest.TestCase):
             p = mock.patch.object(relay, name, value)
             p.start()
             self.addCleanup(p.stop)
-        slow = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda: time.sleep(0.7) or 0.7)
+        slow = mock.patch.object(gpu_turn, 'safe_point', side_effect=lambda *, strict: time.sleep(0.7) or 0.7)
         slow.start()
         self.addCleanup(slow.stop)
 

@@ -264,7 +264,7 @@ def handler_for(relay):
                     drain = time.monotonic() - drain
                     # Admission and reservation share the same lock. Never checkpoint
                     # under another request, even if a waiter arrived after due().
-                    waited = 0.0 if relay.in_flight else gpu_turn.safe_point()
+                    waited = 0.0 if relay.in_flight else gpu_turn.safe_point(strict=True)
                     relay.in_flight += 1
                     self.counted = True
                     result['waited'] = waited + (drain if drain >= 1 else 0.0)
