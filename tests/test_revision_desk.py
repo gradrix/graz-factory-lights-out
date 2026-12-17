@@ -105,3 +105,6 @@ class RevisionDesk(unittest.TestCase):
             self.assertEqual(result[0]['delta']['diff'],1)
             side.write_text(json.dumps(dict(item,revision='stale')))
             self.assertFalse(revisions.reports(view,cells))
+            for invalid in (['x'],dict(item,unit=[]),dict(item,unit='   ')):
+                side.write_text(json.dumps(invalid))
+                self.assertFalse(revisions.reports(view,cells))

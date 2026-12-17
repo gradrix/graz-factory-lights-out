@@ -741,7 +741,7 @@ def study_status(now, lease):
     events = jsonl(job/'events.jsonl',tail=1)
     state = events[0].get('event') if events and isinstance(events[0],dict) else None
     active = (lease.get('holder') or {}).get('name')=='study:local'
-    if state not in ('failed','awaiting_review'):
+    if state not in ('failed','awaiting_review','reviewed'):
         state = ('prototyping' if (job/'plan.json').exists() else 'reviewing') if active else 'inactive'
     calls = (read_json(job/'budget.json',{}) or {}).get('calls') or []
     return dict(status=state.replace('_',' '),calls=len(calls),queued=pending,

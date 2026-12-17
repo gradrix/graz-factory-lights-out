@@ -78,7 +78,8 @@ def reports(view, cells, taxonomy=None):
     for cell in cells:
         name = cell['cell']
         info = view.read_json(root/'runs'/name/'ablation.json',{})
-        if not info or not info.get('unit') or not info.get('revision'):
+        if not isinstance(info,dict) or not all(isinstance(info.get(k),str) and info[k].strip()
+                                                for k in ('unit','previous','revision')):
             continue
         parents = [c for c in cells if c['arm']==info.get('previous')
                    and meta[c['cell']].get('revision')==info['revision']

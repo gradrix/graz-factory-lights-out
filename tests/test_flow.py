@@ -313,6 +313,10 @@ class Flow(unittest.TestCase):
         data=self.flow.study_status(100,{})
         self.assertEqual(data['status'],'awaiting review')
         self.assertNotIn('PRIVATE',str(data))
+        write(job/'events.jsonl',json.dumps(dict(event='reviewed',text='PRIVATE')))
+        data=self.flow.study_status(100,{})
+        self.assertEqual(data['status'],'reviewed')
+        self.assertNotIn('PRIVATE',str(data))
 
     def test_portfolio_exposes_matched_counts_without_private_text(self):
         root=self.flow.FACTORY/'control78'
