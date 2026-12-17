@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab  # noqa: E402
+import projection
 from compare_pool import comparisons
 
 LAB = Path(os.environ.get('SKILLS_LAB', Path.home() / 'skills-lab'))
@@ -158,11 +159,37 @@ def health(rows, d):
             'other': max(other, 0), 'void_attempts': reruns, 'bad': bool(rows) and unscored / len(rows) > 0.1}
 
 
+def revision_panel(report):
+    if not report:
+        return ''
+    heading = '<h2>Revision evidence</h2>'
+    if report['status'] != 'exploratory':
+        return heading + f'<p>Report {e(report["status"])}. Estimates unavailable.</p>'
+    parts = [heading, f'<p>{e(report["old"][:10])} → {e(report["new"][:10])} · '
+             'Exploratory screen · Holdout unverified · Inconclusive</p>',
+             f'<p>{report["planned"]} planned · {report["finished"]} finished · '
+             f'{report["valid"]} valid · {report["excluded"]} excluded · {report["missing"]} missing</p>',
+             f'<p>{report["matched"]} matched pairs · {report["tasks"]} tasks · '
+             f'{report["families"]} independent families</p>']
+    for key, label in [('quality', 'Graded reward change'), ('pass_delta', 'Verified pass change'),
+                       ('saving', 'Token saving per verified success')]:
+        interval = report[key]
+        units = '%' if key == 'saving' else ' pp'
+        value = 'unavailable'
+        if interval:
+            point, low, high = (f'{x*100:+.2f}{units}' for x in interval)
+            value = f'{point} (95% interval {low} to {high})'
+        parts.append(f'<p>{label} · {value}</p>')
+    costs = ['unavailable' if v is None else f'{v:,.1f}' for v in report['tokens_per_success']]
+    parts.append(f'<p>Tokens per verified success · {costs[0]} → {costs[1]}</p>')
+    return ''.join(parts)
+
+
 def data():
     all_cells = cells()
     replays = [report | {"name": path.parents[1].name, "run": path.parent.name} for path in sorted((LAB / "replays").glob("*/*/comparison.json"))
                if (report := read_json(path, None))]
-    return {"replays": replays, 'at': time.strftime('%Y-%m-%d %H:%M'), 'lease': lease(), 'experiments': experiments(all_cells),
+    return {"validity": projection.load(LAB), "replays": replays, 'at': time.strftime('%Y-%m-%d %H:%M'), 'lease': lease(), 'experiments': experiments(all_cells),
             'cells': [{k: v for k, v in c.items() if k != 'rows'} | {'rows': len(c['rows'])} for c in all_cells],
             'promotions': read_rows(LAB / 'promotions.jsonl'), 'explorations': explorations(),
             'skills': __import__('skillpage').arms_index(all_cells),
@@ -317,6 +344,7 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
     if d.get('alert'):
         parts.append(f'<p class="bad"><b>Trial setup broken:</b> {e(d["alert"])}. Runs are paused and retried hourly; '
                      'no score is recorded from runs without a model answer.</p>')
+    parts.append(revision_panel(d.get("validity")))
     for r in d.get('replays', []):
         comparison = r['comparison']
         metrics = comparison['metrics']

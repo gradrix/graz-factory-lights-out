@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from submissions import submit, Unconfirmed
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ops.skilllab import projection
 
 HOME = Path.home()
 FACTORY = Path(os.environ.get('GFLO_FLOW_FACTORY', HOME / 'factory'))
@@ -1121,6 +1123,9 @@ class Observer:
             waiting = lease.get('waiting')
             facts = dict(active_requests=sum(bool(r.get('active')) for r in data['requests']),
                          gpu_waiters=len(waiting) if isinstance(waiting, list) else None)
+            evidence = projection.load(HOME / "skills-lab")
+            if evidence is not None:
+                facts["skill_revision"] = evidence
             prompt = json.dumps(dict(dashboard=facts, question=question.strip()), ensure_ascii=False)
             result = subprocess.run(
                 ['timeout', '-k', '5', '95', str(HOME/'.local/bin/gpu-lease'), 'run', '--class', 'interactive',
