@@ -82,6 +82,26 @@ class RelayTest(unittest.TestCase):
     def records(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
+    def test_checkpoint_error_denies_before_and_after_stream_headers_then_recovers(self):
+        def delayed_failure():
+            time.sleep(.1)
+            raise OSError('private detail')
+
+        with mock.patch.object(gpu_turn, 'safe_point', side_effect=OSError('private detail')):
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                self.post({})
+            self.assertEqual(denied.exception.code, 503)
+            self.assertNotIn(b'private detail', denied.exception.read())
+        with mock.patch.object(gpu_turn, 'safe_point', side_effect=delayed_failure), \
+                mock.patch.object(relay, 'HOLD_AFTER_S', 0):
+            event = self.post({'stream': True})
+            self.assertEqual(json.loads(event.removeprefix(b'data: '))['error']['code'], 503)
+        self.assertEqual((Upstream.seen, self.calls), ([], []))
+        self.assertEqual([r['status'] for r in self.records() if 'status' in r], [503, 503])
+        self.post({})
+        self.assertEqual(self.calls, ['safe', 'aside'])
+        self.assertEqual(len(Upstream.seen), 1)
+
     def test_a_call_takes_a_safe_point_before_and_steps_aside_after_and_records_its_tokens(self):
         out = json.loads(self.post({'model': 'qwen4-35b', 'messages': []}))
         self.assertEqual(out['choices'][0]['message']['content'], 'ok')

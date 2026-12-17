@@ -176,6 +176,7 @@ def handler_for(relay):
             call = os.urandom(6).hex()
             self.kv_tokens = len(body) // BYTES_PER_TOKEN + GEN_RESERVE if body else 0
             self.kv_waited = 0.0
+            self.counted = self.admitted = False
             held, gone, waited = self._wait_turn(stream and body is not None, call)
             start = time.monotonic()
             status, received = 502, b''
@@ -184,6 +185,13 @@ def handler_for(relay):
                 self._done(body, call, model, stream, status, start, waited, received)
                 return
             try:
+                if not self.admitted:
+                    status = 503
+                    if held:
+                        self.wfile.write(b'data: {"error":{"message":"GPU admission failed","code":503}}\n\n')
+                    else:
+                        self._refuse(status, 'GPU admission failed')
+                    return
                 conn = http.client.HTTPConnection(relay.host, relay.port, timeout=TIMEOUT_S)
                 headers = {'Authorization': f'Bearer {relay.upstream_key}'}
                 if body is not None:
@@ -228,12 +236,14 @@ def handler_for(relay):
                 self._done(body, call, model, stream, status, start, waited, received)
 
         def _done(self, body, call, model, stream, status, start, waited, received):
-            relay.release(self.kv_tokens)
-            with relay.turn:
-                relay.in_flight -= 1
-                relay.drained.notify_all()
-                if relay.in_flight == 0:
-                    gpu_turn.step_aside()
+            if self.admitted:
+                relay.release(self.kv_tokens)
+            if self.counted:
+                with relay.turn:
+                    relay.in_flight -= 1
+                    relay.drained.notify_all()
+                    if relay.in_flight == 0:
+                        gpu_turn.step_aside()
             if body is not None:
                 relay.record({'id': call, 'ts': round(time.time(), 3), 'path': self.path, 'model': model,
                               'stream': stream, 'status': status, 'seconds': round(time.monotonic() - start, 3),
@@ -256,11 +266,21 @@ def handler_for(relay):
                     # under another request, even if a waiter arrived after due().
                     waited = 0.0 if relay.in_flight else gpu_turn.safe_point()
                     relay.in_flight += 1
+                    self.counted = True
                     result['waited'] = waited + (drain if drain >= 1 else 0.0)
                 # room in the KV pool: counted with the GPU wait (it is not the agent's own time either)
                 self.kv_waited = relay.admit(self.kv_tokens)
+                self.admitted = True
                 result['waited'] += self.kv_waited
-            waiter = threading.Thread(target=turn, daemon=True)
+
+            def attempt():
+                try:
+                    turn()
+                except Exception:
+                    # The handler checks admission after join and records a generic error.
+                    return
+
+            waiter = threading.Thread(target=attempt, daemon=True)
             waiter.start()
             waiter.join(HOLD_AFTER_S if can_hold else None)
             if not waiter.is_alive():
