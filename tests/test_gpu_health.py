@@ -116,3 +116,18 @@ class IdleLoan(unittest.TestCase):
             self.assertTrue(gpu.should_yield(second))
             gpu.release(second)
             self.assertTrue(gpu.try_grant(first))
+
+    def test_expiring_loan_survives_departed_acquire_client_without_extending_expiry(self):
+        for cls in ('batch','factory'):
+            with self.subTest(cls=cls), tempfile.TemporaryDirectory() as root:
+                clock = [100]
+                gpu = lease.Gpu(root, clock=lambda: clock[0], alive=lambda pid,start: clock[0]==100)
+                first = gpu.request('remote', pid=17, ttl=20)
+                self.assertTrue(gpu.try_grant(first))
+                gpu.idle(first)
+                clock[0] += 6
+                second = gpu.request('second', cls=cls, ttl=30)
+                self.assertTrue(gpu.try_grant(second))
+                self.assertTrue(gpu.waiting(first))
+                clock[0] = 121
+                self.assertFalse(gpu.known(first))

@@ -303,6 +303,14 @@ class Gpu:
         return (self.lend_after and holder.get('idle') and not holder['nested'] and holder.get('kind') == 'llm'
                 and mine.get('kind') == 'llm' and self.clock() - holder['idle'] >= self.lend_after)
 
+    def _park(self, holder):
+        # A TTL lease outlives the short-lived acquire process. Preserve its
+        # remaining renewal window while parked, even across a strict handoff.
+        if holder.get("ttl"):
+            holder.update(pid=None, pstart=None, seen=holder["expires"] - holder["ttl"])
+        else:
+            holder["seen"] = self.clock()
+
     def try_grant(self, lid):
         """True when lid holds the GPU (or a nested lease) after this call. Raises HookFailed with the grant kept."""
         with self._state() as state:
@@ -328,7 +336,7 @@ class Gpu:
                 # it stays parked (keeps its idle mark) until its next safe point asks again: granted back while it
                 # still ran tests on the CPU, it held an unused GPU while others waited (2026-12-15: 6.6 min)
                 holder.pop('loan', None)
-                holder['seen'] = self.clock()
+                self._park(holder)
                 state['waiting'].append(holder)
                 state['holder'] = mine
                 mine.pop('lent', None)
@@ -338,7 +346,7 @@ class Gpu:
                 # is not granted back until its next safe point clears the mark; then the borrower is due
                 holder = state['holder']
                 holder['used'] = self.clock() - holder.get('granted', self.clock())
-                holder['seen'] = self.clock()
+                self._park(holder)
                 holder['lent'] = True
                 state['waiting'].append(holder)
                 state['holder'] = mine
