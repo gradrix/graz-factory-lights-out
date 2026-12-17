@@ -14,6 +14,7 @@ src="$HOME/factory/study/code/$1"
 cat >study/tick.new <<'TICK'
 #!/usr/bin/env bash
 set -eu
+test ! -e "$HOME/factory/study/STOP" || exit 0
 umask 077
 cd "$HOME/factory/study"
 exec 9>tick.lock

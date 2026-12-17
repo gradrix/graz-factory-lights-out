@@ -265,6 +265,8 @@ def main():
         parser.add_argument(name,type=Path)
     parser.add_argument('--pending',action='store_true')
     args=parser.parse_args()
+    if (args.lab.parent / "STOP").exists():
+        return 1 if args.pending else 0
     data=snapshot(args.root)
     if args.pending:
         return int(not pending(args.lab,data))

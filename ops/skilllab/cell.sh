@@ -37,6 +37,14 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
+check_hold() {
+  if [[ -e "$LAB/STOP" || ( -n "$out" && -e "$out/STOP" ) ]]; then
+    echo "benchmark paused" >&2
+    exit 130
+  fi
+}
+export -f check_hold
+check_hold
 [ -n "$arm" ] && [ -s "$tasks" ] && [ -n "$out" ] || { echo "need --arm, --tasks FILE and --out" >&2; exit 2; }
 base=${arm%+forced}
 if [ -n "$skilldir" ]; then
@@ -87,6 +95,7 @@ stop_relay() {
 export -f stop_relay
 
 inner() {
+  check_hold
   export SKILLS_KEY; SKILLS_KEY=$(cat "$LAB/state/client-key")
   # The previous task's relay can still be stopping (it notices its parent is gone within 5 s): wait for a free port.
   # Without this the new relay failed to bind, the old one answered the check below and then exited, and the whole
@@ -153,8 +162,14 @@ export GPU_LEASE_BIN=${GPU_LEASE_BIN:-$HOME/.local/bin/gpu-lease}
 rc=0
 while read -r TASK; do
   [ -n "$TASK" ] || continue
+  [[ "$TASK" != */* && "$TASK" != . && "$TASK" != .. ]] || exit 64
   [ -e "$out/done/$TASK" ] && continue
-  rm -rf "$out/jobs/$TASK"  # an interrupted task starts again: no partial trials in the rows
+  check_hold
+  # Keep interrupted evidence outside the active jobs tree used by the row reader.
+  if [[ -e "$out/jobs/$TASK" ]]; then
+    previous=$(mktemp -d "$out/interrupted.XXXXXXXX") || exit 1
+    mv -- "$out/jobs/$TASK" "$previous/" || exit 1
+  fi
   export TASK
   if [ "${SKILLS_HOSTED:-0}" = 1 ]; then
     : "${SKILLS_GATEWAY_TOKEN:?scoped token required}"
