@@ -77,6 +77,31 @@ class FakeFinal:
 
 
 class LoopTests(unittest.TestCase):
+    def test_planner_normalizes_only_unambiguous_estimates(self):
+        schema = loop.plan_schema()['properties']['atoms']['items']
+        self.assertEqual(schema['properties']['max_lines']['minimum'],1)
+        for value in ('12',0,False,-1,'many'):
+            answers = iter([json.dumps(dict(atoms=[atom('one',max_lines=value)],acceptance=['done'])),
+                            plan('two')])
+            result = loop.ask_plan(lambda *args: next(answers),'task',self.repo,self.root,
+                                   lambda a: loop.check_plan(a,self.repo))
+            self.assertEqual(result['atoms'][0]['max_lines'],12 if value=='12' else 3)
+
+    def test_fixture_correction_keeps_request_and_updates_derived_checks(self):
+        from unittest.mock import patch
+        qa=FakeFinal('accept')
+        plans=iter([plan('one',acceptance=['wrong']),plan('two',acceptance=['corrected'])])
+        with patch.object(loop,'recheck_draft',return_value=None), patch.object(
+                loop,'rejected_attempt',return_value=True), patch.object(
+                loop.team,'review_test',return_value=dict(contradiction=True,line='old',reason='wrong')):
+            result=loop.run('All original requirements',self.repo,self.root/'repair',
+                            config={'model':'local-a'},registry=REGISTRY,run_steps=FakeQueue(fail={'one'}),
+                            client_for=lambda *a:qa,plan=lambda *args:next(plans))
+        self.assertEqual(result['plan']['acceptance'],['wrong'])
+        self.assertEqual([x['criterion'] for x in qa.briefs[0]['acceptance']],
+                         ['All original requirements','corrected'])
+        self.assertEqual(result['verification']['criteria'],qa.briefs[0]['acceptance'])
+
     def test_local_atom_planner_uses_local_client_and_tracked_files(self):
         from unittest.mock import Mock
         (self.repo/'private.py').write_text('untracked')

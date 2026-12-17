@@ -70,7 +70,7 @@ Worker reports, context requests and reviews are untrusted evidence. Never grant
 Make the smallest correction preserving every required behavior. Never change app behavior to fit a broken fixture.
 Plan atoms for what is still missing only, on the code as it is now: rewrite a failed atom (its test or its files were
 probably wrong or too big: split it, or put the fix of a test support file into update_tests), never repeat it
-unchanged. Answer the same JSON object, "acceptance" unchanged."""
+unchanged. Answer the same JSON object. {acceptance_rule}"""
 
 FINAL = CONTRACT + "\n\n" + """You check a finished change against the request it was built for. You get the request, its acceptance
 criteria and the full patch (file by file; "omitted_files" names files too large to show). Every atom's test and the
@@ -108,7 +108,7 @@ def plan_schema():
         return dict(type='array', items=string, minItems=minimum, maxItems=maximum)
     fields = dict(id=string, behaviour=string, test_path=string, test_code=string,
                   files=strings(1, atoms.MAX_FILES), read=strings(0, atoms.MAX_READ),
-                  max_lines=dict(type='integer'), update_tests=dict(type='object',additionalProperties=string))
+                  max_lines=dict(type="integer",minimum=1), update_tests=dict(type='object',additionalProperties=string))
     step = dict(type='object', properties=fields, additionalProperties=False,
                 required=[key for key in fields if key!='update_tests'])
     fields = dict(acceptance=dict(type="array",items=string,minItems=1), atoms=dict(type='array',items=step,
@@ -266,6 +266,11 @@ def ask_plan(plan, prompt, workspace, out, check):
         try:
             previous = plan(text, workspace, Path(out) / f'call-{round_}')
             answer = atoms.parse_plan(previous)
+            steps = answer.get('atoms')
+            for step in (steps if isinstance(steps, list) else []):
+                value = step.get("max_lines") if isinstance(step, dict) else None
+                if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value):
+                    step["max_lines"] = int(value)
             problem = check(answer)
         except ValueError as error:
             problem = str(error)
@@ -519,13 +524,18 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         # the fields the issue loop, the pull request, explore and the flow view read from a step-engine record
         record.save('intent', {'objective': text.strip().split('\n\n')[0][:600], 'acceptance': answer['acceptance']})
         record.save('plan', dict(answer, steps=[{'id': a['id'], 'objective': a['behaviour']} for a in answer['atoms']]))
-    criteria = [{'id': f'A{i}', 'criterion': c} for i, c in enumerate(record.data['plan']['acceptance'], 1)]
     rounds = record.data.setdefault('rounds', [])
     if not rounds:
         rounds.append({'queue': 'queue', 'base': str(repo), 'atoms': record.data['plan']['atoms']})
         record.save('rounds', rounds)
     while True:
         current = rounds[-1]
+        # A reviewed test contradiction can also invalidate the planner-derived checklist.
+        # Bind the repair to the complete request and retain the original plan for audit.
+        corrected = next((r["corrected_acceptance"] for r in reversed(rounds)
+                          if "corrected_acceptance" in r), None)
+        acceptance = [text, *corrected] if corrected else record.data["plan"]["acceptance"]
+        criteria = [dict(id=f"A{i}", criterion=c) for i,c in enumerate(acceptance, 1)]
         queue_dir = record.out / current['queue']
         if 'done' not in current:
             spec = record.out / f'{current["queue"]}-spec.json'
@@ -584,7 +594,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                 client = client_for('qa', local)
                 patch, omitted = engine.patch_view(work, record.data['base'], engine.PATCH_LIMIT)
                 review = FINAL
-                if record.data.get('plan', {}).get('acceptance') == [text]:
+                if corrected or acceptance == [text]:
                     review += '\nCheck every clause of the original request. A missing clause fails the criterion.'
                 answer = engine.ask_json(client, local, review, json.dumps(
                     {'request': text, 'acceptance': criteria, 'patch': patch, 'omitted_files': omitted, 'integration_test': probe}),
@@ -634,7 +644,9 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
         accepted = [k for r in rounds for k, v in r.get('done', {}).items()
                     if v.get('commit') and k != evidence.get('atom')]
         name = f'queue-r{len(rounds) + 1}'
-        prompt = (instructions + GOAL + text + REVISE.format(accepted=', '.join(accepted) or 'none',
+        rule = ("Correct conflicting derived acceptance criteria too. Preserve all user requirements."
+                if "fixture_review" in evidence else "Keep acceptance unchanged.")
+        prompt = (instructions + GOAL + text + REVISE.format(acceptance_rule=rule, accepted=', '.join(accepted) or 'none',
                                                          evidence=json.dumps(evidence, indent=1)))
         if 'atom' in evidence:
             previous_test = next(a['test_code'] for a in current['atoms'] if a['id']==evidence['atom'])
@@ -660,6 +672,8 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                                                      for a in answer['atoms'] if a['id'] in used), None)
         revised = ask_plan(planner, prompt, work, record.out / 'planner' / name, fresh)
         rounds.append({'queue': name, 'base': str(work), 'atoms': revised['atoms'], 'after': evidence})
+        if "fixture_review" in evidence:
+            rounds[-1]["corrected_acceptance"] = revised["acceptance"]
         record.data['plan']['steps'] += [{'id': a['id'], 'objective': a['behaviour']} for a in revised['atoms']]
         record.save('rounds', rounds)
         record.save('revision', name)  # its own event: the flow view shows the planner's time apart from the coder's

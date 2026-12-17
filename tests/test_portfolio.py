@@ -8,13 +8,15 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops/factory'))
 import portfolio as p
 import stress_trial
+import comparison_trial
 from unittest.mock import patch
 
 
 class PortfolioTests(unittest.TestCase):
     def test_isolated_red_seeds(self):
         self.assertEqual(len(p.CASES),9)
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(p.CASES,stress_trial.cases(p.task)):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(p.CASES,stress_trial.cases(p.task),
+                pause_log=comparison_trial.pause_log(p.task,p.ROOT),telemetry=comparison_trial.telemetry(p.task)):
             for name, case in p.CASES.items():
                 with self.subTest(name=name):
                     repo = Path(tmp)/name
@@ -66,13 +68,15 @@ class PortfolioTests(unittest.TestCase):
             seed=out/'seed'
             p.seed(seed,'boundary')
             cfg=p.bench.local_config(dict(endpoint='http://127.0.0.1:18000',image=p.team.DEFAULT_IMAGE))
-            for arm in ('solo','factory'):
+            for arm in ('solo','factory','progressive'):
                 folder=out/arm
                 folder.mkdir()
                 p.attempt(folder,dict(case='boundary',arm=arm,repeat=0),seed,cfg)
                 data=p.read(folder/'result.json')
-                self.assertEqual(data['status'],'stopped' if arm=='factory' else 'failed',data)
+                self.assertEqual(data['status'],'failed' if arm=='solo' else 'stopped',data)
             self.assertTrue(factory.called and solo.called)
+            self.assertEqual([c.kwargs['progressive'] for c in factory.call_args_list],[False,True])
+            self.assertEqual([c.kwargs['config']['specialists'] for c in factory.call_args_list],[True,False])
             for call in (factory.call_args,solo.call_args):
                 self.assertNotIn(p.CASES['boundary']['oracle'],str(call))
             self.assertEqual(factory.call_args.args[0],solo.call_args.args[2])
@@ -165,3 +169,15 @@ def drain(path,send):
         self.assertEqual(result['control79/a']['neighbor'],'c')
         rows['control79/c-r0-solo']['interventions']=1
         self.assertFalse(routing_trial.evaluate(rows,features))
+
+    def test_rotated_three_arm_cost_includes_failures(self):
+        plan=comparison_trial.plan(['one','two'])
+        self.assertEqual(len(plan),18)
+        for offset in range(6):
+            self.assertEqual({row['arm'] for row in plan[offset::6]},set(comparison_trial.ARMS))
+        rows=[dict(arm='factory',status=status,interventions=0,active_seconds=7,tokens=12,unmetered=0)
+              for status in ('verified','failed','stopped')]
+        result=comparison_trial.summary(rows)
+        self.assertEqual(result['factory']['active_seconds_per_success'],21)
+        self.assertEqual(result['factory']['tokens_per_success'],36)
+        self.assertIsNone(result['progressive']['tokens_per_success'])

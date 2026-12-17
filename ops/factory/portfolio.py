@@ -160,6 +160,7 @@ assert s["basic"]["tokens_per_success"]==40 and s["specialists"]["attempted"]==0
 def seed(repo,name):
     bench.seed(repo)
     for module,source in CASES[name]['files'].items():
+        (repo/(module+'.py')).parent.mkdir(parents=True,exist_ok=True)
         (repo/(module+'.py')).write_text(source+'\n')
     if name=='large':
         (repo/'ops/models').mkdir(parents=True,exist_ok=True)
@@ -222,7 +223,7 @@ def summary(rows):
     return dict(report,interventions=sum(row['interventions'] for row in rows),rows=rows)
 
 
-def schedule(out,items,run):
+def schedule(out,items,run,summarize=summary):
     rows=[]
     for item in items:
         folder=out/'{case}-r{repeat}-{arm}'.format(**item)
@@ -235,7 +236,7 @@ def schedule(out,items,run):
         elif not (folder/'result.json').exists():
             save(folder/'result.json',dict(item,status='error',error='interrupted',interventions=1))
         rows.append(measure(folder,item))
-        save(out/'summary.json',summary(rows))
+        save(out/'summary.json',summarize(rows))
 
 
 def prepared_box(repo,image):
@@ -259,14 +260,18 @@ def build(folder,item,repo,cfg,report):
     suite=public_suite(item['case'])
     if item['case']=='large':
         cfg['pytest_args']='tests -k "not test_only_request_reaches_planner"'
-    if item['arm']=='factory':
-        result=loop.run(case['request'],repo,folder/'engine',config=dict(cfg,specialists=True),
+    if item["arm"] in ("factory","progressive"):
+        direct=item["arm"]=="progressive"
+        result=loop.run(case['request'],repo,folder/'engine',config=dict(cfg,specialists=not direct),progressive=direct,
                         registry=registry,client_for=client_for,run_steps=engine.queue_runner(folder/'state',store),
                         environment_store=store)
+        if direct:
+            report["route"]=result.get("route",{}).get("mode")
+            report["proposal"]=result.get("progressive",{}).get("status")
         if result['status']!='delivered':
             return 'stopped'
         work=Path(result['integration'])
-        report['gate']=team.release_check(result,loop.git(work,'rev-parse','HEAD'))
+        report["gate"]="queue and QA" if direct else team.release_check(result,loop.git(work,"rev-parse","HEAD"))
     else:
         work=folder/'work'
         work.mkdir()
@@ -315,9 +320,9 @@ def attempt(folder,item,repo,cfg):
     save(folder/'result.json',report)
 
 
-def freeze(out,cfg):
+def freeze(out,cfg,items=None):
     manifest=out/'manifest.json'
-    data=dict(source=bench.source_digest(),plan=plan(),bases={},
+    data=dict(source=bench.source_digest(),plan=items if items is not None else plan(),bases={},
               config={k:v for k,v in cfg.items() if k!='api_key_file'})
     for name,case in CASES.items():
         repo=out/'seeds'/name
@@ -346,8 +351,20 @@ def main():
     parser.add_argument('out',type=Path)
     parser.add_argument('config',type=Path)
     parser.add_argument('--preflight',action='store_true')
-    parser.add_argument('--stress',action='store_true')
+    suites=parser.add_mutually_exclusive_group()
+    suites.add_argument("--stress",action="store_true")
+    suites.add_argument("--compare",action="store_true")
     args=parser.parse_args()
+    items=None
+    summarize=summary
+    if args.compare:
+        import comparison_trial, stress_trial
+        app=CASES["new_app"]
+        CASES.clear()
+        CASES.update(pause_log=comparison_trial.pause_log(task,ROOT),telemetry=comparison_trial.telemetry(task),
+                     recovery=stress_trial.cases(task)["recovery"],new_app=app)
+        items=comparison_trial.plan(CASES)
+        summarize=comparison_trial.summary
     if args.stress:
         import stress_trial
         large=CASES['large']
@@ -361,7 +378,7 @@ def main():
     cfg=bench.local_config(read(args.config))
     with (out/'run.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        manifest=freeze(out,cfg)
+        manifest=freeze(out,cfg,items)
         if args.preflight:
             print('Seeds validated',len(CASES),flush=True)
             return
@@ -371,7 +388,7 @@ def main():
                     or loop.git(repo,'rev-parse','HEAD')!=manifest['bases'][item['case']]):
                 raise ValueError('Source or seed drift')
             attempt(folder,item,repo,cfg)
-        schedule(out,manifest['plan'],run)
+        schedule(out,manifest["plan"],run,summarize)
 
 
 if __name__=='__main__':
