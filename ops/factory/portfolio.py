@@ -162,6 +162,8 @@ def seed(repo,name):
     for module,source in CASES[name]['files'].items():
         (repo/(module+'.py')).write_text(source+'\n')
     if name=='large':
+        (repo/'ops/models').mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(engine.REGISTRY,repo/'ops/models/registry.json')
         for folder in ('gflo','ops/factory','ops/gpu','ops/apps'):
             for path in (ROOT/folder).rglob('*.py'):
                 if path.name==Path(__file__).name or 'controls' in path.parts or path.name.endswith('_trial.py'):
@@ -236,17 +238,26 @@ def schedule(out,items,run):
         save(out/'summary.json',summary(rows))
 
 
+def prepared_box(repo,image):
+    box=Sandbox(image)
+    store=EnvironmentStore(Path.home()/"gflo-bench/envs")
+    box.bind(prepare(store,"python-project",project=repo))
+    return box
+
+
+def public_suite(name):
+    return solo.TEST+(["-k","not test_only_request_reaches_planner"] if name=="large" else [])
+
+
 def build(folder,item,repo,cfg,report):
     case=CASES[item['case']]
     registry=read(engine.REGISTRY)
     store=Path.home()/'gflo-bench/envs'
-    box=Sandbox(cfg['image'])
     gpu_turn.step_aside()
-    box.bind(prepare(EnvironmentStore(store),'python-project',project=repo))
+    box=prepared_box(repo,cfg["image"])
     cfg=dict(cfg,budget_file=str(folder/'budget.json'),semantic_navigation=True)
-    suite=solo.TEST.copy()
+    suite=public_suite(item['case'])
     if item['case']=='large':
-        suite.extend(['-k','not test_only_request_reaches_planner'])
         cfg['pytest_args']='tests -k "not test_only_request_reaches_planner"'
     if item['arm']=='factory':
         result=loop.run(case['request'],repo,folder/'engine',config=dict(cfg,specialists=True),
@@ -313,6 +324,10 @@ def freeze(out,cfg):
         if not manifest.exists():
             if not repo.exists():
                 seed(repo,name)
+            gpu_turn.step_aside()
+            public=prepared_box(repo,cfg['image']).execute(repo,public_suite(name),timeout=90,readonly=True)
+            if public['timed_out'] or public['exit_code']:
+                raise ValueError(f'Broken public suite for {name}')
             before=team.verify(repo,case['oracle'],cfg['image'])
             prior=team.verify(repo,case['regression'],cfg['image'])
             if before['passed'] or before['timed_out'] or not prior['passed']:
@@ -331,7 +346,13 @@ def main():
     parser.add_argument('out',type=Path)
     parser.add_argument('config',type=Path)
     parser.add_argument('--preflight',action='store_true')
+    parser.add_argument('--stress',action='store_true')
     args=parser.parse_args()
+    if args.stress:
+        import stress_trial
+        large=CASES['large']
+        CASES.clear()
+        CASES.update(large=large,**stress_trial.cases(task))
     if not args.preflight and not os.getenv('GPU_LEASE_ID'):
         parser.error('run under gpu-lease')
     os.umask(0o077)

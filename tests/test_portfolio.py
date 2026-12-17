@@ -7,12 +7,14 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops/factory'))
 import portfolio as p
+import stress_trial
+from unittest.mock import patch
 
 
 class PortfolioTests(unittest.TestCase):
     def test_isolated_red_seeds(self):
         self.assertEqual(len(p.CASES),9)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(p.CASES,stress_trial.cases(p.task)):
             for name, case in p.CASES.items():
                 with self.subTest(name=name):
                     repo = Path(tmp)/name
@@ -20,6 +22,7 @@ class PortfolioTests(unittest.TestCase):
                     self.assertFalse((repo/'ops/factory/portfolio.py').exists())
                     self.assertFalse((repo/'tests/test_portfolio.py').exists())
                     if name=='large':
+                        self.assertTrue((repo/"ops/models/registry.json").is_file())
                         self.assertGreater(len(list(repo.rglob('*.py'))),80)
                     for key in ('regression','oracle'):
                         code = case[key]
@@ -54,7 +57,6 @@ class PortfolioTests(unittest.TestCase):
             self.assertEqual(rows['interventions'],1)
 
     def test_seed_and_oracle_outside_both_workspaces(self):
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp, patch.object(p,'prepare',return_value=None), \
                 patch.object(p.Sandbox,'execute',return_value=dict(exit_code=0,timed_out=False)), \
                 patch.object(p.team,'verify',return_value=dict(passed=False)), \
@@ -76,10 +78,10 @@ class PortfolioTests(unittest.TestCase):
             self.assertEqual(factory.call_args.args[0],solo.call_args.args[2])
 
     def test_freeze_and_resume_reject_seed_drift(self):
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp, patch.object(p.team,'verify',
+        with tempfile.TemporaryDirectory() as tmp, patch.object(p,'prepared_box') as box, patch.object(p.team,'verify',
                 side_effect=lambda repo,code,image:dict(passed=code.startswith(p.VERSION),timed_out=False)):
             out=Path(tmp)
+            box.return_value.execute.return_value=dict(exit_code=0,timed_out=False)
             cfg=p.bench.local_config(dict(endpoint='http://127.0.0.1:18000',image=p.team.DEFAULT_IMAGE,
                                           api_key_file='private'))
             p.freeze(out,cfg)
@@ -88,3 +90,33 @@ class PortfolioTests(unittest.TestCase):
             (out/'seeds/deploy/app.py').write_text('drift')
             with self.assertRaises(ValueError):
                 p.freeze(out,cfg)
+
+    def test_timing_and_invalid_historical_seed(self):
+        import study
+        row=dict(seconds=14,active_seconds=10,base='a',source='b',independent=True,regression=True)
+        call=dict(started=1,finished=9,role='qa',usage=dict(prompt_tokens=21,completion_tokens=8))
+        self.assertEqual(study.profile([call],row),dict(prompt=21,generated=8,reasoning=None,
+                         generated_by_role={'qa':8},paused_s=4,call_wall_s=8,outside_calls_s=6))
+        self.assertNotIn('call_wall_s',study.profile([call,call],row))
+        names={f'control{n}/large-r0-{arm}':row for n in (78,79) for arm in ('solo','factory')}
+        self.assertEqual(set(study.matched(names)),{k for k in names if k.startswith('control79/')})
+
+    def test_retry_only_temporary_local_failures(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            cell=root/'cell'
+            sleep=root/'sleep'
+            sleep.write_text('#!/bin/sh\nexit 0\n')
+            sleep.chmod(0o700)
+            env=dict(SKILLS_LAB=tmp,PATH=tmp+':'+os.environ['PATH'])
+            def run():
+                return subprocess.run(['bash',p.ROOT/'ops/skilllab/resume.sh',cell,'--out',tmp],
+                                      env=env,cwd=tmp,capture_output=True,timeout=5).returncode
+            for status,attempts in [(75,4),(76,1),(0,1)]:
+                cell.write_text(f'echo x >> count; exit {status}')
+                (root/'count').write_text('')
+                self.assertEqual(run(),status)
+                self.assertEqual(len((root/'count').read_text().splitlines()),attempts)
+            (root/'STOP').touch()
+            self.assertEqual(run(),130)

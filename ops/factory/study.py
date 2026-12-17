@@ -57,6 +57,42 @@ def paired_trial(job, row):
     return green == (row['status']=='verified')
 
 
+def profile(calls, row):
+    """Call wall time includes any nested waits. Do not equate it with GPU time."""
+    def total(*keys):
+        values = []
+        for call in calls:
+            value = call.get('usage')
+            for key in keys:
+                value = value.get(key) if isinstance(value, dict) else None
+            if type(value) is not int or value < 0:
+                return None
+            values.append(value)
+        return sum(values)
+
+    result = dict(prompt=total('prompt_tokens'), generated=total('completion_tokens'),
+                  reasoning=total('completion_tokens_details', 'reasoning_tokens'))
+    if result['generated'] is not None:
+        roles = {}
+        for call in calls:
+            role = call.get('role')
+            if role not in ('solo','coder','planner','test_designer','qa','test_reviewer','researcher'):
+                role = 'other'
+            roles[role] = roles.get(role, 0) + call['usage']['completion_tokens']
+        result['generated_by_role'] = roles
+    elapsed, active = row.get('seconds'), row.get('active_seconds')
+    if isinstance(active,(int,float)) and isinstance(elapsed,(int,float)) and 0 <= active <= elapsed:
+        result['paused_s'] = round(elapsed-active,2)
+        spans = [(c.get('started'),c.get('finished')) for c in calls]
+        if all(isinstance(t,(float,int)) for span in spans for t in span):
+            spans.sort()
+            if all(a <= b and (not i or spans[i-1][1] <= a) for i,(a,b) in enumerate(spans)):
+                wall = sum(b-a for a,b in spans)
+                if wall <= elapsed:
+                    result.update(call_wall_s=round(wall,2),outside_calls_s=round(elapsed-wall,2))
+    return result
+
+
 def snapshot(root):
     """Fixed data fields only. Never feed an oracle, source, model text or execution log to the reviewer."""
     result = {}
@@ -68,7 +104,7 @@ def snapshot(root):
             row = read(path)
             if not isinstance(row,dict) or not ('independent' in row or row.get('status') in ('stopped','error','failed')):
                 continue
-            portfolio = job.parent.name=='control78'
+            portfolio = job.parent.name in ('control78','control79')
             if portfolio and not paired_trial(job,row):
                 continue
             calls = (read(job/'budget.json') or read(job/'request-budget.json')).get('calls',[])
@@ -84,7 +120,7 @@ def snapshot(root):
                 missing=sum(type((c.get('usage') or {}).get('total_tokens')) is not int or c['usage']['total_tokens']<=0 for c in calls),
                 peak_prompt=max((c.get('usage') or {}).get('prompt_tokens') or 0 for c in calls))
             if portfolio:
-                result[str(job.relative_to(root))].update(source=row['source'],active_seconds=row.get('active_seconds'),
+                result[str(job.relative_to(root))].update(profile=profile(calls,row),source=row['source'],active_seconds=row.get('active_seconds'),
                     interventions=row.get('interventions'),fixture_reviews=len(read(job/'engine/record.json').get('test_reviews',{})))
         except (ValueError,TypeError,AttributeError,OSError,KeyError):
             continue
@@ -95,7 +131,9 @@ def matched(rows):
     """Compare complete historical triples or scheduled head-to-head pairs."""
     selected = {}
     for prefix in {name.rpartition('-')[0] for name in rows}:
-        pair = prefix.startswith('control78/')
+        if prefix.startswith('control78/large-r'):
+            continue  # the frozen seed omitted the model registry required by public tests
+        pair = prefix.startswith(('control78/','control79/'))
         arms = ('solo','factory') if pair else ('solo','skill','factory')
         names = [prefix+'-'+arm for arm in arms]
         triple = [rows.get(name,{}) for name in names]
@@ -170,7 +208,7 @@ def run(args, data):
                     if path.parent!=job for name,value in read(path).items()}
         payload = dict(trials=data, new_results=[name for name,row in data.items() if reviewed.get(name)!=row],
             previous_hypotheses=prior,
-            caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Historical runs may have ambiguous acceptance criteria. Report only association.',
+            caveats='Do not repeat previous experiments. Compare only like tasks. Tokens are cumulative. Reasoning is part of generated tokens. Pauses can overlap calls. Historical runs may have ambiguous acceptance criteria. Report only association.',
             annotations=read(args.lab/'annotations.json'),
             reviewed_findings=read(Path(__file__).with_name('study_findings.json')))
         with Budget.from_config(config).deadline():
