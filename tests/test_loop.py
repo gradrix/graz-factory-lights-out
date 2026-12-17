@@ -215,6 +215,26 @@ class LoopTests(unittest.TestCase):
         self.assertNotIn('private test',str(brief))
         self.assertNotIn('handoff',plan[2])
 
+    def test_bad_integration_fixture_stops_before_rewriting_work(self):
+        from unittest.mock import patch
+        for kind in ('fixture','environment'):
+            with self.subTest(kind=kind), patch.object(loop.team,'specialists'), patch.object(
+                    loop.team,'integration',return_value=dict(passed=False,output='bad probe')), patch.object(
+                    loop.team,'diagnose_integration',return_value=dict(kind=kind,reason='test issue')) as review:
+                calls=[]
+                def planner(prompt,workspace,out):
+                    calls.append(prompt)
+                    return plan('step'+str(len(calls)))
+                record=loop.run('Build a tool.',self.repo,self.root/kind,
+                                config={'model':'local-a','specialists':True},registry=REGISTRY,
+                                run_steps=FakeQueue(),client_for=lambda *a:None,plan=planner)
+                self.assertEqual(len(calls),1)
+                review.assert_called_once()
+                self.assertEqual(record['status'],'stopped')
+                self.assertEqual(record['outcome']['evidence']['diagnosis']['kind'],kind)
+                with self.assertRaises(ValueError):
+                    loop.team.release_check(record,'head')
+
     def test_independent_probe_failure_replans_before_qa(self):
         from unittest.mock import Mock, patch
         designer = Mock()
@@ -228,7 +248,8 @@ class LoopTests(unittest.TestCase):
             import hashlib
             return dict(passed=len(calls)>1,output='incorrect result',
                         digest=hashlib.sha256(code.encode()).hexdigest())
-        with patch.object(loop.team,'verify',side_effect=verify):
+        with patch.object(loop.team,'verify',side_effect=verify), patch.object(
+                loop.team,'diagnose_integration',return_value=dict(kind='implementation',reason='wrong API')):
             record = loop.run('Build a tool.', self.repo, self.root/'out',
                               config={'model':'local-a','specialists':True},registry=REGISTRY,
                               run_steps=FakeQueue(), client_for=lambda role, config:

@@ -616,11 +616,14 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
                 if review['contradiction']:
                     evidence = {'fixture_review':review, **evidence}
                     limit += 1
-        if (len(rounds) > limit and "integration_test" in evidence
+        if ("integration_test" in evidence
                 and not any("integration_test" in r.get("after", {}) for r in rounds)):
             review = team.diagnose_integration(config, registry, client_for, record, text, work, probe)
             evidence = {"diagnosis": review, **evidence}
-            if review["kind"] == "implementation":
+            if review["kind"] in ("fixture", "environment"):
+                # Preserve the implementation for review. A diagnosis cannot waive a failing gate.
+                limit = 0
+            elif len(rounds) > limit and review["kind"] == "implementation":
                 limit = len(rounds)  # one chance to repair this first independent failure
 
         if len(rounds) > limit:
