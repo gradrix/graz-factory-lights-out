@@ -111,6 +111,7 @@ def audit(root, cell):
 
 
 def census(root):
+    root = root.resolve()
     cells = {p.name: audit(root, p) for p in sorted((root / 'runs').iterdir())
              if p.is_dir() and not p.is_symlink()}
     keys = 'scheduled rows attempts valid invalid failed duplicates unidentified missing'.split()

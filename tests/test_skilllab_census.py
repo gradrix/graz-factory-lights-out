@@ -49,3 +49,15 @@ class Census(unittest.TestCase):
     def test_legacy(self):
         (self.cell / "cell.json").unlink()
         self.assertIsNone(census(self.root)["cells"]["screen"]["scheduled"])
+
+    def test_relative_root_with_external_schedule(self):
+        from contextlib import chdir
+        (self.root / 'lab').mkdir()
+        (self.root / 'runs').rename(self.root / 'lab/runs')
+        schedule = self.root / 'vllm-trial/20261215-1619/task.txt'
+        schedule.parent.mkdir(parents=True)
+        schedule.write_text('private-task\n')
+        (self.root / 'lab/runs/screen/cell.json').write_text(json.dumps(
+            dict(tasks=str(schedule), arm='none', k=3)))
+        with chdir(self.root / 'lab'):
+            self.assertEqual(census(Path('.'))['cells']['screen']['scheduled'], 3)
