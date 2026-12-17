@@ -215,6 +215,21 @@ class Checkpoint(Lease):
 
 
 class SafePoint(Lease):
+    def test_bad_rows_do_not_abort_or_replace_valid_deadline_evidence(self):
+        from gflo.budget import Budget
+        good={'lease':'j','pid':13,'from':1,'to':4}
+        bad=[None,[],{'lease':'j'},dict(good,to='10'),dict(good,to=0),
+             dict(good,to=float('inf')),dict(good,pid=[]),dict(good,pid=True),
+             dict(good,**{'from':False}),dict(good,**{'from':-10**400}),
+             dict(lease='j',pid=10**100,**{'from':4})]
+        root=Path(self.dir.name)
+        log=root/'pauses.jsonl'
+        log.write_bytes(b'\xff\n'+b'\n'.join(json.dumps(r).encode() for r in
+                        [good,*bad,{'lease':'j','from':6,'to':7}]))
+        with mock.patch.dict(os.environ,GPU_LEASE_DIR=self.dir.name,GPU_LEASE_ID='j'), \
+                mock.patch.object(time,'time',return_value=9):
+            self.assertEqual(Budget(root/'b')._deadline(dict(starts={'':0},deadline=10)),14)
+
     def test_outside_a_lease_and_on_the_fast_path_nothing_is_asked(self):
         calls = Path(self.dir.name) / 'calls'
         fake = Path(self.dir.name) / 'fake-lease'

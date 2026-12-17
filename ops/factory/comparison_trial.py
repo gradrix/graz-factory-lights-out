@@ -74,6 +74,19 @@ def render(runs):
 
 def pause_log(task,root):
     """Use actual GFLO modules as the serial maintenance control."""
+    # Reintroduce the original decoder defect only inside this disposable benchmark.
+    # Refuse to silently benchmark a changed source layout.
+    source=(root/'gflo/gpu_turn.py').read_text()
+    before,marker,rest=source.partition('def _pause_record(')
+    _,end,after=rest.partition('def paused_between(')
+    if not marker or not end or after.count('pause = _pause_record(line)')!=1:
+        raise ValueError('Pause reader changed. Review the regression seed.')
+    legacy="""try:
+            pause = json.loads(line)
+        except ValueError:
+            continue"""
+    source=before+end+after.replace('pause = _pause_record(line)',legacy).replace(
+        "if pause and pause.get('lease')", "if pause.get('lease')")
     setup="""import json, tempfile, os
 from pathlib import Path
 from unittest.mock import patch
@@ -107,4 +120,4 @@ assert measure([dict(a,to=0.1)])==(0,100)
 with patch.object(gpu_turn,'_alive',return_value=True):
     assert measure([{'lease':'a','pid':29,'from':7}])==(3,103)
 """,
-        **{f'gflo/{name}':(root/'gflo'/f'{name}.py').read_text() for name in ('gpu_turn','budget')})
+        **{'gflo/gpu_turn':source,'gflo/budget':(root/'gflo/budget.py').read_text()})

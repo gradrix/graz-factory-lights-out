@@ -147,6 +147,25 @@ def _alive(pid, pstart=None):
     return pstart is None or _proc_start(pid) == pstart
 
 
+def _pause_record(line):
+    """An invalid close must not overwrite a valid span with the same key."""
+    import math
+    try:
+        row = json.loads(line.decode('utf-8'))
+        if not isinstance(row, dict):
+            return None
+        if 'pid' in row and (type(row['pid']) is not int or not 0 < row['pid'] < 2**31):
+            return None
+        for stamp in (row.get('from'), row.get('to', 0)):
+            if type(stamp) not in (int, float) or not math.isfinite(stamp):
+                return None
+        if 'to' in row and row['to'] < row['from']:
+            return None
+        return row
+    except (ValueError, OverflowError, RecursionError):
+        return None
+
+
 def paused_between(start, end, lid=None):
     """Seconds this lease spent paused within the wall-clock window [start, end] (any process of the job). A pause
     still in progress counts up to now; overlapping pauses of sibling processes count once."""
@@ -154,16 +173,13 @@ def paused_between(start, end, lid=None):
     if not lid:
         return 0.0
     try:
-        lines = (lease_dir() / 'pauses.jsonl').read_text().splitlines()
+        lines = (lease_dir() / 'pauses.jsonl').read_bytes().splitlines()
     except OSError:
         return 0.0
     spans = {}
     for line in lines:
-        try:
-            pause = json.loads(line)
-        except ValueError:
-            continue
-        if pause.get('lease') == lid:
+        pause = _pause_record(line)
+        if pause and pause.get('lease') == lid:
             key = (pause.get('pid'), pause['from'])
             if 'to' in pause or key not in spans:
                 spans[key] = (pause.get('to'), pause.get('pstart'))
