@@ -13,7 +13,7 @@ import engine
 import modes
 
 
-def specialists(config, registry, client_for, record, text):
+def specialists(config, registry, client_for, record, text, *, probe_control=None):
     """Gather named references and design an independent probe before seeing the plan or code."""
     if config.get('mode', 'local') != 'local':
         raise ValueError('Specialist runs require local mode')
@@ -31,7 +31,23 @@ def specialists(config, registry, client_for, record, text):
             'documentation research')
         record.save('research', dict(model=local['model'], notes=answer['notes'][:2500],
                                      sources=[s.get('source') for s in sources if s.get('untrusted_text')]))
+    if probe_control is not None and "test_design" in record.data:
+        saved = record.data["test_design"]
+        if check_probe(saved) or not saved["probe"] or probe_control(saved["probe"]):
+            raise engine.EngineError("Stored integration probe failed its controls")
     if 'test_design' not in record.data:
+        def validate(value):
+            problem = check_probe(value)
+            if problem or probe_control is None:
+                return problem
+            code = value['probe']
+            problem = (probe_control(code) if code else
+                       'The requested interface is known. Supply a behavioral test.')
+            checks = record.data.get('probe_controls', [])
+            entry = dict(digest=hashlib.sha256(code.encode()).hexdigest(), problem=problem)
+            record.save('probe_controls', checks + [entry])
+            return problem
+
         local = modes.role_config(config, registry, 'test_designer')
         answer = engine.ask_json(client_for('test_designer', local), local,
             'You are an independent integration tester. Return JSON {"probe":"Python source"}. '
@@ -42,7 +58,7 @@ def specialists(config, registry, client_for, record, text):
             'repo root on sys.path. A failing assertion triggers repairs, so only check explicit requirements. '
             'You have no tools and do not implement the application. Keep the script compact. '
             'Do not assume undocumented names, messages, formatting or interfaces. If the interface is '
-            'unspecified return {"probe":""}.', text, check_probe, 'integration design')
+            'unspecified return {"probe":""}.', text, validate, 'integration design')
         record.save('test_design', dict(model=local['model'], probe=answer['probe']))
 
 
@@ -69,7 +85,7 @@ def verify(work, code, image=DEFAULT_IMAGE):
         result = Sandbox(image).execute(work, ['python','-B','-c',
                     'import runpy; runpy.run_path("/acceptance/probe.py", run_name="__main__")'],
                                         acceptance=folder, timeout=60, readonly=True)
-    return dict(passed=result['exit_code']==0 and not result['timed_out'],
+    return dict(passed=result['exit_code']==0 and not result['timed_out'], exit_code=result['exit_code'],
                 output=result['output'][-3000:], timed_out=result['timed_out'],
                 digest=hashlib.sha256(code.encode()).hexdigest())
 

@@ -13,6 +13,29 @@ from unittest.mock import patch
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_probe_controls_require_both_results_and_do_not_mutate_seed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)/'seed'
+            p.seed(repo, 'boundary')
+            control = p.probe_control('boundary', repo, 'image')
+            self.assertIsNone(p.probe_control('large', repo, 'image'))
+            good = dict(passed=True, exit_code=0, timed_out=False)
+            bad = dict(passed=False, exit_code=1, timed_out=False)
+            for results, expected in [([bad], 'known-good'), ([good, good], 'unmodified'),
+                                      ([good, bad], None)]:
+                with patch.object(p.team, 'verify', side_effect=results) as verify:
+                    problem = control('assert something')
+                    if expected:
+                        self.assertIn(expected, problem)
+                    else:
+                        self.assertIsNone(problem)
+                    self.assertEqual(verify.call_count, len(results))
+            for failure in (dict(bad, timed_out=True), dict(bad, exit_code=125)):
+                with patch.object(p.team, 'verify', side_effect=[good, failure]):
+                    with self.assertRaises(RuntimeError):
+                        control('assert something')
+            self.assertEqual(p.loop.git(repo, 'status', '--porcelain'), '')
+
     def test_isolated_red_seeds(self):
         self.assertEqual(len(p.CASES),9)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(p.CASES,stress_trial.cases(p.task),

@@ -376,7 +376,7 @@ def failure(round_dir, done, spec_atoms, state=None):
 
 
 def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, earlier=(), environment_store=None,
-        inspect=None, progressive=False, **_):
+        inspect=None, progressive=False, probe_control=None, **_):
     """Drive one request through the atom loop; returns the record (OUT/record.json). PLAN: a planner function
     (hosted_planner) for tests; CLIENT_FOR(role, role_config): the final check's client, as for run_request."""
     from gflo.budget import Budget
@@ -391,7 +391,7 @@ def run(text, repo, out, *, config, registry, run_steps, client_for, plan=None, 
         inspect = hosted_planner(config, registry, environment_store, role='qa')
     with Budget.from_config(config).deadline():
         return _run(text, Path(repo).resolve(), engine.Record(out), config, registry, run_steps, client_for, planner, earlier,
-                    inspect, environment_store if progressive else None, plan is not None)
+                    inspect, environment_store if progressive else None, plan is not None, probe_control)
 
 
 def earlier_brief(earlier, limit=EARLIER_LIMIT):
@@ -448,7 +448,7 @@ def initial_route(config, coder, store, earlier, supplied_plan):
 
 
 def _run(text, repo, record, config, registry, run_steps, client_for, planner, earlier, inspect=None,
-         direct_store=None, supplied_plan=False):
+         direct_store=None, supplied_plan=False, probe_control=None):
     pytest_args, env = config.get('pytest_args', 'tests'), config.get('env', [])
     if 'request' not in record.data:
         record.save('request', text, loop='atoms')
@@ -472,7 +472,7 @@ def _run(text, repo, record, config, registry, run_steps, client_for, planner, e
     draft_path = record.out / 'initial-candidate.json'
     coder_config.pop('initial_candidate', None)
     if config.get('specialists'):
-        team.specialists(config, registry, client_for, record, text)
+        team.specialists(config, registry, client_for, record, text, probe_control=probe_control)
     instructions = atoms.PLAN
     if coder_config['worker'] == 'pi':
         labels = {'python':'python (offline stdlib on disposable snapshots)', 'docs':'docs (fixed public catalog)'}

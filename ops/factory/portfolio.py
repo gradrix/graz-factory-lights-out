@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import engine
@@ -241,6 +242,55 @@ def schedule(out,items,run,summarize=summary,*,check=None):
         save(out/'summary.json',summarize(rows))
 
 
+
+# Keep reference sources and sandbox output out of the model inputs.
+REFERENCES = {
+    'boundary': {'billing': 'def days(start, end): return max(0, (end - start).days + 1)'},
+    'deploy': {'rollout': """def publish(state, new, probe):
+    old = state['active']
+    state['active'] = new
+    try:
+        if probe(new):
+            return True
+    except Exception:
+        pass
+    state['active'] = old
+    return False
+"""},
+    'refactor': {
+        'identity': 'def normalize(text): return text.strip().lower()',
+        **{name: 'import identity\ndef key(text): return identity.normalize(text)'
+           for name in ('contacts', 'inbox')},
+    },
+}
+
+
+def probe_control(name, seed, image):
+    """Qualify the designer's test before planning, without consulting the candidate."""
+    if name not in REFERENCES:
+        return None
+
+    def check(code):
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = Path(tmp) / 'reference'
+            shutil.copytree(seed, reference, ignore=shutil.ignore_patterns('.git'))
+            for module, source in REFERENCES[name].items():
+                (reference / (module + '.py')).write_text(source + '\n')
+            positive = team.verify(reference, code, image)
+        if positive["timed_out"] or positive["exit_code"] not in (0, 1):
+            raise RuntimeError("Reference check unavailable")
+        if not positive['passed']:
+            return ('Probe failed a known-good reference. Check the public interface, '
+                    'boundary arithmetic and contradictory assertions. Keep all requirements.')
+        negative = team.verify(seed, code, image)
+        if negative["timed_out"] or negative["exit_code"] not in (0, 1):
+            raise RuntimeError("Seed check unavailable")
+        if negative['passed']:
+            return 'Probe passed the unmodified seed. Exercise the requested change directly.'
+        return None
+
+    return check
+
 def prepared_box(repo,image):
     box=Sandbox(image)
     store=EnvironmentStore(Path.home()/"gflo-bench/envs")
@@ -265,6 +315,7 @@ def build(folder,item,repo,cfg,report):
     if item["arm"] in ("factory","progressive"):
         direct=item["arm"]=="progressive"
         result=loop.run(case['request'],repo,folder/'engine',config=dict(cfg,specialists=not direct),progressive=direct,
+                        probe_control=None if direct else probe_control(item["case"],repo,cfg["image"]),
                         registry=registry,client_for=client_for,run_steps=engine.queue_runner(folder/'state',store),
                         environment_store=store)
         if direct:

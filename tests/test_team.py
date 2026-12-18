@@ -14,6 +14,34 @@ from gflo.hosted import client_for
 
 
 class TeamTests(unittest.TestCase):
+    def test_controlled_design_retries_once_and_rechecks_saved_design(self):
+        client = Mock()
+        def answer(probe):
+            return dict(choices=[dict(message=dict(content=json.dumps(dict(probe=probe))))])
+        client.request.side_effect = [answer('assert False'), answer('assert True')]
+        control = Mock(side_effect=['invalid fixture', None, 'changed fixture'])
+        args = (self.config, self.registry, lambda *_: client, self.record, 'Check public API')
+        team.specialists(*args, probe_control=control)
+        self.assertEqual(self.record.data['test_design']['probe'], 'assert True')
+        self.assertEqual([x['problem'] for x in self.record.data['probe_controls']], ['invalid fixture', None])
+        self.assertEqual(client.request.call_count, 2)
+        self.assertIn('invalid fixture', client.request.call_args.args[1]['messages'][-1]['content'])
+        with self.assertRaises(engine.EngineError):
+            team.specialists(*args, probe_control=control)
+        self.assertEqual(client.request.call_count, 2)
+
+    def test_empty_or_repeatedly_bad_design_never_qualifies(self):
+        client = Mock()
+        client.request.side_effect = [
+            dict(choices=[dict(message=dict(content=json.dumps(dict(probe=probe))))])
+            for probe in ('', 'assert True')]
+        control = Mock(return_value='also passed seed')
+        with self.assertRaises(engine.EngineError):
+            team.specialists(self.config, self.registry, lambda *_: client, self.record,
+                             'Check public API', probe_control=control)
+        control.assert_called_once_with('assert True')
+        self.assertNotIn('test_design', self.record.data)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
