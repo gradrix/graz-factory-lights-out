@@ -83,7 +83,7 @@ function draw() {
   const apps=data.inventory.filter(a=>a.experiment===experimental)
   const catalog=get('repositories')
   catalog.replaceChildren()
-  for(const app of data.inventory)add(catalog,'option',app.repo).value=app.repo
+  for(const app of data.inventory)if(app.managed?.visibility!=="preview")add(catalog,'option',app.repo).value=app.repo
   const inventory=get('inventory'), requests=get('requests')
   const expanded=new Set([...document.querySelectorAll('details[open]')].map(d=>d.id))
   inventory.replaceChildren()
@@ -91,6 +91,26 @@ function draw() {
   for (const app of apps) {
     if(!app.repo.toLowerCase().includes(get('appSearch').value.toLowerCase()))continue
     const card=add(inventory,'article')
+    const managed=app.managed
+    if(managed){
+      const preview=managed.visibility==='preview'
+      const name=app.repo.split('/')[1]
+      add(add(card,'h3'),preview?'span':'a',preview?name:app.repo,preview?undefined:forge+app.repo)
+      add(card,'strong',managed.visibility+' · '+managed.state)
+      const stale=Date.now()/1000-(managed.checked||0)>600
+      add(card,'p',stale?'Health check stale':managed.health||'Health unknown')
+      if(managed.url)add(card,'a','Open application ↗',managed.url)
+      if(managed.expires)add(card,'p','Preview expiry '+new Date(managed.expires*1000).toLocaleString())
+      add(card,'p','Version '+managed.version+' · '+managed.storage)
+      add(card,'small',managed.resources||'Resource usage unavailable')
+      const details=add(card,'details')
+      details.id=app.repo
+      details.open=expanded.has(details.id)
+      add(details,'summary','Release history')
+      for(const row of managed.events)add(details,'p',[row.at,row.action,row.version,row.visibility].join(' · '))
+      add(card,'small','Manage through Hermes · app_status '+name)
+      continue
+    }
     add(add(card,'h3'),'a',app.repo,forge+app.repo)
     const container=data.infra.containers.find(c=>c.name==='gflo-svc-'+app.service)
     add(card,'small',app.service?(container?.status || 'Container not observed'):'No registered service')

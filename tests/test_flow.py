@@ -404,6 +404,16 @@ class Flow(unittest.TestCase):
                   '{"event":"start","config":{"worker":"pi","key":"private"}}\n{"event":"scope"}\n' + extra)
         self.assertEqual(self.flow.worker_runtimes(self.home), ['Pi', 'Pi · Docker'])
 
+    def test_managed_app_projection(self):
+        path = self.flow.APPS / 'managed/example/state.json'
+        write(path, dict(visibility='private', state='active', secret='hidden',
+                         url='javascript:bad', history=[dict(action='deploy', token='hidden')]))
+        row = self.flow.inventory()[0]['managed']
+        self.assertEqual(row['url'], 'https://example.ts.vpn.lmgx.site/')
+        self.assertNotIn('hidden', json.dumps(row))
+        write(path, dict(visibility='preview', port=23456, expires=1, state='active'))
+        self.assertEqual(self.flow.inventory()[0]['managed']['state'], 'expired')
+
     def test_inventory_separates_experiments_and_omits_service_configuration(self):
         write(self.flow.FACTORY / 'loop/repos.txt', 'gradrix/demo\ngradrix/u29-eval-case\n../bad\n')
         write(self.flow.APPS / 'services.json', {'demo': {'token': 'SECRET'}})

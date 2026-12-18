@@ -563,6 +563,31 @@ def inventory():
         history.setdefault(row.get('service'), []).append(
             {key: row.get(key) for key in ('at', 'image', 'status', 'previous')})
     result = []
+    # Only the public projection of the managed app registry belongs on the mesh view.
+    managed = {}
+    for path in (APPS / 'managed').glob('*/state.json'):
+        name = path.parent.name
+        row = read_json(path, {}) or {}
+        if not re.fullmatch('[a-z][a-z0-9-]{0,29}', name) or not isinstance(row, dict):
+            continue
+        if row.get('state') == 'deleted':
+            continue
+        repo = 'gradrix/' + name
+        card = {k: row.get(k) for k in ('visibility', 'state', 'version', 'health', 'checked',
+                                        'storage', 'resources', 'expires', 'revision')}
+        if row.get('state') == 'active':
+            if row.get('visibility') in ('private', 'public'):
+                zone = 'apps' if row['visibility'] == 'public' else 'ts.vpn'
+                card['url'] = f'https://{name}.{zone}.lmgx.site/'
+            elif row.get('visibility') == 'preview' and isinstance(row.get('port'), int):
+                if row.get('expires', 0) > time.time():
+                    card['url'] = f"http://100.64.0.5:{row['port']}/"
+                else:
+                    card.update(state='expired', health='offline')
+        card['events'] = [{k: event.get(k) for k in ('at', 'action', 'version', 'visibility')}
+                          for event in row.get('history', [])[-12:][::-1] if isinstance(event, dict)]
+        managed[repo] = card
+        names.append(repo)
     for repo in sorted(set(names)):
         if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or '..' in repo:
             continue
@@ -570,6 +595,7 @@ def inventory():
         service = 'control' if name == 'control-plane' else name
         deployed = service in registry and repo.startswith('gradrix/')
         result.append(dict(repo=repo, experiment=name.startswith('u29-eval-'),
+                           managed=managed.get(repo),
                            service=service if deployed else None,
                            history=history.get(service, [])[-12:][::-1] if deployed else []))
     return result
