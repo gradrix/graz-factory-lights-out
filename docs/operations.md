@@ -230,7 +230,10 @@ hand (`factory` + `question`/`change`/`app`, `web`) still work. Every 2 minutes 
   the core names before and `GFLO_LABAPPLY_SETTLE_S` (180 s) after; a target that was up and is now down is harm: the
   merge is reverted on `main`, the playbooks applied again, health read again. Any revert, or more than
   `GFLO_LABAPPLY_DAILY` (4) applies a day, pauses all lab applies until the owner removes
-  `~/.local/state/gflo/labapply-paused` on acer. Thread: "Done: … applied to the lab" (ping "Applied"), or a stuck note
+  `~/.local/state/gflo/labapply-paused` on acer. One lab change at a time: labapply holds `gflo-route.lock` (shared
+  with route.sh and the Hermes heals and releases); a caller that already holds it on fd 8 (Hermes `infrarelease`, from
+  its pause check through dry run, merge and apply, since 2026-12-19) passes it down and labapply runs under it.
+  Thread: "Done: … applied to the lab" (ping "Applied"), or a stuck note
   saying what went down and that it was reverted (ping "Needs you"). Verified live 2026-12-11: home-lab #4 (homepage
   comment) and #5 (a new homepage probe, five hosts) applied with health checks; #6, a deliberate break (homepage moved
   off the port Caddy uses), was detected by the homepage probe 3 minutes after the apply, reverted, re-applied and

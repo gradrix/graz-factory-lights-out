@@ -32,7 +32,11 @@ log() { echo "$(date -Is) labapply: $*" >&2; }
 [ $# -eq 2 ] && [[ $1 =~ ^(check|apply)$ ]] && [[ $2 =~ ^[0-9a-f]{7,40}$ ]] || { echo "usage: labapply.sh check|apply SHA" >&2; exit 64; }
 action=$1 ref=$2
 mkdir -p "$STATE"
-exec 8>"${XDG_RUNTIME_DIR:-/tmp}/gflo-route.lock"; flock 8  # one lab change at a time, routes included
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/gflo-route.lock"
+# One lab change at a time, routes included. A caller that already holds the lock on fd 8 (Hermes infrarelease holds
+# it from its pause check through the merge) passes it down: flock on that same open file returns at once.
+[ "$(readlink -f /proc/$$/fd/8 2>/dev/null)" = "$(readlink -f "$LOCK")" ] || exec 8>"$LOCK"
+flock 8
 if [ -f "$PAUSED" ]; then log "paused: $(cat "$PAUSED")"; exit 1; fi
 if [ ! -d "$CLONE/.git" ]; then mkdir -p "$(dirname "$CLONE")"; git clone -q "$REMOTE" "$CLONE"; fi
 git -C "$CLONE" fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/origin/pull/*'

@@ -124,6 +124,23 @@ class LabApply(unittest.TestCase):
         self.assertEqual(self.lab('check', head2).returncode, 1)  # paused: nothing more, not even a dry run
         self.assertEqual(len(self.calls()), 2)
 
+    def test_a_caller_holding_the_lab_lock_is_not_blocked_by_it(self):
+        """A caller that holds gflo-route.lock on fd 8 (Hermes infrarelease, from its pause check through the merge)
+        runs labapply under that same lock instead of waiting for itself forever."""
+        head, _ = self.change({'ansible/leds.yml': '- hosts: leds\n'})
+        held = ('exec 8>"$XDG_RUNTIME_DIR/gflo-route.lock"; flock -n 8 || exit 9; '
+                f'bash "{LAB}" check {head}; exit $?')  # a child (no exec): the caller keeps its fd and lock
+        done = subprocess.run(['bash', '-c', held], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ['leds.yml']), done.stderr)
+
+    def test_another_holder_of_the_lab_lock_still_blocks(self):
+        head, _ = self.change({'ansible/leds.yml': '- hosts: leds\n'})
+        holder = subprocess.Popen(['flock', str(self.fake / 'gflo-route.lock'), 'sleep', '30'])
+        self.addCleanup(holder.kill)
+        import time; time.sleep(0.5)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            subprocess.run(['bash', str(LAB), 'check', head], env=self.env, capture_output=True, text=True, timeout=5)
+
     def test_targets_already_down_are_not_harm(self):
         head, merge = self.change({'ansible/leds.yml': '- hosts: leds\n  roles: [leds_service]\n'})
         self.publish()
