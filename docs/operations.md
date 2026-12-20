@@ -18,7 +18,7 @@ ops/models/vllm_serve.sh down
 ```
 
 - Weights: `local-inference-lab/Qwen4-35B-A3B-NVFP4` commit 79ff2f5 in `~/llm-models/qwen4-35b-nvfp4` (fetch:
-  `~/llm-models/fetch-qwen4-nvfp4.sh`; ModelOpt mixed: NVFP4 routed experts, MXFP8 attention and lm_head; the n-gram
+  `ops/models/fetch_qwen4.sh`, checksums beside it; ModelOpt mixed: NVFP4 routed experts, MXFP8 attention and lm_head; the n-gram
   embedding table, ~20 GB, stays in host RAM; its code files are byte-identical to Qwen's own repo). Image
   `vllm/vllm-openai` nightly of 2026-12-15, pinned by digest.
 - Settings follow the vLLM recipe for Qwen4-35B-A3B with the values of the one documented single-RTX-5090 setup
@@ -704,6 +704,23 @@ GFLO_FLOW_BIND to the private mesh IP when moving hosts. Also set GFLO_RIG in th
 existing ntfy token. GFLO_NTFY_URL, GFLO_NTFY_TOPIC, GFLO_NTFY_TOKEN_FILE and GFLO_GPU_URL override defaults.
 The rig needs the existing gflo.prom collector every 30 seconds. Check that nvidia-smi works in the collector's
 PATH after migration. No GPU device path or WSL command is required by the scheduler.
+
+### A rig on native Linux
+
+What a host needs before the installers above work (checked 2026-12-20 on Ubuntu Server 26.04; the suite passes on its
+Python 3.14):
+
+- An RTX 50 card needs NVIDIA's open modules. Ubuntu's `linux-modules-nvidia-620-open-generic` with
+  `nvidia-headless-no-dkms-620-open` and `nvidia-utils-620` is signed, so Secure Boot can stay on. Then
+  `nvidia-container-toolkit` and `nvidia-ctk runtime configure --runtime=docker`.
+- A power limit in a system unit ordered before `docker.service` (`nvidia-smi -pl WATTS`), so no model runs uncapped.
+- `net.ipv4.ip_nonlocal_bind=1` when services publish on a mesh address: Docker starts before the mesh is up.
+- `loginctl enable-linger USER`, and no desktop: it takes VRAM from the model (`--gpu-memory-utilization` 0.93).
+- Moving an existing rig: keep the user name, uid and home path (units, virtual environments and container mounts hold
+  them), stop all writers before the last copy, and keep `~/.local/state`, `~/factory`, `~/gflo-apps`, `~/skills-lab`.
+  Save the images too: `gflo-image` installs unpinned packages and nightly vLLM images can leave the registry.
+  To keep image ids, use the same Docker image store on both hosts (`features.containerd-snapshotter`).
+- Then `ops/models/fetch_qwen4.sh` (or copy the weights and run it with `--check`) and `ops/models/vllm_serve.sh up`.
 
 The controller samples every 30 seconds. Amber means runnable demand, GPU below 10% and unchanged observed
 decode, prompt and output counters. Five minutes with the same quiet holder and phase raises a warning.
