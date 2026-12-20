@@ -86,7 +86,7 @@ browser). These pages are model-written code, served on their own address.</p>""
         by_task.setdefault(b['task'], []).append(b)
     for task in sorted(by_task):
         runs = sorted(by_task[task], key=lambda b: (b['arm'] != 'none', b['arm'] or '', -(b['score'] or 0)))
-        parts.append(f'<h2>{e(task)}</h2><table><thead><tr><th>Skill</th><th>Run</th><th>Score</th><th>Checks</th>'
+        parts.append(f'<h2>{e(task)}</h2><div style="overflow-x:auto" tabindex="0"><table><thead><tr><th>Skill</th><th>Run</th><th>Score</th><th>Checks</th>'
                      '<th>Turns</th><th>Seconds</th></tr></thead><tbody>')
         for b in runs:
             score = b['score']
@@ -97,7 +97,7 @@ browser). These pages are model-written code, served on their own address.</p>""
             parts.append(f'<tr><td>{e(b["arm"])}</td><td>{link}</td><td class="n {cls}">'
                          f'{"–" if score is None else f"{score:.2f}"}</td><td class="dims">{dims}</td>'
                          f'<td class="n">{e(b["turns"])}</td><td class="n">{e(b["agent_s"])}</td></tr>')
-        parts.append('</tbody></table>')
+        parts.append('</tbody></table></div>')
     parts.append('</main></body></html>')
     return ''.join(parts)
 
