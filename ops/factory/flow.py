@@ -575,6 +575,7 @@ def inventory():
         repo = 'gradrix/' + name
         card = {k: row.get(k) for k in ('visibility', 'state', 'version', 'health', 'checked',
                                         'storage', 'resources', 'expires', 'revision')}
+        card['canRollback'] = bool(row.get('previous'))
         if row.get('state') == 'active':
             if row.get('visibility') in ('private', 'public'):
                 zone = 'apps' if row['visibility'] == 'public' else 'ts.vpn'

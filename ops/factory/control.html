@@ -136,6 +136,10 @@ button:disabled{opacity:.45;cursor:default}#range{margin:12px 0}#requests,#inven
 <section data-view="apps" hidden>
 <input type="search" id="appSearch" aria-label="Find a repository" placeholder="Find an application or repository">
 <label><input id="experiments" type="checkbox"> Evaluation repositories only</label>
+<details><summary>Create an application</summary>
+<p>For a Python service, <a href="#ask">start a Factory request</a>. For a static app, ask Hermes to build and test a private preview with app_create. Review the staged artifact before release.</p>
+<p>Run this on the owner terminal after replacing NAME and ARTIFACT with the app name and staged ID.</p>
+<code>factory-app create NAME --artifact ARTIFACT --visibility private</code></details>
 <div id="inventory"></div></section>
 <section data-view="research" hidden>
 <div class="grid"><article><h2>Factory experiments</h2><p id="study"></p><p id="portfolio" hidden></p><a href="#atoms?filter=Trials">Browse trials →</a></article>

@@ -10,6 +10,52 @@ function add(parent, tag, text='', href) {
   parent.append(node)
   return node
 }
+function appActions(card,name,app,previous) {
+  if(!['private','public','preview'].includes(app.visibility) || !/^[a-z][a-z0-9-]{0,28}[a-z0-9]$/.test(name) || !Number.isSafeInteger(app.revision))return
+  const panel=add(card,'details')
+  panel.id='actions-'+name
+  add(panel,'summary','Manage application')
+  add(panel,'p','Choose a command to run on the owner terminal. Public changes and deletion require separate confirmation in Hermes.')
+  const select=add(panel,'select')
+  select.setAttribute('aria-label','Action for '+name)
+  const actions=['status']
+  if(app.state==='active'){
+    actions.push('test')
+    if(app.visibility!=='preview'){
+      actions.push('update','suspend')
+      if(app.canRollback)actions.push('rollback')
+    }
+    actions.push('archive')
+  }else if(app.state==='suspended')actions.push('resume')
+  else if(app.state==='archived'){
+    if(app.visibility!=='preview')actions.push('restore')
+    actions.push('delete')
+  }
+  for(const action of actions)add(select,'option',action)
+  if(previous?.revision===String(app.revision)){
+    panel.open=true
+    if(actions.includes(previous.action))select.value=previous.action
+  }
+  panel.dataset.revision=app.revision
+  const note=add(panel,'p')
+  const command=add(panel,'code')
+  const copy=add(panel,'button','Copy command')
+  select.onchange=()=>{
+    const action=select.value
+    const revision=['test','status'].includes(action)?'':' --revision '+app.revision
+    const update=action==='update'?' --artifact ARTIFACT --visibility '+app.visibility:''
+    command.textContent='factory-app '+action+' '+name+revision+update
+    note.textContent=action==='delete'?'Permanent deletion includes the managed source repository.':
+      action==='update'?'Ask Hermes to stage the change with app_update and replace ARTIFACT with its ID.':
+      'Hermes tool · app_'+action+' '+name
+    copy.textContent='Copy command'
+  }
+  select.onchange()
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(command.textContent);copy.textContent='Copied'}
+    catch{copy.textContent='Select and copy the command above'}
+  }
+}
 function handoff() {
   const link=get('open')
   link.hidden=!data?.inventory.some(a=>a.repo===target.value)
@@ -86,6 +132,8 @@ function draw() {
   for(const app of data.inventory)if(app.managed?.visibility!=="preview")add(catalog,'option',app.repo).value=app.repo
   const inventory=get('inventory'), requests=get('requests')
   const expanded=new Set([...document.querySelectorAll('details[open]')].map(d=>d.id))
+  const choices=new Map([...inventory.querySelectorAll('details[open][data-revision]')].map(panel=>
+    [panel.id,{revision:panel.dataset.revision,action:panel.querySelector('select').value}]))
   inventory.replaceChildren()
   requests.replaceChildren()
   for (const app of apps) {
@@ -108,7 +156,7 @@ function draw() {
       details.open=expanded.has(details.id)
       add(details,'summary','Release history')
       for(const row of managed.events)add(details,'p',[row.at,row.action,row.version,row.visibility].join(' · '))
-      add(card,'small','Manage through Hermes · app_status '+name)
+      appActions(card,name,managed,choices.get('actions-'+name))
       continue
     }
     add(add(card,'h3'),'a',app.repo,forge+app.repo)
