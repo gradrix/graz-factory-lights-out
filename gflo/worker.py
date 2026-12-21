@@ -129,6 +129,13 @@ class ModelWorker:
         if room < 1:
             raise ValueError('No reply space left in model context')
         body['max_tokens'] = room
+        # Keep a quarter of a tight window for the answer or tool call, as in the planner.
+        for field in ("thinking_budget_tokens", "thinking_token_budget"):
+            if body.get(field):
+                if room < 2:
+                    raise ValueError("No room for both reasoning and an answer")
+                body[field] = min(body[field], room * 3 // 4)
+        return dict(context_limit=limit, prompt_tokens=used, reply_room=room)
 
     def chat_body(self, messages, tools, streak=0):
         reasoning = self.config.get('reasoning', 'none')
@@ -227,10 +234,11 @@ class ModelWorker:
             if remaining <= 0:
                 return {'summary': '30-minute attempt budget exhausted', 'turns': turn - 1, 'limited': True}
             body = self.chat_body(messages, tools, streak)
+            token_counts = self.fit_context(body) or {}
             # Never silently condense or discard instructions. Oversized requests fail visibly.
             record({'event': 'request', 'turn': turn, 'body': body})
             logging.info('Attempt %s, model turn %s/%s', attempt, turn, max_turns)
-            self.observe('model_wait', attempt=attempt, turn=turn, max_turns=max_turns, timeout_s=min(300, remaining), model=self.config['model'])
+            self.observe('model_wait', attempt=attempt, turn=turn, max_turns=max_turns, timeout_s=min(300, remaining), model=self.config['model'], **token_counts)
             try:
                 response = self.request('/v1/chat/completions', body, timeout=min(300, remaining))
                 cut_off = None

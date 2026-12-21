@@ -14,6 +14,18 @@ from gflo.hosted import client_for
 
 
 class TeamTests(unittest.TestCase):
+    def test_tight_context_keeps_answer_space_and_reports_only_counts(self):
+        client = client_for('coder', dict(model='q', endpoint='http://127.0.0.1',
+                                         use_server_context=True, reasoning='high'))
+        client._request = Mock(return_value=dict(count=523632, max_model_len=524288))
+        body = client.chat_body([dict(role='user', content='private')], [])
+        self.assertEqual(client.fit_context(body), dict(context_limit=524288, prompt_tokens=523632, reply_room=400))
+        self.assertEqual((body['max_tokens'], body['thinking_budget_tokens'], body['thinking_token_budget']),
+                         (400, 300, 300))
+        client._request.return_value['count'] = 524031
+        with self.assertRaisesRegex(ValueError, 'reasoning'):
+            client.fit_context(body)
+
     def test_controlled_design_retries_once_and_rechecks_saved_design(self):
         client = Mock()
         def answer(probe):

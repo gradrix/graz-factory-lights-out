@@ -281,11 +281,11 @@ class AtomWorker(ModelWorker):
                 turns += 1
                 messages.extend(event['results'])
                 body = self.chat_body(messages, schema)
-                self.fit_context(body)
+                token_counts = self.fit_context(body) or {}
                 timeout = remaining if self.config.get('use_server_context') else min(300, remaining)
                 record(dict(event='request', turn=turns, body=body))
                 self.observe('model_wait', attempt=attempt, turn=turns, max_turns=limit,
-                             timeout_s=timeout, model=self.config['model'])
+                             timeout_s=timeout, model=self.config["model"], **token_counts)
                 call_start = time.monotonic() - gpu_turn.paused()
                 response = self.request('/v1/chat/completions', body, timeout=timeout)
                 record(dict(event='response', turn=turns, body=response,
