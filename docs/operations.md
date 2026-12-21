@@ -71,6 +71,10 @@ ops/models/vllm_serve.sh down
 
 Since 2026-12-15 only its code is kept: the rig wrapper `ops/rig_rolebench.sh`, the queue and its jobs were removed with llama.cpp, and with one model it can compare only skills (the skills lab does that now). The rest of this section describes how it ran.
 
+For independent local QA items, rolebench run supports `--qa-width 2`, `4` or `8`. Start with 4 for short inputs.
+Use a new output directory per width. The default is serial. Workers checkpoint between complete batches.
+Keep large prompts serial and compare accuracy separately from elapsed time.
+
 Measures which model and skill does each factory role best ([decision 017](decisions/architecture/017-role-benchmark-design.md)). It needs the router (`ops/serve.py up`), the private benchmark `~/gflo-bench` ([model upgrade](model-upgrade.md) rebuilds it) and a base factory config with the router endpoint, its key and the sandbox image (`~/rolebench/base.json` on the rig). From this checkout, at a committed HEAD:
 
 ```sh

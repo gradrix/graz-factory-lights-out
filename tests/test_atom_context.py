@@ -10,6 +10,24 @@ from gflo.pi_atom import AtomWorker, tool
 
 
 class ContextTest(unittest.TestCase):
+    def test_atom_hands_off_without_executing_incomplete_actions(self):
+        for case in ('context', 'tokenizer', 'timeout', 'retry_timeout', 'truncated'):
+            with self.subTest(case=case):
+                worker = AtomWorker(dict(endpoint='http://127.0.0.1', model='fake', worker='scoped',
+                                         use_server_context=True), Mock())
+                worker._request = Mock(return_value=dict(count=999 if case == 'context' else 1, max_model_len=1000))
+                if case == 'tokenizer':
+                    worker._request.side_effect = TimeoutError()
+                cut = dict(choices=[dict(finish_reason='length', message=dict(content='partial'))])
+                worker.request = Mock(side_effect=dict(context=[], tokenizer=[], timeout=[TimeoutError()],
+                    retry_timeout=[cut, TimeoutError()], truncated=[cut, cut])[case])
+                result = worker(self.root, self.task, None, 1)
+                self.assertTrue(result['escalate_blocked'])
+                self.assertTrue(result['request_context']['evidence'])
+                self.assertEqual(worker.request.call_count, dict(context=0, tokenizer=0, timeout=1, retry_timeout=2, truncated=2)[case])
+                self.assertEqual((self.root/'a').read_text(), 'retained change')
+                worker.sandbox.execute.assert_not_called()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

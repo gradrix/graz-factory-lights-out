@@ -1,4 +1,5 @@
 {
+  "image": "vllm/vllm-openai@sha256:dcf6956985060928409ca5a818d8de1a0e40a3c907231ed7ebab1806f15e31e2",
   "about": "Models the factory and the role benchmark can ask for. Since 2026-12-15 only qwen4, served by vLLM (ops/models/vllm_serve.sh, container gflo-vllm on 127.0.0.1:18000; settings and measurements in docs/operations.md, \"vLLM\"); the llama.cpp router, its GGUF models and ops/serve.py are gone (git history has them). dir: its folder under ~/llm-models on the rig. args.c: the context the server gives one request (the factory's patch limit reads it). reasoning: the reasoning_effort level the model's chat template accepts, used by the role benchmark for worker and reviewer (absent: the base config's level). sampling: the model's recommended sampling.",
   "models": {
     "qwen4-35b": {

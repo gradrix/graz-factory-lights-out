@@ -163,6 +163,23 @@ def verdict(decision, line=1):
 
 
 class QaTests(unittest.TestCase):
+    def test_batch_drains_before_checkpoint_and_preserves_input_order(self):
+        from threading import Barrier
+        barrier = Barrier(2, timeout=5)
+        def run(client, config, key, item):
+            client._before_model_call()
+            if key < 2:
+                barrier.wait()
+            return dict(id=key, scored=key != 1)
+        with patch.object(rolebench.gpu_turn, 'safe_point') as checkpoint, patch.object(rolebench, 'qa_row', run):
+            rows = list(rolebench.qa_batches(BASE, [(i, {}) for i in range(3)], 2))
+        self.assertEqual([(r['id'], r['scored'], r['qa_width']) for r in rows],
+                         [(0, True, 2), (1, False, 2), (2, True, 2)])
+        self.assertEqual(checkpoint.call_count, 2)
+        checkpoint.assert_called_with(strict=True)
+        with self.assertRaises(ValueError):
+            list(rolebench.qa_batches(dict(BASE, review_model='codex:x'), [(0, {})], 2))
+
     def run_qa(self, out, answers, arms=('none',), models=('m1',)):
         seen = []
         def complete(client, system, payload, phase, timeout=120, schema=None):

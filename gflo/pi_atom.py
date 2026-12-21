@@ -8,7 +8,7 @@ import uuid
 import time
 
 from . import atom_context, gpu_turn, public_docs, scratchpad
-from .worker import ModelWorker
+from .worker import ContextExhausted, ModelWorker
 from .progress import Progress, RECOVER
 
 TOOLS = {
@@ -225,6 +225,28 @@ class AtomWorker(ModelWorker):
         progress = Progress(record)
         result = None
         context = {}
+        def fit(body):
+            try:
+                return self.fit_context(body)
+            except TimeoutError as error:
+                raise TokenizerTimeout from error
+
+        class TokenizerTimeout(Exception):
+            pass
+
+        def generate(body, timeout):
+            try:
+                return self.request('/v1/chat/completions', body, timeout=timeout)
+            except TimeoutError:
+                return None
+
+        def blocked(reason):
+            record(dict(event='progress', action='handoff', reason=reason, turn=turns))
+            request = context.get('request_context') or dict(
+                need='Split the atom or reduce its inputs before retrying', evidence=reason)
+            return dict(summary=reason, turns=turns, tool_calls=calls, limited=True,
+                        escalate_blocked=True, request_context=request)
+
         try:
             while True:
                 event = agent.send(result)
@@ -281,13 +303,15 @@ class AtomWorker(ModelWorker):
                 turns += 1
                 messages.extend(event['results'])
                 body = self.chat_body(messages, schema)
-                token_counts = self.fit_context(body) or {}
+                token_counts = fit(body) or {}
                 timeout = remaining if self.config.get('use_server_context') else min(300, remaining)
                 record(dict(event='request', turn=turns, body=body))
                 self.observe('model_wait', attempt=attempt, turn=turns, max_turns=limit,
                              timeout_s=timeout, model=self.config["model"], **token_counts)
                 call_start = time.monotonic() - gpu_turn.paused()
-                response = self.request('/v1/chat/completions', body, timeout=timeout)
+                response = generate(body, timeout)
+                if response is None:
+                    return blocked('Model response timed out')
                 record(dict(event='response', turn=turns, body=response,
                             active_s=round(max(0,time.monotonic()-gpu_turn.paused()-call_start),3)))
                 self.observe('model_response', attempt=attempt, turn=turns, usage=response.get('usage', {}))
@@ -297,17 +321,19 @@ class AtomWorker(ModelWorker):
                     messages.append(dict(role='user',content=RECOVER))
                     turns += 1
                     body = self.chat_body(messages,schema)
-                    self.fit_context(body)
+                    fit(body)
                     remaining = 1800 - (time.monotonic()-start-(gpu_turn.paused()-paused))
                     if remaining <= 0:
                         return dict(context,summary='Atom budget exhausted',turns=turns,limited=True)
                     record(dict(event='request',turn=turns,body=body))
-                    response = self.request('/v1/chat/completions',body,timeout=min(remaining,timeout))
+                    response = generate(body, min(remaining, timeout))
+                    if response is None:
+                        return blocked('Recovery response timed out')
                     record(dict(event='response',turn=turns,body=response))
                     choice = response['choices'][0]
                     action = progress.response(response)
                 if action:
-                    return dict(context, summary='Truncated reply', turns=turns, limited=True)
+                    return blocked('Truncated reply')
                 message = {k:v for k,v in choice['message'].items()
                            if k in ('role','content','tool_calls','reasoning','reasoning_content')}
                 for call in message.get('tool_calls') or []:
@@ -317,5 +343,9 @@ class AtomWorker(ModelWorker):
                         return dict(context, summary='Malformed atom tool call', turns=turns, limited=True)
                 messages.append(message)
                 result = message
+        except TokenizerTimeout:
+            return blocked("Tokenizer timed out")
+        except ContextExhausted:
+            return blocked("Model context exhausted")
         finally:
             agent.close()

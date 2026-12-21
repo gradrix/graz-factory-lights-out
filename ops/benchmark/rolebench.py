@@ -202,10 +202,39 @@ def qa_row(client, config, item_id, item, skill=None):
     return row
 
 
-def run_qa(items_dir, out, base, registry, models, arms):
+class _BatchClient(ModelWorker):
+    def _before_model_call(self):
+        # The coordinator checkpoints only when all sibling calls have drained.
+        pass
+
+
+def qa_batches(config, pending, width):
+    from concurrent.futures import ThreadPoolExecutor
+
+    if width == 1:
+        client = ModelWorker(config, None)
+        for key, item in pending:
+            checkpoint()
+            yield qa_row(client, config, key, item)
+        return
+    if width not in (2, 4, 8) or config['model'].startswith('codex:') or (config.get('review_model') or '').startswith('codex:'):
+        raise ValueError('Parallel QA requires a local model and width 2, 4 or 8')
+
+    def review(pair):
+        return qa_row(_BatchClient(config, None), config, *pair)
+
+    with ThreadPoolExecutor(width) as pool:
+        for start in range(0, len(pending), width):
+            gpu_turn.safe_point(strict=True)
+            rows = list(pool.map(review, pending[start:start + width]))
+            for row in rows:
+                yield dict(row, qa_width=width)
+
+
+def run_qa(items_dir, out, base, registry, models, arms, width=1):
     items = qa_items.load(items_dir)
     digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
-    claim(out, registry, models, base, {'qa_items': digest, 'qa_count': len(items)})
+    claim(out, registry, models, base, {'qa_items': digest, 'qa_count': len(items), 'qa_width': width})
     for model in models:
         if not ready(out, 'qa', model, cell_config(base, registry, model, 'qa', arms[0])):
             continue
@@ -214,15 +243,13 @@ def run_qa(items_dir, out, base, registry, models, arms):
             cell = cell_dir(out, 'qa', model, arm, config)
             results = cell / 'results.jsonl'
             done = {r['id'] for r in qa_rows(results) if r['scored']}
-            client = ModelWorker(config, None)
-            for item_id, item in items:
-                if item_id not in done:
-                    checkpoint()
-                    with results.open('a') as stream:
-                        stream.write(json.dumps(qa_row(client, config, item_id, item)) + '\n')
+            pending = [(key, item) for key, item in items if key not in done]
+            for row in qa_batches(config, pending, width):
+                with results.open('a') as stream:
+                    stream.write(json.dumps(row) + '\n')
 
 
-def run_research(items_dir, out, base, registry, models, arms):
+def run_research(items_dir, out, base, registry, models, arms, width=1):
     snapshots, items = research.load(items_dir)
     digest = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
     claim(out, registry, models, base, {'research_items': digest, 'research_count': len(items)})
@@ -358,6 +385,7 @@ def main():
     running.add_argument('--models', required=True)
     running.add_argument('--skills', default='none')
     running.add_argument('--items', default='screen', help='coder: all, or a subset named in ops/benchmark/rolebench.json (screen, pilot)')
+    running.add_argument('--qa-width', type=int, choices=(1, 2, 4, 8), default=1, help='local QA requests per batch')
     running.add_argument('--qa-items', help='qa: directory built by qa_items.py build (default: BENCH/../rolebench/qa-items)')
     running.add_argument('--research-items', help='researcher: directory built by research.py build (default: BENCH/../rolebench/research-items)')
     running.add_argument('--plan-items', help='orchestrator: directory built by plan.py build (default: BENCH/../rolebench/plan-items)')
@@ -375,7 +403,7 @@ def main():
     elif args.role == 'researcher':
         run_research(Path(args.research_items or bench.parent / 'rolebench' / 'research-items'), out, base, registry, models, arms)
     elif args.role == 'qa':
-        run_qa(Path(args.qa_items or bench.parent / 'rolebench' / 'qa-items'), out, base, registry, models, arms)
+        run_qa(Path(args.qa_items or bench.parent / 'rolebench' / 'qa-items'), out, base, registry, models, arms, args.qa_width)
     else:
         run_coder(bench, out, base, registry, json.loads((bench / 'manifest.json').read_text()), models, arms,
                   args.items, json.loads(SUBSETS.read_text()))
