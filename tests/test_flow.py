@@ -533,6 +533,16 @@ class Flow(unittest.TestCase):
             self.assertNotIn(secret, page)
             self.assertNotIn(secret, json.dumps(data))
 
+    def test_short_turn_between_samples(self):
+        now = time.time()
+        event = dict(at=now-1, name="job", cls="batch", prior="held", phase="idle", seconds=.32)
+        write(self.home / "lease/events.jsonl", event)
+        write(self.flow.CALLS, "\n".join(json.dumps(dict(ts=ts,status=s,client="SECRET"))
+            for ts,s in [(now-1,200),(now-4000,200),(now-1,500)])+"\n{")
+        page = self.flow.scheduler()
+        self.assertIn("1 successful gateway calls · 1 completed holds · 320 ms held", page)
+        self.assertNotIn("SECRET", page)
+
     def test_gpu_service_and_handoff(self):
         event = dict(at=self.now, name="skills:x", cls="batch", prior="held", phase="idle", seconds=320)
         write(self.home / "lease/events.jsonl", "\n".join(json.dumps(dict(event, prior=p)) for p in ("held","borrowed","idle")))
@@ -596,6 +606,11 @@ class Flow(unittest.TestCase):
         self.assertIn(b'Work now', page.read())
         self.assertIn(b'o/my-app#3', urllib.request.urlopen(base + '/timeline').read())
         self.assertIn("Scheduler sample missing", urllib.request.urlopen(base + "/gpu").read().decode())
+        with urllib.request.urlopen(base+"/gpu/events", timeout=3) as stream:
+            self.assertEqual(stream.readline(), b"data: refresh\n")
+            stream.readline()
+            write(self.flow.CALLS, "{}")
+            self.assertEqual(stream.readline(), b"data: refresh\n")
         self.assertIn("GPU utilization · unavailable", self.flow.scheduler())
         self.assertEqual(self.flow.scheduler().count('class="big">—'), 3)
         self.assertIn('requests', json.loads(urllib.request.urlopen(base + '/api.json').read()))

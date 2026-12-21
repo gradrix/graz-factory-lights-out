@@ -11,6 +11,8 @@ loop's own log for the issue. Beside it the rig: GPU, model router, disk, who ho
 services and the benchmark queue. The dashboard exposes aggregate role usage. Forgejo credentials stay request-scoped. Bound to the mesh address only: issue titles of private repositories are shown.
 """
 import argparse
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import fcntl
 import hashlib
 import sys
@@ -967,6 +969,110 @@ td{border-bottom:1px solid var(--line);padding:5px 8px;font-size:13px}.mono{font
 '''
 
 
+
+GPU_ZONE = ZoneInfo(os.environ.get("GFLO_FLOW_TIMEZONE", "UTC"))
+CALLS = Path(os.environ.get("GFLO_FLOW_CALLS", LEASE / "calls.jsonl"))
+
+
+def gpu_clock(stamp):
+    return datetime.fromtimestamp(stamp, GPU_ZONE).strftime('%H:%M:%S') if stamp else ''
+
+
+def gpu_duration(seconds):
+    if 0 < seconds < 1:
+        return f'{round(seconds*1000)} ms'
+    return dur(seconds) if seconds >= 60 or not seconds else f'{seconds:g}s'
+
+
+def gpu_activity(events, now):
+    # A grant is scheduling evidence, never a utilization percentage or a completed answer.
+    holds = [r for r in events if r['prior'] in ('held', 'borrowed') and 0 <= now-r['at'] < 3600]
+    calls = []
+    try:
+        with CALLS.open('rb') as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 2_000_000))
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                    if isinstance(row, dict) and row.get('status') == 200 and 0 <= now-row['ts'] < 3600:
+                        calls.append(row['ts'])
+                except (KeyError, ValueError, TypeError):
+                    continue
+        count = str(len(calls))
+    except OSError:
+        count = '—'
+    buckets = [[0, 0] for _ in range(60)]
+    for slot, times in enumerate(([r['at'] for r in holds], calls)):
+        for stamp in times:
+            buckets[59-int((now-stamp)//60)][slot] += 1
+    bars = ''
+    for i, (n, m) in enumerate(buckets):
+        label = f'{59-i}–{60-i} min ago · {n} holds · {m} calls'
+        color = '#0ba58b' if m else '#818cf8' if n else 'var(--line)'
+        height = min(100, 12 + 8*max(n, m)) if n or m else 3
+        bars += f'<span title="{label}" style="flex:1;background:{color};height:{height}%"></span>'
+    last = next((r for r in reversed(events) if r.get("at", 0) <= now), None)
+    latest = ('Last transition · ' + e(last['name']) + ' → ' + e(last['phase']) + ' · ' +
+              datetime.fromtimestamp(last['at'], GPU_ZONE).strftime('%b %d %H:%M:%S')) if last else 'No recorded transitions'
+    last_call = f' · latest call {gpu_clock(max(calls))}' if calls else ''
+    return f"""<h2>Activity · last hour</h2><section class="card">
+<strong>{count} successful gateway calls · {len(holds)} completed holds · {gpu_duration(round(sum(r['seconds'] for r in holds), 3))} held</strong>
+<div class="chart" style="height:68px;margin:12px 0">{bars}</div>
+<small>60 min ago → now · 1 min bins · teal for calls, purple for holds only.
+Recorded counts can overlap. One reply can take multiple calls. Local jobs can bypass the gateway.</small>
+<p>{latest}{last_call}</p></section>"""
+
+
+def gpu_stream(handler):
+    handler.send_response(200)
+    handler.send_header('Content-Type', 'text/event-stream')
+    handler.send_header('Cache-Control', 'no-cache, no-transform')
+    handler.send_header('X-Accel-Buffering', 'no')
+    handler.end_headers()
+    handler.connection.settimeout(8)
+    files = [LEASE / name for name in ('health.json','events.jsonl')] + [CALLS]
+    previous = None
+    try:
+        for i in range(600):
+            versions = tuple(mtime(p) for p in files)
+            changed = previous != versions or i % 120 == 0
+            if changed or i % 24 == 0:
+                handler.wfile.write(b'data: refresh\n\n' if changed else b': heartbeat\n\n')
+                handler.wfile.flush()
+            previous = versions
+            time.sleep(.5)
+    except OSError:
+        pass
+
+
+GPU_JS = """
+const live = document.querySelector('#live');
+let busy = false, pending = false;
+async function refresh() {
+  pending = true;
+  if (busy) return;
+  busy = true;
+  try {
+    while (pending) {
+      pending = false;
+      const res = await fetch('/gpu', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+      if (!res.ok) throw Error();
+      const next = new DOMParser().parseFromString(await res.text(),'text/html').querySelector('#gpu');
+      const old = document.querySelector('#gpu');
+      if (old.querySelector('details').open) next.querySelector('details').open = true;
+      old.replaceWith(next);
+      live.textContent = stream.readyState === 1 ? 'Live · updates on change ' : 'Reconnecting · fallback refresh ';
+    }
+  } catch {live.textContent = 'Update failed · showing previous data ';}
+  finally {busy = false;}
+}
+const stream = new EventSource('/gpu/events');
+stream.onmessage = refresh;
+stream.onerror = () => {live.textContent = 'Reconnecting · fallback refresh ';};
+setInterval(() => {if (stream.readyState !== 1) refresh();}, 15000);
+"""
+
+
 def scheduler():
     data = read_json(LEASE / 'health.json', {}) or {}
     stale = not 0 <= time.time() - data.get('at', 0) <= 90
@@ -998,10 +1104,10 @@ def scheduler():
             source = event['name'].partition(':')[0]
             total, longest_hold = service.get(source, (0, 0))
             service[source] = total + event['seconds'], max(longest_hold, event['seconds'])
-    workloads = ''.join(f'<tr><td>{e(source)}</td><td>{dur(total)}</td><td>{dur(peak)}</td></tr>'
+    workloads = ''.join(f'<tr><td>{e(source)}</td><td>{gpu_duration(total)}</td><td>{gpu_duration(peak)}</td></tr>'
                         for source, (total, peak) in sorted(service.items(), key=lambda item: item[1], reverse=True))
-    recent = ''.join(f'<tr><td>{clock(r["at"])}</td><td>{e(r["name"])}</td>'
-                     f'<td>{e(r["prior"] or "new")} → {e(r["phase"])}</td><td>{dur(r["seconds"])}</td></tr>'
+    recent = ''.join(f'<tr><td>{gpu_clock(r["at"])}</td><td>{e(r["name"])}</td>'
+                     f'<td>{e(r["prior"] or "new")} → {e(r["phase"])}</td><td>{gpu_duration(r["seconds"])}</td></tr>'
                      for r in reversed(events[-40:]))
     waits = ''
     for cls in ('interactive', 'factory', 'batch'):
@@ -1015,30 +1121,31 @@ def scheduler():
     bars = ''
     for s in samples:
         color = '#64748b' if s['util'] is None else '#fbbf24' if s['quiet'] else '#00887b'
-        label = f'{clock(s["at"])} · {s["name"]} · {s["phase"]} · {s["util"]}% · {s["waiting"]} waiting'
-        bars += f'<span title="{e(label)}" style="flex:1;background:{color};height:{max(7,s["util"] or 0)}%"></span>'
+        label = f'{gpu_clock(s["at"])} · {s["name"]} · {s["phase"]} · {s["util"]}% · {s["waiting"]} waiting'
+        bars += f'<span title="{e(label)}" style="flex:1;background:{color};height:{7 if s["util"] is None else min(100,max(0,s["util"]))}%"></span>'
     latest = samples[-1].get("util") if samples and not stale else None
     utilization = "unavailable" if latest is None else f"{latest:g}%"
-    details = "".join(f"<tr><td>{time.strftime('%H:%M:%S', time.localtime(s['at']))}</td>"
+    details = "".join(f"<tr><td>{gpu_clock(s['at'])}</td>"
                       f"<td>{e(s['name'])}</td><td>{s['util'] if s['util'] is not None else '—'}</td>"
                       f"<td>{s['waiting']}</td></tr>" for s in reversed(samples))
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="30">
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><noscript><meta http-equiv="refresh" content="30"></noscript><script src="/gpu.js" defer></script>
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>GPU scheduler</title>
 <style>{CSS}
 body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;padding:6px;color:var(--muted);font-size:13px}}
 .pill{{white-space:normal}}td,th{{padding:6px}}@media(max-width:500px){{body{{padding:12px}}td,th{{font-size:12px;padding:4px}}}}.chart{{display:flex;align-items:end;height:108px;gap:1px}}
 </style><link rel="stylesheet" href="/factory.css"></head><body>{navigation("GPU")}<header><h1>GPU scheduler</h1><a class="primary" href="/#ask">+ New request</a></header>
-<div class="pill {"bad" if alarm else "ok"}">{e(alarm or "Monitoring")}</div>
-<small> Last sample {clock(data.get("at")) or "unavailable"} · refreshes every 30 s</small>
+<small id="live">Connecting…</small><main id="gpu"><div class="pill {"bad" if alarm else "ok"}">{e(alarm or "Monitoring")}</div>
+<small> Last sample {gpu_clock(data.get("at")) or "unavailable"} · {e(GPU_ZONE.key)}</small>
+{gpu_activity(events, time.time())}
 <section class="cards">
 <div class="card">Runnable queue<div class="big">{"—" if stale else len(waiting)}</div>Longest wait {"—" if stale else dur(max((r["age"] for r in waiting),default=0))}</div>
 <div class="card">Parked<div class="big">{"—" if stale else sum(r["phase"]=="parked" for r in rows)}</div>Doing work off GPU</div>
 <div class="card">Quiet with demand<div class="big">{"—" if stale or data.get("phase") == "unknown" else dur(data.get("seconds"))}</div>Current sampled stretch</div></section>
-<h2>Lease and queue</h2><p>{notice}</p><table><tr><th>Job</th><th>Class</th><th>State</th><th>Time in state</th></tr>
-{queue or '<tr><td colspan="4">No current lease data</td></tr>'}</table>
+<h2>Lease and queue · sampled</h2><p>{notice}</p><table><tr><th>Job</th><th>Class</th><th>State</th><th>Time in state</th></tr>
+{queue or '<tr><td colspan="4">' + ("No current lease data" if stale else "Free at last sample") + '</td></tr>'}</table>
 <h2>GPU utilization · {utilization}</h2><div class="card"><div class="chart">{bars}</div>
-<small>{clock(samples[0]["at"]) if samples else ""} – {clock(data.get("at"))} · {quiet_count} quiet samples with demand out of {len(measured)} measured ·
-<span style="color:#fbbf24">Amber</span> marks low activity with work waiting. Grey means missing data.</small></div>
+<small>{gpu_clock(samples[0]["at"]) if samples else ""} – {gpu_clock(data.get("at"))} · {quiet_count} quiet samples with demand out of {len(measured)} measured ·
+<span style="color:#fbbf24">Amber</span> marks low activity with work waiting. Grey means missing data. Hardware is sampled about every 30 seconds. Short runs can fall between samples.</small></div>
 <details><summary>Utilization samples</summary><table><tr><th>Time</th><th>Owner</th><th>GPU %</th><th>Waiting</th></tr>{details}</table></details>
 <h2>Lease time by workload</h2>
 <small>Completed held and borrowed periods in the last {len(events)} transitions, grouped by job prefix. Excludes idle and queued time. GPU utilization is measured separately.</small>
@@ -1048,7 +1155,7 @@ body{{max-width:1080px;margin:auto;overflow-wrap:anywhere}}th{{text-align:left;p
 {waits or '<tr><td colspan="5">No grants recorded yet</td></tr>'}</table>
 <small>Last {len(events)} transitions. Each return to the queue starts a new wait.</small>
 <h2>Recent transitions</h2><table><tr><th>Time</th><th>Job</th><th>Transition</th><th>Prior duration</th></tr>
-{recent}</table></body></html>'''
+{recent}</table></main></body></html>'''
 
 
 ORIGIN = 'https://factory.ts.vpn.lmgx.site'
@@ -1246,6 +1353,10 @@ def serve(bind, port):
                 body, kind = b'ok\n', 'text/plain'
             elif path == "/factory.css":
                 body, kind = Path(__file__).with_name("factory.css").read_bytes(), "text/css"
+            elif path == '/gpu/events':
+                return gpu_stream(self)
+            elif path == '/gpu.js':
+                body, kind = GPU_JS.encode(), 'text/javascript; charset=utf-8'
             elif path == "/gpu":
                 body, kind = scheduler().encode(), "text/html; charset=utf-8"
             elif path in ('/', '/control', '/control.js'):
@@ -1262,8 +1373,10 @@ def serve(bind, port):
             self.send_response(200)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
+            if path in ('/gpu', '/gpu.js'):
+                self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
-                             ("; script-src 'self'; connect-src 'self'" if path in ('/', '/control') else ""))
+                             ("; script-src 'self'; connect-src 'self'" if path in ('/', '/control', '/gpu') else ""))
             self.end_headers()
             self.wfile.write(body)
 
