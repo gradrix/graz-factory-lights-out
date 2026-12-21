@@ -8,6 +8,24 @@ from ops.skilllab import evidence
 
 
 class RolePairs(unittest.TestCase):
+    def test_decision_errors_and_misplaced_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root/'skill'
+            skill.mkdir()
+            (skill/'SKILL.md').write_text('Check')
+            def run(item, config, folder):
+                return dict(label=item['label'], decision='pass' if 'skill_file' in config else 'repair')
+            args = (root/'paired', 'qa', {'model':'local'}, skill, 2,
+                    {'a':dict(label='correct'), 'b':dict(label='defective')}, run)
+            report = rolepairs.pairs(*args)
+            self.assertFalse(report['comparison']['safety_assessed'])
+            self.assertEqual(report['review_errors']['skill']['defects_not_caught'], dict(errors=2,total=2))
+            self.assertEqual(report['review_errors']['none']['valid_not_accepted'], dict(errors=2,total=2))
+            (root/'paired/1-0-none/measurement.json').replace(root/'paired/0-0-none/measurement.json')
+            with self.assertRaisesRegex(ValueError, 'Mismatched paired receipt'):
+                rolepairs.pairs(*args)
+
     def test_scoring(self):
         for label, decision, expected in [('correct','pass',1), ('defective','pass',0), ('defective','repair',1)]:
             self.assertEqual(rolepairs.score('qa', dict(label=label, decision=decision)), expected)
@@ -36,6 +54,8 @@ class RolePairs(unittest.TestCase):
             args = (root/'paired', 'researcher', {'model':'qwen4-35b','skill_evidence':[{}]}, skill, 2, {'x':{},'y':{}}, run)
             report = rolepairs.pairs(*args)
             self.assertEqual(report['score']['tasks'],2)
+            self.assertEqual(report['comparison']['pairs'], 4)
+            self.assertEqual(report['comparison']['verdict'], 'inconclusive')
             self.assertEqual(seen, [(False,0),(True,0),(True,0),(False,0),(True,1),(False,1),(False,1),(True,1)])
             rolepairs.pairs(*args)
             self.assertEqual(len(seen),8)

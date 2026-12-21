@@ -80,7 +80,7 @@ class Pool(unittest.TestCase):
 
     def test_comparisons_match_local_and_refresh_only_changed_arms(self):
         from ops.skilllab import compare_pool, lab
-        rows = [dict(arm=a,task='t',score=1,skill_opened=False,exception='secret')
+        rows = [dict(arm=a,task='t',score=1,skill_opened=False,skill_read_verified=True,exception='secret')
                 for a in ('none','a','b')]
         arms = ['a','b']
         compare_pool.CACHE.clear()
@@ -90,6 +90,8 @@ class Pool(unittest.TestCase):
                                  [lab.compare(rows,a) for a in arms])
             check()
             self.assertNotIn('secret', str(call.call_args.args[1]))
+            rows[1]['skill_read_verified'] = False
+            check()
             rows[1]['score'] = .5
             check()
             self.assertEqual(call.call_count, 1)

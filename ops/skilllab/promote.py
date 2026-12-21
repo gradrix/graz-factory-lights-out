@@ -7,7 +7,7 @@ every gate below must pass, else nothing is written.
 
 Gates:
   1. `lab.py compare` verdict `helps` on the search split and again on the held-out split (same arm, same base);
-  2. the agent opened the skill in at least half of the held-out runs (else the gain is not the skill's text);
+  2. every held-out run is audited and at least half verify delivery of an exact skill entry;
   3. the judge (rubric grades of the held-out runs, `judge.py`) is not worse: its 90% interval's upper end >= 0;
   4. privacy: no private term (one per line in --private-terms, kept on the rig), no mesh or LAN address, e-mail,
      secret-shaped string or private host name in any file of the skill.
@@ -54,9 +54,12 @@ def gates(search, heldout, judge=None, terms=(), skill_dir=None, min_opened=0.5)
             reasons.append(f'{label} verdict is {result.get("verdict")!r}, not helps')
     if search.get('arm') != heldout.get('arm') or search.get('base') != heldout.get('base'):
         reasons.append('search and held-out compare different arms')
-    opened = heldout.get('skill_opened_share')
-    if opened is None or opened < min_opened:
-        reasons.append(f'skill opened in {opened} of held-out runs (needs {min_opened})')
+    share = heldout.get('skill_read_verified_share')
+    count, total = heldout.get('skill_read_verified'), heldout.get('skill_read_total')
+    if (type(count) is not int or type(total) is not int or total <= 0 or not 0 <= count <= total
+            or heldout.get('skill_read_unknown') != 0 or type(share) not in (int, float)
+            or share != count / total or share < min_opened):
+        reasons.append(f'needs complete held-out read evidence and verified entry reads in at least {min_opened:.0%} of runs')
     if judge is None:
         reasons.append('no judge result for the held-out runs')
     elif judge.get('high90') is None or judge['high90'] < 0:
@@ -88,7 +91,7 @@ Promoted {date.today().isoformat()} by the skills lab of
   Harbor, tasks from skill2env-lite. Each task ran several times per arm; differences are per task, paired.
 - Search split: {s['score']['tasks']} tasks, score {s['score']['diff']:+} (90% {s['score']['low90']:+} to {s['score']['high90']:+}).
 - Held-out split (never used to choose or change the skill): {h['score']['tasks']} tasks. Noise floor of the no-skill arm:
-  ±{heldout['noise']['halfwidth']}. Skill opened in {heldout['skill_opened_share']:.0%} of runs.
+  ±{heldout['noise']['halfwidth']}. Exact skill entry delivered before a later assistant turn in {heldout['skill_read_verified']} of {heldout['skill_read_total']} runs.
 
 | Held-out measure | no skill | with skill | difference (90% interval) |
 |---|---|---|---|

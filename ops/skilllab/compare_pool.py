@@ -11,7 +11,7 @@ LOCK = threading.Lock()
 
 def comparisons(lab, rows, arms):
     # Exclude trial logs, exception text, sample IDs and all unscored metadata.
-    keys = ('task', 'arm', 'skill_opened', *lab.METRICS)
+    keys = ('task', 'arm', 'skill_opened', 'skill_read_verified', *lab.METRICS)
     groups = {}
     for row in rows:
         groups.setdefault(row['arm'], []).append({k: row[k] for k in keys if k in row})

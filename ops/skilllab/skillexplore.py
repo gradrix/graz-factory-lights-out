@@ -225,7 +225,8 @@ def effect(rows_, arm, base):
         share[metric] = round(p['diff'] / p['base_mean'], 3) if p and p['base_mean'] else None
     s = m['score'] or {}
     return {'diff': s.get('diff'), 'low90': s.get('low90'), 'high90': s.get('high90'), 'p_above_0': s.get('p_above_0'),
-            'tasks_changed': s.get('tasks_changed'), 'cost_share': share, 'opened': c['skill_opened_share'],
+            'tasks_changed': s.get('tasks_changed'), 'cost_share': share, 'opened_proxy': c['skill_opened_share'],
+            'skill_read_verified_share': c['skill_read_verified_share'],
             'noise': (c['noise'] or {}).get('halfwidth'), 'verdict': c['verdict']}
 
 

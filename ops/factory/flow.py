@@ -1359,6 +1359,21 @@ def serve(bind, port):
                 body, kind = GPU_JS.encode(), 'text/javascript; charset=utf-8'
             elif path == "/gpu":
                 body, kind = scheduler().encode(), "text/html; charset=utf-8"
+            elif path == '/research.js':
+                body = Path(__file__).with_name('research.js').read_bytes()
+                kind = 'text/javascript; charset=utf-8'
+            elif path == '/research':
+                kind = 'text/html; charset=utf-8'
+                try:
+                    snapshot = FACTORY / 'research' / 'review.json'
+                    data = snapshot.read_bytes()
+                    studies = json.loads(data)
+                    if not isinstance(studies, list) or not studies:
+                        raise ValueError('missing studies')
+                    page = Path(__file__).with_name('research.html').read_bytes()
+                    body = page.replace(b'>[]</script>', b'>'+data.replace(b'<', b'\\u003c')+b'</script>')
+                except (OSError, ValueError):
+                    body = b'<p>No published study available. <a href="/#research">Factory</a></p>'
             elif path in ('/', '/control', '/control.js'):
                 file = 'control.js' if path == '/control.js' else 'control.html'
                 body = Path(__file__).with_name(file).read_bytes()
@@ -1373,10 +1388,10 @@ def serve(bind, port):
             self.send_response(200)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
-            if path in ('/gpu', '/gpu.js'):
+            if path in ('/gpu', '/gpu.js', '/research', '/research.js'):
                 self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" +
-                             ("; script-src 'self'; connect-src 'self'" if path in ('/', '/control', '/gpu') else ""))
+                             ("; script-src 'self'; connect-src 'self'" if path in ('/', '/control', '/gpu', '/research') else ""))
             self.end_headers()
             self.wfile.write(body)
 

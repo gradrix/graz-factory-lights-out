@@ -28,6 +28,15 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+def _exposure():
+    # The CPU worker copies only lab.py for comparisons. Auditing runs on the lab host.
+    if __package__:
+        from . import exposure
+    else:
+        import exposure
+    return exposure
+
+
 SALT = 'unit31'
 HELDOUT_SHARE = 0.4
 METRICS = ('score', 'passed', 'turns', 'tool_calls', 'tokens_in', 'tokens_out', 'agent_s')
@@ -126,8 +135,10 @@ def _union(spans):
     return total
 
 
-def row_of(trial_dir, arm, calls=()):
+def row_of(trial_dir, arm, calls=(), *, files=...):
     trial = Path(trial_dir)
+    if files is ...:
+        files = _exposure().assets(trial, arm)
     result = json.loads((trial / 'result.json').read_text())
     rewards = ((result.get('verifier_result') or {}).get('rewards')) or {}
     values = [float(v) for v in rewards.values() if isinstance(v, (int, float))]
@@ -151,6 +162,7 @@ def row_of(trial_dir, arm, calls=()):
     waited = _union(spans)
     exception = result.get('exception_info')
     row = {
+        **_exposure().audit(trial, files),
         'arm': arm, 'task': result.get('task_name'), 'trial': result.get('trial_name'),
         'score': round(statistics.fmean(values), 4) if values else None,
         'passed': (all(v >= 1.0 for v in values) if values else None),
@@ -207,7 +219,8 @@ def job_dirs(root):
 
 
 def rows(job_dir, arm, calls=()):
-    return [row_of(d, arm, calls) for d in sorted(Path(job_dir).iterdir()) if (d / 'result.json').exists()]
+    files = _exposure().assets(Path(job_dir), arm)
+    return [row_of(d, arm, calls, files=files) for d in sorted(Path(job_dir).iterdir()) if (d / 'result.json').exists()]
 
 
 def _per_task(rows_, arm, metric):
@@ -284,6 +297,12 @@ def compare(rows_, arm, base='none'):
     base_tasks = _per_task(rows_, base, 'score')
     out['headroom'] = ({'tasks': len(base_tasks), 'below_ceiling': sum(statistics.fmean(v) < 0.95 for v in base_tasks.values())}
                        if base_tasks else None)  # tasks no skill already solves cannot show a gain
+    # Historical trajectory proxy only. Forced retries require complete Pi read evidence.
+    reads = [r.get('skill_read_verified') for r in rows_ if r['arm'] == arm]
+    out['skill_read_unknown'] = sum(not isinstance(v, bool) for v in reads)
+    out['skill_read_verified'] = sum(v is True for v in reads)
+    out['skill_read_total'] = len(reads)
+    out['skill_read_verified_share'] = (sum(reads) / len(reads) if reads and not out['skill_read_unknown'] else None)
     out['skill_opened_share'] = round(sum(opened) / len(opened), 3) if opened else None
     if not score:
         out['verdict'] = 'no data'

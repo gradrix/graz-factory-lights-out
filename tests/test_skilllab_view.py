@@ -47,6 +47,7 @@ class View(unittest.TestCase):
         arms = {a['arm']: a['verdict'] for a in d['experiments'][0]['arms']}
         self.assertEqual(arms['waydriver-lite'], 'helps')
         page = view.page(d)
+        self.assertIn('Verified entry reads', page)
         self.assertIn('class="good">helps', page)
         self.assertIn('no-skill noise ±', page)
         self.assertNotIn('<b>bold</b>', page)

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from ops.skilllab import evidence
+from ops.skilllab import evidence, qualification
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,7 +32,7 @@ def pairs(out, role, config, skill, repeats, items, run, snapshots=None):
     revision = evidence.digest([evidence.tree(skill)])
     def fingerprint():
         return evidence.digest([role, config, repeats, items, {n:evidence.tree(p) for n,p in (snapshots or {}).items()},
-                                {d:evidence.tree(ROOT/d) for d in ('gflo','ops/factory','ops/benchmark','ops/models')}])
+                                {d:evidence.tree(ROOT/d) for d in ('gflo','ops/skilllab','ops/factory','ops/benchmark','ops/models')}])
     identity = dict(model=config.get('roles',{}).get('coder',config['model']) if role=='delivery' else config['model'], role=role, tasks=len(items), repeats=repeats,
                     skill=skill.name, revision=revision, protocol=fingerprint())
     evidence.freeze(out/'pair.json', identity)
@@ -55,15 +55,34 @@ def pairs(out, role, config, skill, repeats, items, run, snapshots=None):
                     if not row.get('scored', True):
                         raise RuntimeError('Unscored trial. Resolve the service error and resume this run.')
                     value = score(role, row)
-                    evidence.freeze(result, dict(arm=arm, task=key, score=value, passed=value==1,
+                    evidence.freeze(result, dict(arm=arm, task=key, repeat=seed, score=value, passed=value==1,
                                                  skill_opened=False, agent_s=time.monotonic()-start,
                                                  label=row.get('label'), status=row.get('status'),
                                                  repairs=len(row.get('repairs', []))))
-                rows.append(json.loads(result.read_text()))
+                receipt = json.loads(result.read_text())
+                if (receipt["arm"], receipt["task"], receipt["repeat"]) != (arm, key, seed):
+                    raise ValueError("Mismatched paired receipt")
+                rows.append(receipt)
     if fingerprint() != identity['protocol'] or evidence.digest([evidence.tree(skill)]) != revision:
         raise ValueError('Inputs changed during evaluation. Discard this run.')
     report = dict(identity, **evidence.assess(rows, 'skill', repeats))
+    # Unknown relationships are one conservative cluster. Only declared families
+    # permit estimating across-family uncertainty.
+    families = {k: (v.get('family') if isinstance(v, dict) else None) or 'unclassified'
+                for k, v in items.items()}
+    plan = [(task, family, i) for task, family in families.items() for i in range(repeats)]
+    screen = [dict(r, family=families[r['task']], valid=True, critical=False, seconds=r['agent_s'])
+              for r in rows]
+    report['comparison'] = qualification.compare(screen, 'none', 'skill', planned=plan)
+    report['comparison']['safety_assessed'] = False
     if role == 'qa':
+        report['review_errors'] = {}
+        for arm in ('none', 'skill'):
+            subset = [r for r in rows if r['arm'] == arm]
+            report['review_errors'][arm] = {
+                name: dict(errors=sum(not r['passed'] for r in subset if r['label'] == label),
+                           total=sum(r['label'] == label for r in subset))
+                for name, label in [('defects_not_caught','defective'), ('valid_not_accepted','correct')]}
         report['by_label'] = {label:evidence.lab.paired([r for r in rows if r['label']==label], 'skill','none','score')
                               for label in ('correct','defective')}
         if not all(report['by_label'].values()):

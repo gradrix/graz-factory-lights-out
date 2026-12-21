@@ -11,7 +11,7 @@
 
 An experiment (LAB/experiments/NAME.json) goes through stages:
   search   every arm and `none` on N search tasks, K runs each;
-           an arm with a positive score difference that the agent opened in fewer than half its runs gets ARM+forced
+           a positive arm gets ARM+forced if all runs were audited and fewer than half verified an entry read
            (told to read its skills first), so content and triggering are told apart;
   heldout  the arms whose search verdict is `helps`, and `none`, on N held-out tasks (never used to choose);
   judge    the hosted judge grades the held-out runs of those arms and `none`;
@@ -140,7 +140,8 @@ def next_action(lab_dir, x):
             forced = [arm + '+forced' for arm, r in results.items()
                       if not arm.endswith('+forced') and arm + '+forced' not in x['arms']
                       and r['verdict'] != 'incompatible or incomplete'
-                      and (r['metrics']['score'] or {}).get('diff', 0) > 0 and (r.get('skill_opened_share') or 0) < 0.5]
+                      and (r['metrics']['score'] or {}).get('diff', 0) > 0
+                      and r['skill_read_verified_share'] is not None and r['skill_read_verified_share'] < 0.5]
             if forced:
                 x['arms'] += forced
                 return next_action(lab_dir, x)

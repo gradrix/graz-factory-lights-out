@@ -41,6 +41,7 @@ class SkillPage(unittest.TestCase):
 
     def test_a_skill_page_shows_its_text_and_its_results_against_the_base_and_the_other_arms(self):
         page = skillpage.page('build-verify', view.cells(self.lab), self.lab, view.CSS, 'https://play.example/')
+        self.assertIn('Verified entry reads', page)
         self.assertIn('name: build-verify', page)                    # the text
         self.assertIn('none (base model)', page)                     # the base row
         self.assertIn('href="/skill/browser-game"', page)            # the other arm on the same tasks

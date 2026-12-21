@@ -24,7 +24,7 @@ def run_cell(action, effects, opened=None):
     for t in range(16):
         for _ in range(3):
             rows.append({'arm': arm, 'task': f't{t}', 'score': min(1, max(0, 0.3 + t / 40 + effects.get(arm, 0) + rng.gauss(0, 0.04))),
-                         'skill_opened': (opened or {}).get(arm, arm != 'none')})
+                         'skill_opened': arm != 'none', 'skill_read_verified': (opened or {}).get(arm, arm != 'none')})
     d.joinpath('rows.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
     d.joinpath('harbor.log').write_text(f'harbor exit 0\ncell {arm} exit 0, {len(rows)} rows\n')
 

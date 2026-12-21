@@ -14,7 +14,9 @@ import promote  # noqa: E402
 def result(verdict='helps', opened=0.8, arm='way', diff=0.12):
     metric = {'tasks': 12, 'arm_mean': 0.6, 'base_mean': 0.48, 'diff': diff, 'low90': 0.04, 'high90': 0.2,
               'p_above_0': 0.98, 'tasks_changed': {'better': 8, 'worse': 2, 'same': 2}}
-    return {'arm': arm, 'base': 'none', 'verdict': verdict, 'skill_opened_share': opened,
+    return {'arm': arm, 'base': 'none', 'verdict': verdict, 'skill_opened_share': 1,
+            'skill_read_verified_share': opened, 'skill_read_unknown': 0,
+            'skill_read_verified': int(60 * opened), 'skill_read_total': 60,
             'noise': {'tasks': 12, 'halfwidth': 0.03, 'tasks_that_vary': 0.5},
             'metrics': {k: dict(metric) for k in ('score', 'passed', 'turns', 'tool_calls', 'tokens_in', 'tokens_out', 'agent_s')}}
 
@@ -38,6 +40,11 @@ def repo():
 
 
 class Gates(unittest.TestCase):
+    def test_proxy_or_incomplete_coverage_cannot_clear_gate(self):
+        legacy = {k: v for k, v in result().items() if not k.startswith('skill_read_')}
+        for heldout in (legacy, dict(result(), skill_read_unknown=1), dict(result(), skill_read_verified=0)):
+            self.assertFalse(promote.gates(result(), heldout, JUDGE)[0])
+
     def test_a_skill_that_helps_on_both_splits_with_the_judge_not_worse_is_promoted_with_its_evidence(self):
         r = repo()
         ok, notes = promote.promote(skill(), result(), result(), JUDGE, r, code='abc123')
@@ -52,7 +59,7 @@ class Gates(unittest.TestCase):
         cases = {
             'search verdict': (result('no evidence'), result(), JUDGE),
             'held-out verdict': (result(), result('hurts'), JUDGE),
-            'opened': (result(), result(opened=0.2), JUDGE),
+            'verified': (result(), result(opened=0.2), JUDGE),
             'judge rates the arm worse': (result(), result(), dict(JUDGE, high90=-0.02)),
             'no judge': (result(), result(), None),
             'different arms': (result(arm='a'), result(arm='b'), JUDGE),

@@ -375,7 +375,7 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             continue
         parts.append('<div class="wrap"><table><thead><tr><th>Arm</th><th>Verdict</th><th>Score: skill − none, 90% interval; grey = noise'
                      f'<div class="scale"><span>−{AXIS}</span><span>0</span><span>+{AXIS}</span></div></th><th class="n">Δ score</th>'
-                     '<th class="n" title="Smallest true gain this experiment detects 4 times in 5, and tasks a 0.1 gain would need">Can see</th><th class="n">Opened</th>' + ''.join(f'<th class="n hide-s">Δ {e(label)}</th>' for _, label in COST) +
+                     '<th class="n" title="Smallest true gain this experiment detects 4 times in 5, and tasks a 0.1 gain would need">Can see</th><th class="n">Verified entry reads / open proxy</th>' + ''.join(f'<th class="n hide-s">Δ {e(label)}</th>' for _, label in COST) +
                      '</tr></thead><tbody>')
         for a in x['arms']:
             m = a['metrics']
@@ -383,9 +383,10 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             cost = ''.join(f'<td class="n hide-s">{_num((m.get(key) or {}).get("diff"), 0 if key != "turns" else 1)}</td>'
                            for key, _ in COST)
             opened = '–' if a.get('skill_opened_share') is None else f'{a["skill_opened_share"]:.0%}'
+            verified = '–' if a.get('skill_read_verified_share') is None else f'{a["skill_read_verified_share"]:.0%}'
             parts.append(f'<tr><td><a href="/skill/{e(a["arm"])}">{e(a["arm"])}</a></td><td class="{VERDICT_CLASS.get(a["verdict"], "flat")}">{e(a["verdict"])}</td>'
                          f'<td>{interval_bar(score, noise)}</td><td class="n">{_num((score or {}).get("diff"))}</td>'
-                         f'<td class="n">{see(a)}</td><td class="n">{opened}</td>{cost}</tr>')
+                         f'<td class="n">{see(a)}</td><td class="n">{verified} / {opened}</td>{cost}</tr>')
         parts.append('</tbody></table></div>')
     for x in d.get('explorations', []):
         parts.append(exploration(x))
@@ -459,7 +460,7 @@ A gain must exceed the variation in repeated baseline runs to count as an improv
             f'<td>{e(p.get("at", ""))}</td><td>{e(p.get("note", ""))}</td></tr>' for p in d['promotions']) + '</tbody></table>')
     else:
         parts.append('<p class="muted">None yet. A skill is published to github.com/gradrix/skills only after it helps on the search '
-                     'tasks and again on held-out tasks, the model actually opened it, the AI judge does not rate it worse, and it '
+                     'tasks and again on held-out tasks, exact entry delivery is verified in at least half the held-out runs, the AI judge does not rate it worse, and it '
                      'contains nothing private.</p>')
     parts.append('<h2>Cells</h2><div class="wrap"><table><thead><tr><th>Cell</th><th>Arm</th><th class="n">Runs</th><th>State</th>'
                  '<th class="hide-s">Started</th></tr></thead><tbody>')

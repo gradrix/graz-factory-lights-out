@@ -604,6 +604,10 @@ class Flow(unittest.TestCase):
         page = urllib.request.urlopen(base + '/')
         self.assertIn("default-src 'none'", page.headers['Content-Security-Policy'])
         self.assertIn(b'Work now', page.read())
+        research = urllib.request.urlopen(base + '/research')
+        self.assertIn(b'No published study', research.read())
+        self.assertIn(b'Paired attempts', urllib.request.urlopen(base + '/research.js').read())
+        self.assertEqual(research.headers['Cache-Control'], 'no-store')
         self.assertIn(b'o/my-app#3', urllib.request.urlopen(base + '/timeline').read())
         self.assertIn("Scheduler sample missing", urllib.request.urlopen(base + "/gpu").read().decode())
         with urllib.request.urlopen(base+"/gpu/events", timeout=3) as stream:

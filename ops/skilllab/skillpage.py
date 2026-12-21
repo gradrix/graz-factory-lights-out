@@ -4,7 +4,7 @@ An arm is what a cell offers the agent: one skill or several (arms.json), or an 
 (LAB/variants/<arm>/). The page shows, for that arm:
   - each skill's text, size, its own files (references, scripts) and the other skills it hands work to;
   - every experiment it ran in: all arms of that experiment side by side against no skill (score with the paired
-    90% interval, cost differences, how often the model opened the skill), so it reads against the base model and
+    90% interval, cost differences, verified entry reads and the legacy open proxy), so it reads against the base model and
     against the other skills on the same tasks;
   - task by task: no-skill mean, this arm's mean and the difference;
   - its latest runs with the checks they failed, linked to the built app for build tasks.
@@ -107,7 +107,7 @@ def section(name, group, arm, play_url):
     parts.append(f'<p class="muted">{tasks} tasks · {len(rows)} runs · every arm against no skill on the same tasks'
                  + (' · <b>partial</b>: includes cells still running' if any(c.get('live') for c in group) else '') + '</p>')
     parts.append('<div class="wrap"><table><thead><tr><th>Arm</th><th class="n">Runs</th><th class="n">Mean score</th><th class="n">No skill, same tasks</th>'
-                 '<th class="n">Δ score</th><th>90% interval</th><th>Verdict</th><th class="n">Opened</th>'
+                 '<th class="n">Δ score</th><th>90% interval</th><th>Verdict</th><th class="n">Verified entry reads / open proxy</th>'
                  + ''.join(f'<th class="n hide-s">Δ {label}</th>' for _, label, _ in COST) + '</tr></thead><tbody>')
     for a in ['none'] + [x for x in arms if x != 'none']:
         mine = [r for r in rows if r['arm'] == a]
@@ -127,10 +127,11 @@ def section(name, group, arm, play_url):
         score = m.get('score') or {}
         interval = f'{_n(score.get("low90"))} to {_n(score.get("high90"))}' if score else '–'
         opened = '–' if cmp_.get('skill_opened_share') is None else f'{cmp_["skill_opened_share"]:.0%}'
+        verified = '–' if cmp_.get('skill_read_verified_share') is None else f'{cmp_["skill_read_verified_share"]:.0%}'
         parts.append(f'<tr{strong}><td>{link}</td><td class="n">{len(mine)}</td><td class="n">{_num(mean)}</td>'
                      f'<td class="n muted">{_num(base_same)}</td>'
                      f'<td class="n">{_n(score.get("diff"))}</td><td class="muted">{interval}</td>'
-                     f'<td>{e(cmp_["verdict"])}{_res(cmp_)}</td><td class="n">{opened}</td>'
+                     f'<td>{e(cmp_["verdict"])}{_res(cmp_)}</td><td class="n">{verified} / {opened}</td>'
                      + ''.join(f'<td class="n hide-s">{_n((m.get(k) or {}).get("diff"), d)}</td>' for k, _, d in COST)
                      + '</tr>')
     parts.append('</tbody></table></div>')
