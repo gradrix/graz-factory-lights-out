@@ -16,9 +16,10 @@ import time
 import uuid
 
 from .observe import redact
+from .reasoning import default_effort
 from .review import SYSTEM as REVIEW_SYSTEM, load_files, review_scope, validate
 
-EXPLORER_BODY = {'temperature': 0, 'max_tokens': 6144, 'reasoning_effort': 'medium', 'thinking_budget_tokens': 3072,
+EXPLORER_BODY = {'temperature': 0, 'max_tokens': 6144, 'thinking_budget_tokens': 3072,
                  'thinking_token_budget': 3072,
                  'chat_template_kwargs': {'enable_thinking': True}}
 EXPLORER_REQUESTS, EXPLORER_COMMANDS, EXPLORER_SECONDS, COMMAND_SECONDS, COMMAND_CHARS = 7, 12, 780, 60, 16384
@@ -421,7 +422,8 @@ class EnsembleReviewer:
         for turn in range(EXPLORER_REQUESTS):
             remaining = deadline - time.monotonic()
             if remaining < 30 or len(rows) >= EXPLORER_COMMANDS: break
-            body = {'model': self.client.config['model'], **EXPLORER_BODY, 'messages': messages, 'tools': TOOLS, 'tool_choice': 'auto'}
+            body = {'model': self.client.config['model'], **EXPLORER_BODY, 'reasoning_effort': default_effort(self.client.config['model']),
+                     'messages': messages, 'tools': TOOLS, 'tool_choice': 'auto'}
             response = self.recorder.request(self.client, f'{role}-explore', body, min(300, remaining))
             choices = response.get('choices') if isinstance(response, dict) else None
             if not isinstance(choices, list) or len(choices) != 1: raise ValueError('Malformed explorer completion')
@@ -453,7 +455,7 @@ class EnsembleReviewer:
     # ----- judging -----
     def ask(self, label, view, assignment, step, level=0):
         budget, max_tokens, seconds = step
-        body = {'model': self.client.config['model'], 'temperature': 0, 'reasoning_effort': 'medium',
+        body = {'model': self.client.config['model'], 'temperature': 0, 'reasoning_effort': default_effort(self.client.config['model']),
                 'chat_template_kwargs': {'enable_thinking': True}, 'thinking_budget_tokens': budget, 'thinking_token_budget': budget, 'max_tokens': max_tokens,
                 'messages': [{'role': 'system', 'content': POLICY}, {'role': 'user', 'content': view + '\n\nASSIGNMENT: ' + assignment}],
                 'response_format': {'type': 'json_object'}}

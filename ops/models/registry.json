@@ -12,7 +12,7 @@
       "served_as_note": "qwen4-35b-nvfp4 is the skills lab's name (its results stay apart from the old llama.cpp GGUF runs); qwen4-35b the factory's, unchanged",
       "verified": true,
       "args": {
-        "c": 262144
+        "c": 524288
       },
       "reasoning": "high",
       "sampling": {

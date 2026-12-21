@@ -287,3 +287,16 @@ class ReviewModelTests(unittest.TestCase):
         client = self.Client({'model': 'coder-x'})
         complete(client, 'sys', 'payload', 'review_wait')
         self.assertEqual(client.bodies[0]['model'], 'coder-x')
+
+    def test_effort_uses_actual_reviewer_and_preserves_explicit_experiments(self):
+        from gflo.review import complete
+        for model in ('qwen4-35b', 'qwen4-35b-nvfp4'):
+            for config, expected in [
+                ({'model': model}, 'high'),
+                ({'model': 'other', 'review_model': model}, 'high'),
+                ({'model': model, 'review_model': 'other'}, 'medium'),
+                ({'model': model, 'review_reasoning': 'none'}, 'none'),
+            ]:
+                client = self.Client(config)
+                complete(client, 'sys', 'payload', 'review_wait')
+                self.assertEqual(client.bodies[0]['reasoning_effort'], expected)

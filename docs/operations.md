@@ -23,9 +23,9 @@ ops/models/vllm_serve.sh down
   `vllm/vllm-openai` nightly of 2026-12-15, pinned by digest.
 - Settings follow the vLLM recipe for Qwen4-35B-A3B with the values of the one documented single-RTX-5090 setup
   (discuss.vllm.ai/t/3281): prefix caching, NVFP4 KV cache with an FP8 indexer cache, fixed KV pool, BF16 SSM state,
-  watermark 0.05, qwen4 tool and reasoning parsers, MTP with 3 draft tokens, context 262144 per request, at most 8
+  watermark 0.05, qwen4 tool and reasoning parsers, MTP with 3 draft tokens, context 524288 per request, at most 8
   sequences, 8192-token prefill chunks, memory share 0.93. Continuous batching merges all running requests into each
-  GPU step.
+  GPU step. The context includes generation. Schedule full-window tests individually because the KV pool is shared.
 - Trial (2026-12-15, `ops/skilllab/parallel_bench.py`: 12k-token conversations, 600 generated; total / per stream
   tok/s for 1, 2, 3, 4 at once): llama.cpp (MTP 2) 173/217, 205/136, 221/107, 251/87; vLLM MTP 3 253/344, 383/261,
   536/222, 784/237; MTP off 106/116, 269/156, 406/155, 476/142; MTP 1 74/188, 149/135, 207/127, 263/103 (measured

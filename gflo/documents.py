@@ -19,6 +19,7 @@ import time
 import uuid
 
 from . import guard
+from .reasoning import default_effort
 from .recipes import document, document_extract
 from .sandbox import DEFAULT_IMAGE
 
@@ -134,7 +135,7 @@ def answer_request(evidence, model, question):
          'evidence_id': evidence['id'], 'source_version': evidence['receipt']['approval']['source_version'],
          'retrieved_utc': evidence['receipt']['retrieved_utc'],
          'spans': [{'span': i, 'text': text} for i, text in enumerate(evidence['spans'], 1)]}, ensure_ascii=True)}],
-        'temperature': 0, 'max_tokens': 2048, 'reasoning_effort': 'medium',
+        'temperature': 0, 'max_tokens': 2048, 'reasoning_effort': default_effort(model),
         'thinking_budget_tokens': 512, 'chat_template_kwargs': {'enable_thinking': True}}
 
 

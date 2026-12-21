@@ -146,13 +146,14 @@ def ask_json(client, config, system, payload, check, phase, *, schema=None):
     off at the token budget (reasoning counts against it) is asked again with the budget doubled, up to MAX_TOKENS
     (control-plane#1: the final check's answer stopped mid-JSON at 4,096 tokens)."""
     from gflo.worker import skill_prompt
+    from gflo.reasoning import default_effort
     messages = [{'role': 'system', 'content': system + skill_prompt(config)}, {'role': 'user', 'content': payload}]
     # Large local planning and independent test generation often spend the first 8k on reasoning.
     initial = MAX_TOKENS if config.get('specialists') and phase in ('atom plan', 'integration design', 'final acceptance') else START_TOKENS
     problem, tokens, corrections = None, initial, 0
     while True:
         body = {'model': config['model'], 'messages': messages, 'temperature': 0, 'max_tokens': tokens,
-                'reasoning_effort': config.get('reasoning', 'medium'), 'response_format': {'type': 'json_object'}}
+                'reasoning_effort': config.get('reasoning', default_effort(config['model'])), 'response_format': {'type': 'json_object'}}
         if schema is not None:
             body['response_format'] = dict(type='json_schema',json_schema=dict(
                 name='factory_answer',strict=True,schema=schema))

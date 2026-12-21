@@ -19,14 +19,14 @@ up() {
   mkdir -p "$(dirname "$ENVF")" "$HOME/.cache/vllm-trial"
   (umask 077; printf 'VLLM_API_KEY=%s\n' "$(cat "$KEYF")" > "$ENVF")
   # MTP with 3 draft tokens: fastest at 1-4 streams in the trial (344 tok/s alone, 784 in total at 4).
-  # Memory share 0.93: WSL leaves 29.98 of 31.82 GiB free. Python frontend: the Rust one ignores tool choice.
+  # Memory share 0.93. The cache is shared across all sequences. Python frontend: the Rust one ignores tool choice.
   docker run -d --name "$NAME" --restart unless-stopped --gpus all --ipc=host --ulimit memlock=-1:-1 \
     -p 127.0.0.1:18000:8000 --env-file "$ENVF" -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 \
     -e VLLM_ENGINE_READY_TIMEOUT_S=3600 \
     -v "$MODEL_DIR:/model:ro" -v "$HOME/.cache/vllm-trial:/root/.cache" "$IMG" \
     --model /model --served-model-name qwen4-35b-nvfp4 qwen4-35b --host 0.0.0.0 --port 8000 --trust-remote-code \
     --quantization modelopt_mixed --tensor-parallel-size 1 --gpu-memory-utilization "${VLLM_GMU:-0.93}" \
-    --max-model-len 262144 --max-num-seqs 8 --max-num-batched-tokens 8192 \
+    --max-model-len 524288 --max-num-seqs 8 --max-num-batched-tokens 8192 \
     --enable-prefix-caching --watermark 0.05 --disable-extensible-kv-cache --mamba-ssm-cache-dtype bfloat16 \
     --kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8 \
     --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 \
