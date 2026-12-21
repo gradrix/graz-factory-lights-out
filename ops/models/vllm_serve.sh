@@ -26,7 +26,7 @@ up() {
     -v "$MODEL_DIR:/model:ro" -v "$HOME/.cache/vllm-trial:/root/.cache" "$IMG" \
     --model /model --served-model-name qwen4-35b-nvfp4 qwen4-35b --host 0.0.0.0 --port 8000 --trust-remote-code \
     --quantization modelopt_mixed --tensor-parallel-size 1 --gpu-memory-utilization "${VLLM_GMU:-0.93}" \
-    --max-model-len 524288 --max-num-seqs 8 --max-num-batched-tokens 8192 \
+    --max-model-len 524288 --max-num-seqs 8 --max-num-batched-tokens 8192 --long-prefill-token-threshold 2304 \
     --enable-prefix-caching --watermark 0.05 --disable-extensible-kv-cache --mamba-ssm-cache-dtype bfloat16 \
     --kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8 \
     --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 \

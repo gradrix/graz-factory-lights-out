@@ -26,6 +26,10 @@ ops/models/vllm_serve.sh down
   watermark 0.05, qwen4 tool and reasoning parsers, MTP with 3 draft tokens, context 524288 per request, at most 8
   sequences, 8192-token prefill chunks, memory share 0.93. Continuous batching merges all running requests into each
   GPU step. The context includes generation. Schedule full-window tests individually because the KV pool is shared.
+  When requests compete, vLLM caps each long prompt at 2304 tokens per scheduling step (two aligned blocks).
+  This leaves space for short prompts. A single request can still use the full 8192-token step.
+  Workers with use_server_context report context_limit, prompt_tokens and reply_room during model_wait.
+  A configured thinking budget uses at most three quarters of that room.
 - Trial (2026-12-15, `ops/skilllab/parallel_bench.py`: 12k-token conversations, 600 generated; total / per stream
   tok/s for 1, 2, 3, 4 at once): llama.cpp (MTP 2) 173/217, 205/136, 221/107, 251/87; vLLM MTP 3 253/344, 383/261,
   536/222, 784/237; MTP off 106/116, 269/156, 406/155, 476/142; MTP 1 74/188, 149/135, 207/127, 263/103 (measured
