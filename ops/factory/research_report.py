@@ -34,6 +34,19 @@ def report(studies):
                          all(v == 1 for v in dims.values()) != r['passed']):
                 raise ValueError('inconsistent grade')
             rows[-1]['dimensions'] = dims
+            if 'secondary' in r or 'fence' in r:
+                outcomes = ('pass','wrong_output','worker_error','missing_output','timeout')
+                if (r.get('reason') not in outcomes or r.get('secondary') not in outcomes or
+                        type(r.get('fence')) is not bool or not r['valid'] or
+                        r['passed'] != (r['reason'] == 'pass') or
+                        (not r['fence'] and r['reason'] != r['secondary'])):
+                    raise ValueError('inconsistent envelope replay')
+                rows[-1].update({k:r[k] for k in ('reason','secondary','fence')})
+        if any('secondary' in r for r in rows) and not all('secondary' in r for r in rows):
+            raise ValueError('partial envelope replay')
+        clock = study.get('clock', 'active')
+        if clock not in ('active', 'request'):
+            raise ValueError('unknown clock')
         captured = study.get('captured', 'unknown')
         if not re.fullmatch(r'unknown|[0-9-]{10} [0-9:]{5} UTC', captured):
             raise ValueError('invalid capture time')
@@ -44,7 +57,7 @@ def report(studies):
         contrasts = [method(rows, base, other, planned=plan) for other in arms if other != base]
         for result in contrasts:
             result['safety_assessed'] = False
-        output.append(dict(captured=captured,name=study['name'], manifest=study['manifest'], rows=rows,
+        output.append(dict(clock=clock,captured=captured,name=study['name'], manifest=study['manifest'], rows=rows,
                            planned=plan, baseline=base, arms=arms, contrasts=contrasts))
     if not output or len({d['manifest'] for d in output}) != len(output):
         raise ValueError('expected unique studies')

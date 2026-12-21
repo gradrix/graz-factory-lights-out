@@ -28,3 +28,15 @@ class Report(unittest.TestCase):
             tokens=123, read=None, dimensions=dict(a=1,b=0))]
         with self.assertRaises(ValueError):
             report([self.data])
+
+    def test_sensitivity_retains_primary_and_excludes_arbitrary_content(self):
+        study = self.data
+        study['rows'] = [dict(task='fixture', family='family', repeat=0, arm='a',
+            passed=False, valid=True, score=0, critical=False, seconds=4, status='miss',
+            tokens=123, read=None, reason='worker_error', fence=True, secondary='pass')]
+        result = report([study])[0]
+        self.assertEqual(result['contrasts'][0]['arms']['a']['accepted'], 0)
+        self.assertEqual(result['rows'][0]['secondary'], 'pass')
+        for change in (dict(fence=False),dict(secondary='private trace'),dict(reason='pass')):
+            with self.assertRaises(ValueError):
+                report([study | dict(rows=[study['rows'][0] | change])])
