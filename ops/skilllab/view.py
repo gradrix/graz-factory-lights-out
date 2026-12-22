@@ -516,6 +516,7 @@ def serve(bind, port):
                 body, kind = found.encode(), 'text/html; charset=utf-8'
             elif path == '/':
                 body, kind = Path(__file__).with_name('workbench.html').read_bytes(), 'text/html; charset=utf-8'
+                body = body.replace(b'<!--continuous-->', projection.continuous(Path.home()/'.local/state/gflo-continuous', 'skills'))
             elif path == '/workbench.json':
                 import workbench
                 body, kind = json.dumps(workbench.snapshot(sys.modules[__name__])).encode(), 'application/json'

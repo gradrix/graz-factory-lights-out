@@ -1371,6 +1371,7 @@ def serve(bind, port):
                     if not isinstance(studies, list) or not studies:
                         raise ValueError('missing studies')
                     page = Path(__file__).with_name('research.html').read_bytes()
+                    page = page.replace(b'<!--continuous-->', projection.continuous(HOME/'.local/state/gflo-continuous', 'factory'))
                     body = page.replace(b'>[]</script>', b'>'+data.replace(b'<', b'\\u003c')+b'</script>')
                 except (OSError, ValueError):
                     body = b'<p>No published study available. <a href="/#research">Factory</a></p>'

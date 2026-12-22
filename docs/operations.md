@@ -1253,3 +1253,26 @@ map from role to candidate skill directory on the Factory host. Only an active r
 model name and directory digest enables a managed role skill. Retirement disables that automatic
 selection on subsequent role resolution. Explicit role skills keep precedence. Keep experiments,
 the selection directory and configuration outside model-writable workspaces. No source is deleted.
+
+### Continuous implementation checks
+
+Run `ops/factory/continuous_install.sh` from a committed checkout to install a native user timer.
+The timer runs one comparison after boot and ten minutes after the last pair finishes. It needs a
+lingering user, local model service, gpu-lease and the existing Python 3.12 slim image. It runs only
+on the private rig. It never resumes old Skills Lab cells, sends hosted requests or releases code.
+
+A 60-pair block interleaves ten Python tasks and three alternating-order repetitions. Factory
+compares the scoped atom worker with and without contextual navigation. Skills compares the same
+worker with and without one inline skill, rotating skills between blocks. Inputs vary between
+blocks. The prompt digest checks injection only. An isolated container receives candidate code
+and inputs. The controller compares output with reference results outside the container.
+The first five examples are visible. All 65 include mutation checks on input lists.
+These are exploratory step-level trials and do not qualify a skill or an entire build.
+
+Both private review pages show the current block, not the signed baseline. Refresh for status.
+Inspect `systemctl --user status gflo-continuous.timer gflo-continuous.service` on the rig.
+Receipts and the partial pair live in `~/.local/state/gflo-continuous`. A busy lease defers work.
+A completed arm survives restart. Three caught infrastructure failures invalidate the pair
+and advance the queue. A service timeout kills the unit and retries on the next tick.
+Touch STOP in this separate directory to pause between runs. Remove it to resume.
+Disable with `systemctl --user disable --now gflo-continuous.timer`. Keep the old lab STOP separate.
