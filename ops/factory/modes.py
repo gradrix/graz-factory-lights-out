@@ -78,7 +78,18 @@ def role_config(config, registry, role):
         if type(cap) is not int or not 1 <= cap <= 24576:
             raise ModeError(f'invalid reasoning budget for {role}')
         out['thinking_budget'] = cap
-    skill = config.get('role_skills', {}).get(role, config.get('skill_file') if role == 'coder' else None)
+    def selected(name):
+        explicit = config.get('role_skills', {}).get(name, config.get('skill_file') if name == 'coder' else None)
+        if explicit or slots[name].kind != 'local':
+            return explicit
+        source = config.get('managed_role_skills', {}).get(name)
+        if source and config.get('local_skill_registry'):
+            from ops.skilllab.lifecycle import active
+            if active(config['local_skill_registry'], slots[name].model, source):
+                return source
+        return None
+
+    skill = selected(role)
     out.pop('role_skills', None)
     out.pop('skill_file', None)
     if skill:
@@ -91,6 +102,7 @@ def role_config(config, registry, role):
         # live change build, control-plane#1, 2026-12-11)
         out.update(review_model=('codex:' if qa.kind == 'hosted' else '') + qa.model,
                    review_reasoning=qa.reasoning or config.get('reasoning', 'medium'))
-        if config.get('role_skills', {}).get('qa'):
-            out['review_skill_file'] = config['role_skills']['qa']
+        reviewer = selected('qa')
+        if reviewer:
+            out['review_skill_file'] = reviewer
     return out

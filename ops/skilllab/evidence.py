@@ -79,8 +79,11 @@ if __name__ == '__main__':
         raise ValueError('Expected distinct tasks')
     protocol = dict(tasks=[(t, tree(Path(suite)/t)) for t in names], model=model, effort=effort,
                     context=context, pi=pi, timeout=timeout, repeats=repeats, code=code)
-    freeze(Path(out)/'inputs.json', dict(protocol=digest(protocol), revision=digest([tree(d) for d in dirs]),
-                                       arm=arm, names=names))
+    path = Path(out)/'inputs.json'
+    meta = dict(protocol=digest(protocol), revision=digest([tree(d) for d in dirs]), arm=arm, names=names)
+    if not path.exists() or 'runtime' in json.loads(path.read_text()):
+        meta.update(model=model, runtime=digest({k:v for k,v in protocol.items() if k != 'tasks'}))
+    freeze(path, meta)
 
 
 def local_only(config):

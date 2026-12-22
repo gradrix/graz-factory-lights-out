@@ -127,6 +127,24 @@ def next_action(lab_dir, x):
                             set(meta['names']) & set(lab_json(cell_of(lab_dir, x, 'search', arm) / 'inputs.json').get('names', []))):
                         result['verdict'] = 'replication only'
         x.setdefault('results', {})[stage] = results
+        if x.get('local_lifecycle'):
+            import lifecycle
+            if stage == 'search':
+                # Include suspected regressions in independent confirmation.
+                x['winners'] = [a for a in results if lifecycle.direction(
+                    rows, a, x['k'], inputs[a].get('names', [])) != 'hold']
+                x['lifecycle'] = {a: 'hold' for a in results}
+                x['stage'] = 'heldout' if x['winners'] else 'done'
+            else:
+                for a in results:
+                    cells = {}
+                    for split in ('search', 'heldout'):
+                        folders = [cell_of(lab_dir, x, split, label) for label in ('none', a)]
+                        cells[split] = (*[lab_json(d/'inputs.json') for d in folders],
+                                        lab._read_rows([d/'rows.jsonl' for d in folders]))
+                    x['lifecycle'][a] = lifecycle.decide(lab_dir, x, a, cells)
+                x['stage'] = 'done'
+            return next_action(lab_dir, x)
         # Replay both revisions on the same independent split, regardless of search outcomes.
         if stage == 'search' and x.get('upstream') and x.get('research_only'):
             x['winners'] = list(x['arms'])
@@ -308,7 +326,7 @@ def next_overall(lab_dir, lane=''):
     return {'action': 'idle', 'blocked': blocked}
 
 
-def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0, model=None, research_only=False):
+def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', priority=0, model=None, research_only=False, local_lifecycle=False):
     lab_dir = Path(lab_dir)
     own = suite is not None
     suite = Path(suite) if own else lab_dir / 'suites' / 'skill2env-lite'
@@ -322,6 +340,10 @@ def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', pr
             chosen = tasks if all_tasks else lab.pick(tasks, n, split, ['standard'], ['python'])
         (lab_dir / 'lists' / f'{name}-{split}.txt').write_text(''.join(t['dir'] + '\n' for t in chosen))
     x = {'name': name, 'arms': list(arms), 'n': sum((t.get('split') or 'search') == 'search' for t in tasks) if declared else len(tasks) if all_tasks else n, 'k': k, 'stage': 'search'}
+    if local_lifecycle:
+        if research_only or not model or model.startswith('codex:') or k < 3 or (all_tasks and not declared):
+            raise ValueError('Local lifecycle needs a named local model, separate splits and at least three repeats')
+        x['local_lifecycle'] = True
     x['requires_fingerprint'] = True
     if research_only:
         x['research_only'] = True
@@ -340,7 +362,7 @@ def new(lab_dir, name, arms, n=24, k=3, suite=None, all_tasks=False, lane='', pr
 
 
 def publication_block(x, arm, sources):
-    if x.get('research_only') or x.get('heldout_is_replication'):
+    if x.get('local_lifecycle') or x.get('research_only') or x.get('heldout_is_replication'):
         return 'Independent confirmation required'
     if len(sources) != 1:
         return 'A bundle result cannot promote individual components'
@@ -391,6 +413,7 @@ def main(argv=None):
     n = sub.add_parser('new')
     n.add_argument('name')
     n.add_argument('--arms', required=True)
+    n.add_argument('--local-lifecycle', action='store_true', help='update private skill eligibility without publication')
     n.add_argument('--ablate', action='store_true', help='include individual and leave-one-out controls, no publication')
     n.add_argument('--n', type=int, default=24)
     n.add_argument('--k', type=int, default=3)
@@ -418,7 +441,7 @@ def main(argv=None):
         if a.ablate:
             from components import registry, variants
             arms = list(dict.fromkeys(v for a0 in arms for v in variants(a0, registry()[a0])))
-        print(json.dumps(new(a.lab, a.name, arms, a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority, a.model, a.ablate)))
+        print(json.dumps(new(a.lab, a.name, arms, a.n, a.k, a.suite, a.all_tasks, a.lane, a.priority, a.model, a.ablate, a.local_lifecycle)))
         return
     print(json.dumps(next_overall(a.lab, a.lane)))
 

@@ -1233,3 +1233,23 @@ without a drained admission signal until they return from explicit idle.
 The relay reserves concurrent requests under the admission lock and only
 takes a checkpoint after the last in-flight request completes. The GPU page
 shows priority turns and the longest current wait separately from grant history.
+
+### Private skill lifecycle
+
+Use `labplan.py new NAME --local-lifecycle --model MODEL --arms build-verify --n 24 --k 3`
+for a private evaluation. Use an unused experiment name. The regular Skills Lab runner compares
+the registered single-directory arm with no skill. It checks promising gains and suspected regressions
+again on held-out tasks. This lane invokes neither the hosted judge nor publication.
+
+Policy defaults for both splits require at least ten distinct tasks, three repeats, valid rewards, no
+exceptions, verified reads on every skill trial, matching fingerprints, identical runtime settings,
+disjoint task names, a directional paired score interval and a two-sided exact sign test on per-task
+pass-count changes (p ≤ 0.05). The sign test ignores ties. These are selection rules, not a guarantee
+of improvement. Repeated screening across skills can yield false positives. A hold leaves any prior
+decision intact. Inspect the experiment's `lifecycle` field for each outcome.
+
+Set `local_skill_registry` to the lab's `local-skills` directory and `managed_role_skills` to a
+map from role to candidate skill directory on the Factory host. Only an active record for the exact
+model name and directory digest enables a managed role skill. Retirement disables that automatic
+selection on subsequent role resolution. Explicit role skills keep precedence. Keep experiments,
+the selection directory and configuration outside model-writable workspaces. No source is deleted.
