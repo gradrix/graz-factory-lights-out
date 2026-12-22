@@ -74,6 +74,20 @@ Since 2026-12-15 only its code is kept: the rig wrapper `ops/rig_rolebench.sh`, 
 For independent local QA items, rolebench run supports `--qa-width 2`, `4` or `8`. Start with 4 for short inputs.
 Use a new output directory per width. The default is serial. Workers checkpoint between complete batches.
 Keep large prompts serial and compare accuracy separately from elapsed time.
+Optional local settings for throughput experiments (use a fresh result directory)
+
+- Set `qa_source_first` to true in the role benchmark base config to serialize the same authorized files in path
+  order ahead of the objective and patch. The system instructions remain first. This changes prompt order, so
+  keep the original layout for frozen comparisons.
+- With `--qa-width 4` or another parallel width, set `qa_token_budget` to a positive integer in the base config.
+  It limits the sum of server token counts plus 4352 tokens per review for reply and template overhead.
+  Width is a ceiling. Items larger than the batch budget run alone under the server's own limit.
+  This is a per-batch estimate, not a reservation across services. Each result includes the actual batch size.
+- In a local atom run with `specialists`, `public_docs` and applicable references, `parallel_specialists: true`
+  overlaps documentation research with independent test design when both roles use the same local model.
+  The controller saves results and waits for both roles before planning. An already completed role is skipped.
+  A higher-priority lease request may have to wait for the pair to drain.
+
 
 Measures which model and skill does each factory role best ([decision 017](decisions/architecture/017-role-benchmark-design.md)). It needs the router (`ops/serve.py up`), the private benchmark `~/gflo-bench` ([model upgrade](model-upgrade.md) rebuilds it) and a base factory config with the router endpoint, its key and the sandbox image (`~/rolebench/base.json` on the rig). From this checkout, at a committed HEAD:
 

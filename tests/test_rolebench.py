@@ -163,6 +163,21 @@ def verdict(decision, line=1):
 
 
 class QaTests(unittest.TestCase):
+    def test_source_first_and_token_packing_keep_scope_and_order(self):
+        item = dict(objective='A', patch='P', files={'z': '1', 'a': '2'}, private='secret')
+        config = dict(BASE, qa_source_first=True, review_reasoning='high', qa_token_budget=10000)
+        payload = rolebench.qa_payload(config, item)
+        self.assertEqual(list(json.loads(payload)), ['files', 'objective', 'patch'])
+        self.assertEqual(list(json.loads(payload)['files']), ['a', 'z'])
+        self.assertNotIn('secret', payload)
+        self.assertEqual(json.loads(payload), json.loads(rolebench.qa_payload(BASE, item)))
+        with patch.object(rolebench.ModelWorker, '_request',
+                          side_effect=[dict(count=n) for n in [500, 500, 30000, 50, 50]]):
+            groups = list(rolebench.qa_groups(config, list(enumerate([item]*5)), 4))
+        self.assertEqual([[k for k, item in g] for g in groups], [[0, 1], [2], [3, 4]])
+        with patch.object(rolebench.ModelWorker, '_request', return_value=dict(count=True)), self.assertRaises(ValueError):
+            list(rolebench.qa_groups(config, [(0, item)], 2))
+
     def test_batch_drains_before_checkpoint_and_preserves_input_order(self):
         from threading import Barrier
         barrier = Barrier(2, timeout=5)

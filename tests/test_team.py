@@ -14,6 +14,25 @@ from gflo.hosted import client_for
 
 
 class TeamTests(unittest.TestCase):
+    def test_parallel_research_and_design_are_independent_and_resumable(self):
+        from threading import Barrier
+        barrier = Barrier(2, timeout=4)
+        def answer(client, local, system, text, check, phase):
+            barrier.wait()
+            if phase == 'documentation research':
+                return dict(notes='research only')
+            self.assertEqual(text, 'Read python.json')
+            return dict(probe='assert True')
+        config = dict(self.config, parallel_specialists=True)
+        with patch.object(team.public_docs, 'lookup', return_value={}), \
+                patch.object(team.engine, 'ask_json', side_effect=answer) as ask, \
+                patch.object(team.gpu_turn, 'safe_point') as checkpoint:
+            for _ in range(2):
+                team.specialists(config, self.registry, lambda *_: Mock(), self.record, 'Read python.json')
+            self.assertEqual(ask.call_count, 2)
+            checkpoint.assert_called_once_with(strict=True)
+        self.assertEqual(self.record.data['research']['notes'], 'research only')
+
     def test_tight_context_keeps_answer_space_and_reports_only_counts(self):
         client = client_for('coder', dict(model='q', endpoint='http://127.0.0.1',
                                          use_server_context=True, reasoning='high'))

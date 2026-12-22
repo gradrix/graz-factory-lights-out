@@ -1,5 +1,6 @@
 """Bounded local model/tool conversation; no authority to accept its own output."""
 import json
+from contextvars import ContextVar
 import logging
 import os
 import re
@@ -59,6 +60,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('Inference redirects are disabled')
 
 
+_coordinated = ContextVar('coordinated', default=False)
+
+
+def coordinated_call(fn):
+    """Run inside a local batch whose owner checkpoints before starting and drains every sibling."""
+    token = _coordinated.set(True)
+    try:
+        return fn()
+    finally:
+        _coordinated.reset(token)
+
+
 class ModelWorker:
     def __init__(self, config, sandbox):
         self.observe = lambda *a, **kw: None
@@ -96,7 +109,8 @@ class ModelWorker:
                 budget.finish(call, response.get('usage') if response else None, error)
 
     def _before_model_call(self):
-        gpu_turn.safe_point()
+        if not _coordinated.get():
+            gpu_turn.safe_point()
 
     def _request(self, path, body=None, timeout=300, *, max_response_bytes=None):
         if body is not None:  # a safe point: the GPU may change hands between model calls (unit 28c)
