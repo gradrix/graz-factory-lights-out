@@ -54,3 +54,14 @@ class Continuous(unittest.TestCase):
         self.assertNotIn('private',str(receipt))
         self.assertEqual(c.summary([receipt])['factory']['pairs'],0)
         self.assertIn(b'skills',continuous(self.root,'factory'))
+
+    def test_hard_interrupts_cannot_pin_the_queue_forever(self):
+        self.controls.side_effect=KeyboardInterrupt()
+        for _ in range(3):
+            with self.assertRaises(KeyboardInterrupt):
+                c.tick(self.root,self.identity)
+        c.tick(self.root,self.identity)
+        receipt=json.loads((self.root/'receipts/000000000.json').read_text())
+        self.assertEqual(receipt['errors'],['Interrupted']*3)
+        self.assertEqual(receipt['state'],'invalid')
+        self.assertEqual(self.controls.call_count,3)

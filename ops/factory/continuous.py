@@ -184,7 +184,13 @@ def tick(root, identity):
     if row['identity'] != identity or any(row[k]!=v for k,v in spec.items()):
         raise ValueError('trial identity mismatch')
     update(root, 'controls', **spec)
+    if row.pop('inflight', False):
+        row['errors'].append('Interrupted')
+    row['inflight'] = True
+    write(pending, row)
     try:
+        if len(row['errors']) >= 3:
+            raise InterruptedError('Repeatedly interrupted')
         checks = Checks(identity['image'],spec['case'],spec['block'])
         for arm in spec['arms'][len(row['rows']):]:
             gpu_turn.safe_point(strict=True)
@@ -193,12 +199,15 @@ def tick(root, identity):
             write(pending,row)
         row['state']='complete'
     except Exception as exc:
-        row['errors'].append(type(exc).__name__)
+        if len(row['errors']) < 3:
+            row['errors'].append(type(exc).__name__)
+        row.pop('inflight', None)
         write(pending,row)
         if len(row['errors']) < 3:
             update(root,'retry',reason=type(exc).__name__,**spec)
             return
         row['state']='invalid'
+    row.pop('inflight', None)
     row['at']=int(time.time())
     write(pending,row)
     pending.replace(results/f'{index:09d}.json')
